@@ -77,6 +77,7 @@ import { loadMemoryPrompt } from '../memdir/memdir.js'
 import { isUndercover } from '../utils/undercover.js'
 import { isMcpInstructionsDeltaEnabled } from '../utils/mcpInstructionsDelta.js'
 import { MCP_INSTRUCTION_UPDATES_GUIDANCE } from './mcpInstructions.js'
+import { peerOrchestratorPromptSection } from '../services/peers/prompt.js'
 
 // Dead code elimination: conditional imports for feature-gated modules
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -898,6 +899,11 @@ ${CYBER_RISK_INSTRUCTION}`],
     systemPromptSection(
       isCheapMode ? 'session_guidance_cheap' : 'session_guidance',
       () => getSessionSpecificGuidanceSection(enabledTools, skillToolCommands),
+    ),
+    // tau --orchestrate only, fixed for the session; after the boundary so the
+    // shared static prefix stays the same for every session.
+    systemPromptSection('peer_orchestrator', () =>
+      peerOrchestratorPromptSection(enabledTools),
     ),
     systemPromptSection(isCheapMode ? 'memory_cheap' : 'memory', () =>
       loadMemoryPrompt({ compact: isCheapMode }),

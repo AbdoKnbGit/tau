@@ -6,7 +6,9 @@ import { getAPIProvider } from '../../utils/model/providers.js'
 import { getPowerModeFromSettings } from '../../utils/powerMode.js'
 import { getInitialSettings } from '../../utils/settings/settings.js'
 import { shouldDisableToolDeferralForProvider } from '../../utils/toolDeferralPolicy.js'
+import { isOrchestrator } from '../../services/peers/runtime.js'
 import { AGENT_TOOL_NAME } from '../AgentTool/constants.js'
+import { SEND_MESSAGE_TOOL_NAME } from '../SendMessageTool/constants.js'
 
 // Dead code elimination: Brief tool name only needed when KAIROS or KAIROS_BRIEF is on
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -76,6 +78,11 @@ export function isDeferredTool(tool: Tool): boolean {
 
   // Never defer ToolSearch itself — the model needs it to load everything else
   if (tool.name === TOOL_SEARCH_TOOL_NAME) return false
+
+  // An orchestrator hands every change on with SendMessage, so its peer rules
+  // must be in view from the first turn. The role is fixed at startup, so this
+  // never flips mid-session; other sessions defer it as before.
+  if (tool.name === SEND_MESSAGE_TOOL_NAME && isOrchestrator()) return false
 
   // Fork-first experiment: Agent must be available turn 1, not behind ToolSearch.
   // Lazy require: static import of forkSubagent → coordinatorMode creates a cycle

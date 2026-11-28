@@ -8,7 +8,7 @@ One Tau session can act as an **orchestrator**: it plans, hands the real work to
 2. Start the orchestrator: `tau --orchestrate`.
 3. Ask for work in plain words, for example *"Have the api session fix the failing login test"*. The orchestrator finds the sessions, sends the tasks, and tells you what came back.
 
-You don't have to name tools. The orchestrator is told it delegates, and it uses ListPeers, SendMessage and OpenPeer on its own.
+You don't have to name tools or sessions. The orchestrator's system prompt tells it that it delegates. When you mention a project, it checks which sessions take tasks before it searches files, and it hands changes on instead of trying them itself.
 
 ## Orchestrator and workers
 
@@ -61,7 +61,7 @@ Without a window command, the orchestrator tells you the two lines to run, and t
 
 In an orchestrator session, any tool call that would change something is refused, with a message telling the model to give the work to a session. This holds in every permission mode, bypass included, and for the orchestrator's own subagents.
 
-- **Refused:** file edits, commands that change things, Python, and MCP actions not marked read-only.
+- **Refused:** file edits, commands that change things, Python, mod tools, and MCP actions not marked read-only.
 - **Allowed:**
   - Reading: Read, Glob, Grep, web tools, and read-only commands such as `git status`.
   - Running the session itself: its task list, plan mode, skills, and subagents, which may read but not edit.
@@ -85,7 +85,7 @@ Running tests or builds changes things too, so the orchestrator asks a session t
 
 Taking part changes nothing that providers cache:
 
-- An orchestrator's tools are fixed when it starts. Workers' system prompt and tools never change: not when you run `/peers on` in the middle of work, not when a task arrives, not when bypass turns on or off for a task.
+- An orchestrator's tools and system prompt are fixed when it starts. Workers' system prompt and tools never change: not when you run `/peers on` in the middle of work, not when a task arrives, not when bypass turns on or off for a task.
 - A task is added at the end of the worker's conversation as a new turn, so everything before it stays cached.
 - The footer badges are on screen only and never reach a request.
 - Sessions that take no part send exactly the same requests as before.
