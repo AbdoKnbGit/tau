@@ -36,15 +36,100 @@ Tau ships **30 selectable native provider adapters**. Each speaks the provider's
 | Cloudflare Workers AI | Cloudflare's hosted open models, authenticated with your account ID and API token |
 | Cline Pass | Cline's subscription pass, kept separate from the pay-as-you-go Cline row above |
 
-## LM Studio note
+## Connecting a local model server
 
-Before using **LM Studio**, start its local API server first:
+Tau has two local providers. **Ollama** is its own; the **LM Studio** provider
+also reaches any other OpenAI-compatible server on your machine: llama.cpp,
+vLLM, SGLang and the rest. Tau's agent works through tool calls, so pick a
+model that supports them.
+
+### Ollama
+
+Start Ollama (the app, or `ollama serve`) and pull a model:
+
+```bash
+ollama pull qwen3:4b
+```
+
+In Tau, open `/models` and pick it under **Ollama → Local models**; models
+without tool support are listed apart. Tau sets the context on every request
+itself (see the settings below), so there is nothing to size. `/login` →
+Ollama asks for an ollama.com API key, which models on your machine don't
+need. For an Ollama on another address, set `OLLAMA_HOST` or use `/provider` →
+Ollama → Set URL; Test there checks that Tau reaches it.
+
+### LM Studio
+
+Start LM Studio's server and load a model with the context you want:
 
 ```bash
 lms server start
+lms load <model> -c 32768
 ```
 
-LM Studio defaults to `http://localhost:1234/v1` in Tau. Make sure LM Studio is running and a model is loaded before you select it in `/login`.
+Or start the server from LM Studio's Developer tab and load the model in the
+app. In Tau, use `/provider` → LM Studio → Activate, or pick the model in
+`/models`. LM Studio fixes the context when it loads a model; Tau plans for
+that context and, when it is too small for Tau's prompt, says how to reload
+it. The default address is `http://localhost:1234/v1`; for another, set
+`LMSTUDIO_BASE_URL` or use `/provider` → LM Studio → Set URL.
+
+### llama.cpp
+
+```bash
+llama-server -m qwen3-4b-q4_k_m.gguf -c 32768 -ngl 99 --port 8080
+```
+
+`-c` is the context Tau plans for. Without it llama.cpp uses the model's full
+context, which may not fit your GPU. `-ngl 99` puts every layer on the GPU.
+Tool calls need llama.cpp's Jinja templates: on by default in current builds,
+`--jinja` on older ones. To serve several models from one server, start it
+with `--models-dir <folder>` instead of `-m`; each model loads when Tau first
+uses it.
+
+### vLLM
+
+Linux, or WSL on Windows:
+
+```bash
+vllm serve Qwen/Qwen3-8B --max-model-len 32768 \
+  --enable-auto-tool-choice --tool-call-parser hermes \
+  --reasoning-parser qwen3
+```
+
+vLLM refuses every request that carries tools unless it was started with
+`--enable-auto-tool-choice` and the `--tool-call-parser` for the model family
+(`hermes` for Qwen; vLLM's docs list the others). `--reasoning-parser` sends a
+thinking model's reasoning apart from its answer, so Tau shows it as thinking.
+`--max-model-len` is the context Tau plans for.
+
+### SGLang
+
+```bash
+python -m sglang.launch_server --model-path Qwen/Qwen3-8B --context-length 32768 \
+  --tool-call-parser qwen25 --reasoning-parser qwen3
+```
+
+Tool calls need `--tool-call-parser` (`qwen25` for Qwen models).
+`--context-length` is the context Tau plans for.
+
+### Pointing Tau at llama.cpp, vLLM, SGLang or another server
+
+Set the LM Studio provider's address to the server's `/v1`, with `/provider` →
+LM Studio → Set URL or `LMSTUDIO_BASE_URL`, then Activate it there and pick
+the model in `/models`:
+
+| Server | Default address |
+|---|---|
+| llama.cpp | `http://127.0.0.1:8080/v1` |
+| vLLM | `http://127.0.0.1:8000/v1` |
+| SGLang | `http://127.0.0.1:30000/v1` |
+
+A server started with an API key (`--api-key`) needs the same key in
+`LMSTUDIO_API_KEY`. Other OpenAI-compatible servers (Jan, KoboldCpp,
+LocalAI...) connect the same way when they support tool calls. Unless one
+reports its context the way llama.cpp, vLLM and SGLang do, Tau can't plan
+compaction for it: run `/compact` when a conversation grows long.
 
 ## Local models (Ollama, LM Studio, other local servers)
 
@@ -61,14 +146,28 @@ environment variable: set it in your shell, or in the `env` block of
 | `OLLAMA_TRUNCATE` | off | Tau asks Ollama to refuse a request that doesn't fit instead of silently dropping your oldest messages. On `auto`, Tau then grows the context once and resends; past the limit you get the exact sizes and what to change. `1` brings back Ollama's silent truncation. |
 | `TAU_LOCAL_MAX_OUTPUT_TOKENS` | none | Most tokens an answer may use. Tau also fits the answer to the room left in the context, so a long answer never pushes the model's instructions out. |
 | `TAU_LOCAL_TEMPERATURE`, `TAU_LOCAL_TOP_P`, `TAU_LOCAL_TOP_K` | the model's own | Sampling. Unset, the model keeps its own settings: its Ollama Modelfile or its LM Studio preset. |
-| `TAU_LOCAL_THINKING` | follows `/thinking` | Thinking, on any local server. `off` asks a thinking model not to think (much faster answers), `on` to think, `low`/`medium`/`high` for models that take a level. Tau sends it the way each server takes it: Ollama as `think`, to models that list thinking; LM Studio as `reasoning_effort`, within the thinking options LM Studio lists for the model; any other server (llama.cpp, vLLM, Jan) as `chat_template_kwargs.enable_thinking`, or `reasoning_effort` for a level, and without it again if the server refuses it. Unset, `/thinking on` asks for thinking the same way, and with `/thinking` off nothing is sent: each model keeps its own default. Some models think whatever they're told; with `off` they put their reasoning into the answer instead. |
+| `TAU_LOCAL_THINKING` | follows `/thinking` | Thinking, on any local server. `off` asks a thinking model not to think (much faster answers), `on` to think, `low`/`medium`/`high` for models that take a level. Tau sends it the way each server takes it: Ollama as `think`, to models that list thinking; LM Studio as `reasoning_effort`, within the thinking options LM Studio lists for the model; any other server (llama.cpp, vLLM, Jan) as `chat_template_kwargs.enable_thinking`, or `reasoning_effort` for a level, and without it again if the server refuses it. On llama.cpp and vLLM a level also caps the thinking at 2,048, 8,192 or 16,384 tokens (`thinking_budget_tokens`, `thinking_token_budget`), always leaving the answer 1,024 tokens of its limit: llama.cpp ignores `reasoning_effort` for most models, so the cap is what makes a level count there. Unset, `/thinking on` asks for thinking the same way, and with `/thinking` off nothing is sent: each model keeps its own default. Some models think whatever they're told; with `off` they put their reasoning into the answer instead. |
+| `TAU_LOCAL_THINKING_BUDGET` | none | Most tokens a model may think for, on servers that take a thinking budget (llama.cpp, vLLM). It replaces a level's budget and caps `/thinking on` too. Thinking off never gets one. |
 | `TAU_LOCAL_PRELOAD` | on | Loads this session's prompt into a local model while you type, so the first answer doesn't wait for the model to load and read it. `0` turns it off. |
 
 Server addresses: `OLLAMA_HOST` (default `http://localhost:11434`) and
 `LMSTUDIO_BASE_URL` (default `http://localhost:1234/v1`), or set them in
 `/provider`. Any other OpenAI-compatible server on your machine (llama.cpp,
 vLLM, Jan) works through the LM Studio provider: point `LMSTUDIO_BASE_URL` at
-it and the same settings apply.
+it (see "Connecting a local model server" above) and the same settings apply.
+
+llama.cpp, vLLM and SGLang say what they run a model with, so Tau asks them
+before each request, as it asks LM Studio: the context (llama.cpp's `-c`, or
+each slot's share when its slots don't share one; vLLM's `--max-model-len`;
+SGLang's `--context-length`) and, from llama.cpp, whether the model takes
+images. Auto compaction then plans for that context and every answer limit
+fits it, as with LM Studio. A llama.cpp router (`llama-server --models-dir`
+or `--models-preset`) is read per model without loading one. vLLM and SGLang
+refuse a request whose prompt and answer limit together pass the context;
+when one does, Tau sends it once more with the exact room the refusal names.
+A request that still doesn't fit gets the sizes and the setting to start the
+server with, and starts with "Prompt is too long", so `/compact` can make it
+fit.
 
 To learn what your machine gives a model, Tau asks Ollama once per model per
 session. When the model isn't loaded yet, that loads it the way any other app
@@ -129,9 +228,9 @@ context), instead of the larger maximum LM Studio lists for the model. Tau
 asks LM Studio for its exact token counts and calibrates its estimates with
 them; a server that refuses the request for counts gets it without, from then
 on. When the loaded context is too small for Tau's prompt, or a request still
-doesn't fit, Tau tells you how to reload the model with a larger one. Other
-servers you point the LM Studio provider at get the same answer fitting and
-token counts, but compaction can plan only with LM Studio's own loaded context.
+doesn't fit, Tau tells you how to reload the model with a larger one.
+llama.cpp, vLLM and SGLang get the same from the context they report (above);
+a server that reports none still gets exact token counts when it sends them.
 
 ## DeepSeek thinking effort
 

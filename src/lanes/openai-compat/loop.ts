@@ -81,9 +81,20 @@ import {
   ollamaTruncateFields,
   parseOllamaContextOverflow,
   resolveLocalSampling,
+  answerRoomAfterRefusal,
+  lmStudioListingAbsent,
+  localServerName,
+  localServerOverflowMessage,
+  localThinkingBudget,
+  parseLocalServerContextRefusal,
+  readLocalServerFacts,
+  rememberLmStudioListingAbsent,
+  thinkingBudgetField,
+  type LocalServerFacts,
 } from './local_model_settings.js'
 import {
   localAutoContextRange,
+  localModelContext,
   localTokenEstimate,
   type LocalAutoContextRange,
   noteLocalFixedPrompt,
@@ -744,6 +755,24 @@ export class OpenAICompatLane implements Lane {
       ? freezeOpenRouterTools(openRouterSnapshotKey, builtTools)
       : builtTools
 
+    // What the server behind the LM Studio provider runs the model with: LM
+    // Studio's own list, or, from a server that has none (llama.cpp, vLLM,
+    // SGLang), what that server says (local_model_settings.ts). Read before
+    // the history is converted, since that decides once per session whether
+    // the model gets images.
+    let lmStudioInfo: LmStudioModelInfo | null = null
+    let localServer: LocalServerFacts | undefined
+    let otherLocalServer = false
+    if (provider === 'lmstudio') {
+      lmStudioInfo = await getLmStudioModelInfo(cfg, model).catch(() => null)
+      otherLocalServer = !lmStudioInfo && lmStudioListingAbsent(cfg.baseUrl)
+      if (otherLocalServer) {
+        localServer = await readLocalServerFacts(normalizeBaseUrl(cfg.baseUrl), lmStudioServerRoot(cfg.baseUrl), model, cfg.apiKey)
+          .catch(() => undefined)
+        if (localServer?.vision !== undefined) recordModelVision('lmstudio', model, localServer.vision)
+      }
+    }
+
     // History conversion → OpenAI Chat Completions messages.
     //
     // OpenRouter and DeepSeek split the system prompt on
@@ -915,12 +944,16 @@ export class OpenAICompatLane implements Lane {
     // LM Studio's estimate of this request, kept for calibration once LM Studio
     // reports its exact count.
     let lmStudioEstimate = 0
-    let lmStudioInfo: LmStudioModelInfo | null = null
+    // The context the server runs the model with: LM Studio's loaded context,
+    // or the one another local server states, or else the one its last
+    // refusal gave (localModelContext.ts keeps it).
+    const loadedContext = lmStudioInfo?.lmStudioLoadedContextWindow
+      ?? localServer?.context
+      ?? (otherLocalServer ? localModelContext('lmstudio', model) : undefined)
     if (provider === 'lmstudio') {
-      lmStudioInfo = await getLmStudioModelInfo(cfg, model).catch(() => null)
       // Auto compaction plans for the context LM Studio loaded the model with,
       // around the part it cannot shrink (localModelContext.ts).
-      noteLocalLoadedContext(model, lmStudioInfo?.lmStudioLoadedContextWindow)
+      noteLocalLoadedContext(model, loadedContext)
       noteLocalFixedPrompt(model, estimateFixedPromptTokens(body))
       lmStudioEstimate = estimateOpenAICompatRequestTokens(body)
       if (lmStudioRefusesStreamOptions(cfg.baseUrl)) delete body.stream_options
@@ -934,10 +967,10 @@ export class OpenAICompatLane implements Lane {
         return blankUsage(inputTokens, outputTokens, cacheReadTokens(), reasoningTokens)
       }
       // Fit the answer limit to the room the loaded context leaves, sized by
-      // LM Studio's own counts once it has reported one.
+      // the server's own counts once it has reported one.
       body.max_tokens = fitLocalOutputTokens(
         body.max_tokens,
-        lmStudioInfo?.lmStudioLoadedContextWindow,
+        loadedContext,
         localTokenEstimate(model, lmStudioEstimate),
       )
     }
@@ -948,13 +981,22 @@ export class OpenAICompatLane implements Lane {
     // server (llama.cpp, vLLM, Jan: no LM Studio listing) gets the fields
     // such servers take. Nothing is added unless thinking was asked for.
     let thinkingFields: Record<string, unknown> | undefined
+    // A server that takes a thinking budget (llama.cpp, vLLM) gets one for a
+    // level, sized to leave the answer room within the answer limit.
+    const budgetField = thinkingBudgetField(localServer?.kind)
+    let thinkingWanted: LocalThinking | undefined
     if (isLocalRequest && !localServerRefusesThinkingFields(cfg.baseUrl, model)) {
       const wanted = localThinkingWanted(localThinkingSetting(), !!thinking && thinking.type !== 'disabled')
+      thinkingWanted = wanted
       if (lmStudioInfo) {
         const effort = lmStudioReasoningEffort(wanted, lmStudioInfo.lmStudioReasoning)
         thinkingFields = effort === undefined ? undefined : { reasoning_effort: effort }
       } else {
-        thinkingFields = otherLocalThinkingFields(wanted)
+        const budgetTokens = budgetField ? localThinkingBudget(wanted, body.max_tokens) : undefined
+        thinkingFields = otherLocalThinkingFields(
+          wanted,
+          budgetField && budgetTokens !== undefined ? { field: budgetField, tokens: budgetTokens } : undefined,
+        )
       }
       if (thinkingFields) Object.assign(body, thinkingFields)
     }
@@ -972,6 +1014,7 @@ export class OpenAICompatLane implements Lane {
     // it. Nothing has been yielded yet, so the retry is invisible.
     let strictToolSchemaRetried = false
     let streamOptionsRetried = false
+    let answerRoomRetried = false
     for (;;) {
       try {
         response = await fetch(url, {
@@ -1038,6 +1081,27 @@ export class OpenAICompatLane implements Lane {
         delete body.stream_options
         continue
       }
+      // vLLM and SGLang refuse an answer limit past the room the prompt
+      // leaves, and say exactly how much room that is: resend once with it.
+      // Less room than an answer needs is a prompt that does not fit, which
+      // is reported below.
+      if (!answerRoomRetried && otherLocalServer && response.status === 400) {
+        const refusal = parseLocalServerContextRefusal(errText)
+        const room = refusal ? answerRoomAfterRefusal(refusal) : undefined
+        if (refusal && room !== undefined && body.max_tokens !== undefined && room < body.max_tokens) {
+          answerRoomRetried = true
+          noteLocalLoadedContext(model, refusal.contextTokens)
+          noteLocalTokenCount(model, lmStudioEstimate, refusal.promptTokens)
+          body.max_tokens = room
+          const fields = body as unknown as Record<string, unknown>
+          if (budgetField && typeof fields[budgetField] === 'number') {
+            const budget = localThinkingBudget(thinkingWanted, room)
+            if (budget === undefined) delete fields[budgetField]
+            else fields[budgetField] = budget
+          }
+          continue
+        }
+      }
       break
     }
 
@@ -1082,6 +1146,29 @@ export class OpenAICompatLane implements Lane {
         yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: outputTokens } }
         yield { type: 'message_stop' }
         return blankUsage(inputTokens, outputTokens, cacheReadTokens(), reasoningTokens)
+      }
+
+      // A request that a local server other than LM Studio could not fit, with
+      // the sizes it gave: llama.cpp's own message, or vLLM's and SGLang's.
+      // The real context and count are kept for the next request's planning.
+      if (otherLocalServer) {
+        const refusal = parseLocalServerContextRefusal(errText)
+        const overflow = parseOllamaContextOverflow(errText)
+          ?? (refusal && { requestTokens: refusal.promptTokens, contextTokens: refusal.contextTokens })
+        if (overflow) {
+          noteLocalLoadedContext(model, overflow.contextTokens)
+          noteLocalTokenCount(model, lmStudioEstimate, overflow.requestTokens)
+          yield* emitErrorText(localServerOverflowMessage({
+            kind: localServer?.kind,
+            model,
+            requestTokens: overflow.requestTokens,
+            contextTokens: overflow.contextTokens,
+            maxContext: localServer?.maxContext,
+          }))
+          yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: outputTokens } }
+          yield { type: 'message_stop' }
+          return blankUsage(inputTokens, outputTokens, cacheReadTokens(), reasoningTokens)
+        }
       }
 
       // Detect prompt-too-long / context-window-exceeded per the
@@ -1521,6 +1608,13 @@ export class OpenAICompatLane implements Lane {
         if (!messageStartEmitted) {
           const mst = emitMessageStart()
           if (mst) yield mst
+        }
+        if (otherLocalServer && localServer) {
+          const name = localServerName(localServer.kind)
+          yield* emitErrorText(`${name === 'the local server' ? 'The local server' : name} returned an empty response. Check its log for the selected model and retry.`)
+          yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: outputTokens } }
+          yield { type: 'message_stop' }
+          return blankUsage(inputTokens, outputTokens, cacheReadTokens(), reasoningTokens)
         }
         const contextMessage = await getLmStudioContextPreflightMessage(cfg, model, body).catch(() => null)
         yield* emitErrorText(contextMessage ?? 'LM Studio returned an empty response. Check LM Studio logs for the selected local model and retry.')
@@ -2896,6 +2990,10 @@ function toMistralCatalogModel(model: CompatCatalogModel): ModelInfo | null {
 async function listLmStudioNativeModels(
   cfg: { apiKey: string; baseUrl: string },
 ): Promise<LmStudioModelInfo[]> {
+  // A server without this list (llama.cpp, vLLM...) said so with a 404 once.
+  // It says what it runs another way (readLocalServerFacts) and is not asked
+  // for the list again.
+  if (lmStudioListingAbsent(cfg.baseUrl)) return []
   const url = `${lmStudioServerRoot(cfg.baseUrl)}/api/v1/models`
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`
@@ -2905,6 +3003,10 @@ async function listLmStudioNativeModels(
     const timeout = setTimeout(() => controller.abort(), 5_000)
     try {
       const resp = await fetch(url, { headers, method: 'GET', signal: controller.signal })
+      if (resp.status === 404) {
+        rememberLmStudioListingAbsent(cfg.baseUrl)
+        return []
+      }
       if (!resp.ok) continue
       const data = await resp.json() as { models?: LmStudioNativeModel[] }
       const models = (data.models ?? [])

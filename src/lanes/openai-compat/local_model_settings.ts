@@ -23,6 +23,8 @@
  *   TAU_LOCAL_TOP_K
  *   TAU_LOCAL_THINKING          thinking on any local server: off, on, low,
  *                               medium, high. Unset follows Tau's /thinking
+ *   TAU_LOCAL_THINKING_BUDGET   most tokens a model may think for, on servers
+ *                               that take a thinking budget (llama.cpp, vLLM)
  *   TAU_LOCAL_PRELOAD           0 stops loading the session's prompt into the
  *                               model ahead of the first message
  *                               (utils/model/localModelPreload.ts)
@@ -33,6 +35,7 @@ import { publishLocalModelNotice } from '../../utils/model/localModelNotices.js'
 import {
   envPositiveInt,
   isOllamaCloudModel,
+  localWorkableContext,
   OLLAMA_DEFAULT_NUM_CTX,
   ollamaContextSetting,
   resetLocalModelContextForTests,
@@ -423,6 +426,263 @@ export function rememberLmStudioRefusesStreamOptions(baseUrl: string): void {
   refusesStreamOptions.add(baseUrl)
 }
 
+// ─── Other local servers ───────────────────────────────────────────
+// llama.cpp, vLLM and SGLang work through the LM Studio provider
+// (LMSTUDIO_BASE_URL). They have no LM Studio model list, so Tau asks the
+// server itself what it runs: the context a request may use, and for
+// llama.cpp whether the model takes images. Auto compaction, the answer
+// limit and the advice for a request that does not fit then follow that
+// context, as they follow the one LM Studio loaded a model with.
+
+// Base URLs whose LM Studio model list (/api/v1/models) answered 404: another
+// server (llama.cpp, vLLM...), which Tau does not ask for that list again.
+const noLmStudioListing = new Set<string>()
+
+export function lmStudioListingAbsent(baseUrl: string): boolean {
+  return noLmStudioListing.has(baseUrl)
+}
+
+export function rememberLmStudioListingAbsent(baseUrl: string): void {
+  noLmStudioListing.add(baseUrl)
+}
+
+/** The server, by what its model list says it is. `server`: one that states a vLLM-style `max_model_len`. */
+export type LocalServerKind = 'llama.cpp' | 'vLLM' | 'SGLang' | 'server'
+
+export type LocalServerFacts = {
+  kind: LocalServerKind
+  /** The model's id on the server (a request may name it by an alias). */
+  id: string
+  /** The context one request may use: llama.cpp's running context, vLLM's and SGLang's max_model_len. */
+  context?: number
+  /** The most the model takes: the context llama.cpp says it was trained for. */
+  maxContext?: number
+  /** Whether it takes image input, when the server says. */
+  vision?: boolean
+  /** A llama.cpp router (it lists each model with a status), and whether this model is loaded. */
+  router: boolean
+  loaded: boolean
+}
+
+type ServerModelEntry = {
+  id?: unknown
+  aliases?: unknown
+  owned_by?: unknown
+  max_model_len?: unknown
+  context_length?: unknown
+  meta?: { n_ctx?: unknown; n_ctx_train?: unknown } | null
+  status?: { value?: unknown; args?: unknown } | null
+  architecture?: { input_modalities?: unknown } | null
+}
+
+const positiveNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
+
+/**
+ * The context a llama.cpp router starts a model with, from the command line it
+ * lists for it: `-c`/`--ctx-size`. Zero means the model's own, as does no
+ * setting at all (llama-server's default). Undefined when there is no list.
+ */
+function llamaCppArgsContext(args: unknown): number | 'model' | undefined {
+  if (!Array.isArray(args)) return undefined
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]
+    if (typeof arg !== 'string') continue
+    const inline = /^(?:--ctx-size|-c|-ctx)=(\d+)$/.exec(arg)
+    const value = inline ? inline[1] : (arg === '--ctx-size' || arg === '-c' || arg === '-ctx') ? args[index + 1] : undefined
+    if (value === undefined) continue
+    const tokens = Number(value)
+    if (!Number.isInteger(tokens) || tokens < 0) return undefined
+    return tokens === 0 ? 'model' : tokens
+  }
+  return 'model'
+}
+
+/**
+ * What a server's OpenAI-compatible model list (/v1/models) says about the
+ * model, or undefined when the model is not listed or the server is none Tau
+ * knows to state a context: llama.cpp (`owned_by: llamacpp`, its running
+ * context in `meta.n_ctx`), vLLM and SGLang (`max_model_len`).
+ */
+export function localServerModelFacts(payload: unknown, model: string): LocalServerFacts | undefined {
+  const data = (payload as { data?: unknown } | null)?.data
+  if (!Array.isArray(data)) return undefined
+  const entries = data.filter((entry): entry is ServerModelEntry => !!entry && typeof entry === 'object')
+  const named = (entry: ServerModelEntry, match: (name: string) => boolean) =>
+    (typeof entry.id === 'string' && match(entry.id))
+    || (Array.isArray(entry.aliases) && entry.aliases.some(alias => typeof alias === 'string' && match(alias)))
+  const lower = model.toLowerCase()
+  // A llama-server started with one model answers to any model name.
+  const singleLlamaCpp = entries.length === 1 && entries[0]!.owned_by === 'llamacpp' && !entries[0]!.status
+    ? entries[0]
+    : undefined
+  const entry = entries.find(item => named(item, name => name === model))
+    ?? entries.find(item => named(item, name => name.toLowerCase() === lower))
+    ?? singleLlamaCpp
+  if (!entry || typeof entry.id !== 'string') return undefined
+
+  const owner = typeof entry.owned_by === 'string' ? entry.owned_by.toLowerCase() : ''
+  const maxModelLen = positiveNumber(entry.max_model_len)
+  if (owner === 'llamacpp') {
+    const router = !!entry.status && typeof entry.status === 'object'
+    // A sleeping model wakes when it is asked anything, so only a loaded one
+    // is asked for its /props.
+    const loaded = !router || entry.status?.value === 'loaded'
+    const trained = positiveNumber(entry.meta?.n_ctx_train) ?? positiveNumber(entry.context_length)
+    const running = positiveNumber(entry.meta?.n_ctx)
+    const configured = router ? llamaCppArgsContext(entry.status?.args) : undefined
+    const modalities = entry.architecture?.input_modalities
+    return {
+      kind: 'llama.cpp',
+      id: entry.id,
+      context: running ?? (typeof configured === 'number' ? configured : configured === 'model' ? trained : undefined),
+      maxContext: trained,
+      ...(Array.isArray(modalities) && { vision: modalities.includes('image') }),
+      router,
+      loaded,
+    }
+  }
+  // vLLM and SGLang refuse a request whose prompt and answer limit together
+  // pass max_model_len; the answer limit is fitted to it like any context.
+  if (maxModelLen === undefined) return undefined
+  return {
+    kind: owner === 'vllm' ? 'vLLM' : owner === 'sglang' ? 'SGLang' : 'server',
+    id: entry.id,
+    context: maxModelLen,
+    router: false,
+    loaded: true,
+  }
+}
+
+/**
+ * What llama.cpp's /props says: the context each request slot has, which is
+ * smaller than the whole context when slots do not share one, and whether
+ * the model takes images. A router's own /props says 0, and is ignored.
+ */
+export function llamaCppPropsFacts(payload: unknown): { slotContext?: number; vision?: boolean } {
+  const props = payload as { default_generation_settings?: { n_ctx?: unknown }; modalities?: { vision?: unknown } } | null
+  const vision = props?.modalities?.vision
+  return {
+    slotContext: positiveNumber(props?.default_generation_settings?.n_ctx),
+    ...(typeof vision === 'boolean' && { vision }),
+  }
+}
+
+// The last facts read per server and model, for a request whose server is
+// slow to answer the question.
+const serverFacts = new Map<string, LocalServerFacts>()
+
+async function getLocalServerJson(url: string, apiKey: string): Promise<unknown> {
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+  try {
+    const response = await fetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(3_000) })
+    return response.ok ? await response.json() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * What a local server other than LM Studio runs the model with, read before
+ * each request like LM Studio's list (a llama.cpp router loads and unloads
+ * models, and a restarted server may have another context). `baseUrl` is the
+ * OpenAI-compatible base (…/v1), `serverRoot` the server itself. A server
+ * that does not answer keeps the facts last read for it.
+ */
+export async function readLocalServerFacts(
+  baseUrl: string,
+  serverRoot: string,
+  model: string,
+  apiKey: string,
+): Promise<LocalServerFacts | undefined> {
+  const key = `${baseUrl}\n${model}`
+  const facts = localServerModelFacts(await getLocalServerJson(`${baseUrl}/models`, apiKey), model)
+  if (!facts) return serverFacts.get(key)
+  if (facts.kind === 'llama.cpp' && facts.loaded) {
+    // A router answers for a model it has loaded; `autoload=false` never loads one.
+    const path = facts.router
+      ? `/props?${new URLSearchParams({ model: facts.id, autoload: 'false' })}`
+      : '/props'
+    const props = llamaCppPropsFacts(await getLocalServerJson(`${serverRoot}${path}`, apiKey))
+    if (props.slotContext !== undefined) {
+      facts.context = facts.context === undefined ? props.slotContext : Math.min(facts.context, props.slotContext)
+    }
+    if (facts.vision === undefined && props.vision !== undefined) facts.vision = props.vision
+  }
+  serverFacts.set(key, facts)
+  return facts
+}
+
+/** How Tau names the server in what it tells the user. */
+export function localServerName(kind: LocalServerKind | undefined): string {
+  return kind === undefined || kind === 'server' ? 'the local server' : kind
+}
+
+/**
+ * A refusal from vLLM or SGLang that gives the model's context and the
+ * prompt's exact size: an answer limit past the room the prompt leaves, or a
+ * prompt that alone does not fit. Undefined for any other error.
+ */
+export function parseLocalServerContextRefusal(
+  text: string,
+): { contextTokens: number; promptTokens: number } | undefined {
+  const context = /maximum context length (?:is|of) (\d+) tokens/i.exec(text) // vLLM, SGLang
+    ?? /maximum model length of (\d+)/i.exec(text) // vLLM's prompt check
+    ?? /model'?s context length \((\d+) tokens\)/i.exec(text) // SGLang's prompt check
+  const prompt = /\((\d+) in the messages, \d+ in the completion\)/i.exec(text) // vLLM before 0.10
+    ?? /your request has (\d+) input tokens/i.exec(text) // vLLM
+    ?? /your prompt contains at least (\d+) input tokens/i.exec(text) // vLLM
+    ?? /prompt \(length (\d+)\) is longer/i.exec(text) // vLLM's prompt check
+    ?? /(\d+) tokens from the input messages/i.exec(text) // SGLang
+    ?? /the input \((\d+) tokens\) is longer/i.exec(text) // SGLang's prompt check
+  if (!context || !prompt) return undefined
+  return { contextTokens: Number(context[1]), promptTokens: Number(prompt[1]) }
+}
+
+/**
+ * The answer limit for a request that a vLLM or SGLang refusal showed the
+ * exact room for: one token short of the context, since SGLang refuses a
+ * request that fills it exactly. Undefined when that room is too small for an
+ * answer and the conversation has to be compacted instead.
+ */
+export function answerRoomAfterRefusal(refusal: { contextTokens: number; promptTokens: number }): number | undefined {
+  const room = refusal.contextTokens - refusal.promptTokens - 1
+  return room >= MIN_OUTPUT_TOKENS ? room : undefined
+}
+
+/**
+ * What to tell the user when a request does not fit the context the server
+ * gives the model. Starts with "Prompt is too long" so a compaction whose own
+ * request does not fit drops its oldest part and tries again (compact.ts).
+ */
+export function localServerOverflowMessage(input: {
+  kind: LocalServerKind | undefined
+  model: string
+  requestTokens: number
+  contextTokens: number
+  maxContext?: number
+}): string {
+  const name = localServerName(input.kind)
+  const label = input.kind === undefined || input.kind === 'server' ? 'local server' : input.kind
+  const sizes = `This request is ${input.requestTokens.toLocaleString('en-US')} tokens, `
+    + `and ${name} runs "${input.model}" with ${input.contextTokens.toLocaleString('en-US')} tokens of context.`
+  const head = `Prompt is too long (${label}): ${sizes}`
+  if (input.maxContext !== undefined && input.contextTokens >= input.maxContext) {
+    return `${head} This model takes at most ${input.maxContext.toLocaleString('en-US')} tokens: run /compact, or pick a model with a larger context.`
+  }
+  const wanted = Math.max(localWorkableContext(input.model) ?? 0, roundUpToStep(input.requestTokens + ANSWER_ROOM))
+  const suggested = input.maxContext === undefined ? wanted : Math.min(wanted, input.maxContext)
+  const restart = input.kind === 'llama.cpp'
+    ? `start llama-server with a larger context, for example -c ${suggested}`
+    : input.kind === 'vLLM'
+      ? `start vLLM with a larger context, for example --max-model-len ${suggested}`
+      : input.kind === 'SGLang'
+        ? `start SGLang with a larger context, for example --context-length ${suggested}`
+        : 'give the model a larger context on the server'
+  return `${head} Run /compact, or ${restart}.`
+}
+
 function ollamaHeaders(apiKey: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`
@@ -566,20 +826,58 @@ export function lmStudioReasoningEffort(
   return undefined
 }
 
+/** The request field that caps a model's thinking tokens. */
+export type ThinkingBudgetField = 'thinking_budget_tokens' | 'thinking_token_budget'
+
+/** Thinking tokens per level on a server that takes a budget. */
+const THINKING_BUDGETS = { low: 2_048, medium: 8_192, high: 16_384 } as const
+/** What a thinking budget always leaves the answer: thinking and answer share the answer limit. */
+const MIN_ANSWER_TOKENS = 1_024
+
+/**
+ * The field that caps thinking on this server: llama.cpp takes
+ * `thinking_budget_tokens` (it then ends the thinking itself), vLLM
+ * `thinking_token_budget`. Undefined for any other server.
+ */
+export function thinkingBudgetField(kind: LocalServerKind | undefined): ThinkingBudgetField | undefined {
+  if (kind === 'llama.cpp') return 'thinking_budget_tokens'
+  if (kind === 'vLLM') return 'thinking_token_budget'
+  return undefined
+}
+
+/**
+ * The thinking budget for what was asked: TAU_LOCAL_THINKING_BUDGET when set
+ * and thinking is on, otherwise 2,048, 8,192 or 16,384 tokens for a level, and
+ * no limit for plain `on`. It always leaves the answer 1,024 tokens of the
+ * answer limit; when even that is not there, no budget is sent.
+ */
+export function localThinkingBudget(wanted: LocalThinking | undefined, maxTokens: number | undefined): number | undefined {
+  if (wanted === undefined || wanted === false) return undefined
+  const budget = envPositiveInt('TAU_LOCAL_THINKING_BUDGET') ?? (typeof wanted === 'string' ? THINKING_BUDGETS[wanted] : undefined)
+  if (budget === undefined) return undefined
+  const fitted = maxTokens === undefined ? budget : Math.min(budget, maxTokens - MIN_ANSWER_TOKENS)
+  return fitted > 0 ? fitted : undefined
+}
+
 /**
  * Thinking fields for any other local server (llama.cpp, vLLM and the rest,
  * which list no thinking options), for what was asked. These servers switch a
  * model's thinking with `chat_template_kwargs.enable_thinking`, which a model
  * whose template has no such switch ignores; a level goes as
- * `reasoning_effort`. Nothing asked sends nothing.
+ * `reasoning_effort`. A server that takes a thinking budget also gets one
+ * (localThinkingBudget), which is what makes a level change anything on
+ * llama.cpp. Nothing asked sends nothing.
  */
 export function otherLocalThinkingFields(
   wanted: LocalThinking | undefined,
-): { chat_template_kwargs: { enable_thinking: boolean } } | { reasoning_effort: 'low' | 'medium' | 'high' } | undefined {
+  budget?: { field: ThinkingBudgetField; tokens: number },
+): Record<string, unknown> | undefined {
   if (wanted === undefined) return undefined
-  return typeof wanted === 'boolean'
+  const fields: Record<string, unknown> = typeof wanted === 'boolean'
     ? { chat_template_kwargs: { enable_thinking: wanted } }
     : { reasoning_effort: wanted }
+  if (budget && wanted !== false) fields[budget.field] = budget.tokens
+  return fields
 }
 
 // Local OpenAI-compatible servers that refused a thinking field, per server
@@ -588,7 +886,8 @@ const refusesThinkingFields = new Set<string>()
 
 /** An error about a thinking field Tau added for a local server. */
 export function isLocalThinkingFieldRefusal(status: number, text: string): boolean {
-  return (status === 400 || status === 422) && /reasoning_effort|chat_template_kwargs|enable_thinking/i.test(text)
+  return (status === 400 || status === 422)
+    && /reasoning_effort|chat_template_kwargs|enable_thinking|thinking_budget_tokens|thinking_token_budget/i.test(text)
 }
 
 export function localServerRefusesThinkingFields(baseUrl: string, model: string): boolean {
@@ -669,6 +968,8 @@ export function resetLocalModelSettingsForTests(): void {
   modelFacts.clear()
   ownContexts.clear()
   refusesStreamOptions.clear()
+  noLmStudioListing.clear()
+  serverFacts.clear()
   refusesThink.clear()
   refusesThinkingFields.clear()
   gpuFitChecks.clear()

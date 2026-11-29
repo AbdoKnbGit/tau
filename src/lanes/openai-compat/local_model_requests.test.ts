@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { initOpenAICompatLane, openaiCompatLane } from './index.js'
 import { ollamaCpuShareNotice, resetLocalModelSettingsForTests } from './local_model_settings.js'
-import { localCompactionProfile, localTokenEstimate } from '../../utils/model/localModelContext.js'
+import { localCompactionProfile, localModelContext, localTokenEstimate } from '../../utils/model/localModelContext.js'
 import { onLocalModelNotice, resetLocalModelNoticesForTests } from '../../utils/model/localModelNotices.js'
 import type { AnthropicStreamEvent } from '../../services/api/providers/base_provider.js'
 
@@ -28,6 +28,7 @@ const ENV_KEYS = [
   'TAU_LOCAL_TOP_P',
   'TAU_LOCAL_TOP_K',
   'TAU_LOCAL_THINKING',
+  'TAU_LOCAL_THINKING_BUDGET',
 ]
 const saved = new Map<string, string | undefined>()
 
@@ -67,6 +68,24 @@ type Server = {
   thinks?: string
   /** Ollama /api/chat refuses any request with a `think` field. */
   refusesThink?: boolean
+  /**
+   * Another server behind the LM Studio provider, such as llama.cpp or vLLM:
+   * LM Studio's list answers 404, and these are the server's own answers.
+   */
+  otherServer?: {
+    /** Its /v1/models answer, or a status to fail with. */
+    models: unknown
+    /** llama.cpp's /props answer. */
+    props?: unknown
+    /** llama.cpp: refuses a prompt larger than this, with its own message. */
+    llamaContext?: number
+    /** vLLM: refuses a prompt and answer limit past this, with its own messages. */
+    vllmContext?: number
+    /** Counts a prompt at this share of Tau's 4-characters estimate (default 1). */
+    countRatio?: number
+    /** Refuses a thinking budget field with a 422, as a strict server would. */
+    refusesBudget?: boolean
+  }
 }
 
 function ndjson(lines: unknown[]): Response {
@@ -158,7 +177,41 @@ async function run(input: {
         { model: body.model, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 30, eval_count: 1 },
       ])
     }
-    if (href.endsWith('/api/v1/models')) return Response.json({ models: server.lmStudioModels ?? [] })
+    const other = server.otherServer
+    if (href.endsWith('/api/v1/models')) {
+      if (other) return Response.json({ error: { message: 'File Not Found', type: 'not_found_error', code: 404 } }, { status: 404 })
+      return Response.json({ models: server.lmStudioModels ?? [] })
+    }
+    if (other && href.endsWith('/v1/models')) {
+      return typeof other.models === 'number' ? new Response('busy', { status: other.models }) : Response.json(other.models)
+    }
+    if (other && new URL(href).pathname === '/props') {
+      return other.props === undefined ? new Response('not found', { status: 404 }) : Response.json(other.props)
+    }
+    if (other && href.endsWith('/chat/completions')) {
+      const promptTokens = Math.ceil((JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0)) / 4 * (other.countRatio ?? 1))
+      if (other.refusesBudget && (body.thinking_budget_tokens !== undefined || body.thinking_token_budget !== undefined)) {
+        const field = body.thinking_budget_tokens !== undefined ? 'thinking_budget_tokens' : 'thinking_token_budget'
+        return Response.json({ detail: [{ loc: ['body', field], msg: 'Extra inputs are not permitted' }] }, { status: 422 })
+      }
+      if (other.llamaContext !== undefined && promptTokens > other.llamaContext) {
+        return Response.json({ error: {
+          code: 400,
+          message: `request (${promptTokens} tokens) exceeds the available context size (${other.llamaContext} tokens), try increasing it`,
+          type: 'exceed_context_size_error',
+          n_prompt_tokens: promptTokens,
+          n_ctx: other.llamaContext,
+        } }, { status: 400 })
+      }
+      const limit = other.vllmContext
+      if (limit !== undefined && promptTokens >= limit) {
+        return Response.json({ object: 'error', message: `This model's maximum context length is ${limit} tokens. However, your request has ${promptTokens} input tokens. Please reduce the length of the input messages.`, type: 'BadRequestError', param: null, code: 400 }, { status: 400 })
+      }
+      if (limit !== undefined && promptTokens + body.max_tokens > limit) {
+        return Response.json({ object: 'error', message: `'max_tokens' or 'max_completion_tokens' is too large: ${body.max_tokens}. This model's maximum context length is ${limit} tokens and your request has ${promptTokens} input tokens (${body.max_tokens} > ${limit} - ${promptTokens}). (parameter=max_tokens, value=${body.max_tokens})`, type: 'BadRequestError', param: null, code: 400 }, { status: 400 })
+      }
+      return sse(body.model, body.stream_options?.include_usage ? promptTokens : undefined, server.reasons)
+    }
     if (href.endsWith('/chat/completions')) {
       if (server.refusesStreamOptions && body?.stream_options) {
         return Response.json({ error: "'stream_options' is not supported" }, { status: 400 })
@@ -570,6 +623,114 @@ describe('LM Studio', () => {
     expect(chats(sent)).toHaveLength(0)
     expect(text.startsWith('Prompt is too long (LM Studio): LM Studio has "local-model" loaded with 8,192 context tokens')).toBe(true)
   })
+
+  test('LM Studio itself is asked its own list and nothing else, as before', async () => {
+    const first = await run({ providerHint: 'lmstudio', model: 'local-model', server: { lmStudioModels: loaded } })
+    const second = await run({ providerHint: 'lmstudio', model: 'local-model', server: { lmStudioModels: loaded } })
+    for (const { sent } of [first, second]) {
+      expect(calls(sent)).toEqual(['GET /api/v1/models', 'POST /v1/chat/completions'])
+    }
+  })
+})
+
+// What the server is asked, in order.
+const calls = (sent: Sent[]) => sent.map(entry => {
+  const url = new URL(entry.url)
+  return `${entry.method} ${url.pathname}${url.search}`
+})
+
+const llamaModels = (model: string, nCtx: number) => ({
+  object: 'list',
+  data: [{ id: model, aliases: [model], object: 'model', owned_by: 'llamacpp', meta: { n_ctx: nCtx, n_ctx_train: 40_960 } }],
+})
+const llamaProps = (nCtx: number) => ({ default_generation_settings: { n_ctx: nCtx }, total_slots: 4 })
+const vllmModels = (model: string, maxModelLen: number) => ({
+  object: 'list',
+  data: [{ id: model, object: 'model', owned_by: 'vllm', root: model, max_model_len: maxModelLen }],
+})
+// Tau's character estimate of the request, before its margin.
+const estimateOf = (body: any) => (JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0)) / 4
+
+describe('llama.cpp, vLLM and SGLang behind the LM Studio provider', () => {
+  test("llama.cpp: the answer limit fits the context it runs, compaction plans for it, and LM Studio's list is not asked for again", async () => {
+    const server = { otherServer: { models: llamaModels('llama-model', 32_768), props: llamaProps(32_768), llamaContext: 32_768, countRatio: 0.9 } }
+    const first = await run({ providerHint: 'lmstudio', model: 'llama-model', system: 'x '.repeat(24_000), server })
+    expect(first.text).toBe('ok')
+    expect(calls(first.sent)).toEqual(['GET /api/v1/models', 'GET /v1/models', 'GET /props', 'POST /v1/chat/completions'])
+    const [chat] = chats(first.sent)
+    const estimate = estimateOf(chat!.body)
+    expect(chat!.body.max_tokens).toBeLessThan(32_768 - estimate)
+    expect(chat!.body.max_tokens).toBeGreaterThan(32_768 - estimate * 1.2)
+    expect(chat!.body.stream_options).toEqual({ include_usage: true })
+    expect(localCompactionProfile('lmstudio', 'llama-model')?.window).toBe(32_768)
+    // The server's exact count calibrated Tau's estimate, as LM Studio's does.
+    expect(localTokenEstimate('llama-model', 10_000)).toBe(Math.ceil(10_000 * 0.9 * 1.05))
+    const second = await run({ providerHint: 'lmstudio', model: 'llama-model', system: 'x '.repeat(24_000), server })
+    expect(calls(second.sent)).toEqual(['GET /v1/models', 'GET /props', 'POST /v1/chat/completions'])
+  })
+
+  test('llama.cpp: a slot context smaller than the whole one is what a request may use', async () => {
+    const server = { otherServer: { models: llamaModels('llama-model', 32_768), props: llamaProps(8_192) } }
+    const { sent } = await run({ providerHint: 'lmstudio', model: 'llama-model', server })
+    expect(localModelContext('lmstudio', 'llama-model')).toBe(8_192)
+    expect(chats(sent)[0]!.body.max_tokens).toBeLessThan(8_192)
+    expect(chats(sent)[0]!.body.max_tokens).toBeGreaterThan(8_000)
+  })
+
+  test('llama.cpp: a request larger than its context is refused once, with the sizes and the -c to start it with', async () => {
+    const server = { otherServer: { models: llamaModels('llama-model', 8_192), props: llamaProps(8_192), llamaContext: 8_192 } }
+    const { sent, text } = await run({ providerHint: 'lmstudio', model: 'llama-model', system: 'x '.repeat(40_000), server })
+    expect(chats(sent)).toHaveLength(1)
+    expect(text).toMatch(/^Prompt is too long \(llama\.cpp\): This request is [\d,]+ tokens, and llama\.cpp runs "llama-model" with 8,192 tokens of context\. /)
+    expect(text).toContain('Run /compact, or start llama-server with a larger context, for example -c 40960.')
+    expect(localModelContext('lmstudio', 'llama-model')).toBe(8_192)
+  })
+
+  test('vLLM: the prompt and the answer limit fit its max_model_len together, so the request goes through first time', async () => {
+    const server = { otherServer: { models: vllmModels('vllm-model', 40_960), vllmContext: 40_960 } }
+    const { sent, text } = await run({ providerHint: 'lmstudio', model: 'vllm-model', system: 'x '.repeat(24_000), server })
+    expect(text).toBe('ok')
+    expect(calls(sent)).toEqual(['GET /api/v1/models', 'GET /v1/models', 'POST /v1/chat/completions'])
+    const [chat] = chats(sent)
+    expect(estimateOf(chat!.body) + chat!.body.max_tokens).toBeLessThanOrEqual(40_960)
+    expect(localCompactionProfile('lmstudio', 'vllm-model')?.window).toBe(40_960)
+  })
+
+  test("vLLM that does not list its context: its refusal's exact room is used once, and remembered", async () => {
+    const server = { otherServer: { models: 500, vllmContext: 40_960 } }
+    const first = await run({ providerHint: 'lmstudio', model: 'vllm-model', system: 'x '.repeat(24_000), server })
+    expect(first.text).toBe('ok')
+    const [refused, resent] = chats(first.sent)
+    expect(refused!.body.max_tokens).toBe(32_000)
+    expect(resent!.body.max_tokens).toBe(40_960 - Math.ceil(estimateOf(resent!.body)) - 1)
+    const second = await run({ providerHint: 'lmstudio', model: 'vllm-model', system: 'x '.repeat(24_000), server })
+    expect(second.text).toBe('ok')
+    expect(chats(second.sent)).toHaveLength(1)
+  })
+
+  test('vLLM: a prompt that alone does not fit is not sent again; the message says how to start vLLM with more', async () => {
+    const server = { otherServer: { models: vllmModels('vllm-model', 40_960), vllmContext: 40_960 } }
+    const { sent, text } = await run({ providerHint: 'lmstudio', model: 'vllm-model', system: 'x '.repeat(100_000), server })
+    expect(chats(sent)).toHaveLength(1)
+    expect(text).toMatch(/^Prompt is too long \(vLLM\): This request is [\d,]+ tokens, and vLLM runs "vllm-model" with 40,960 tokens of context\. Run \/compact, or start vLLM with a larger context, for example --max-model-len \d+\.$/)
+  })
+
+  test('SGLang, or any server that states max_model_len, is planned for the same way', async () => {
+    const sglang = { object: 'list', data: [{ id: 'sg-model', object: 'model', owned_by: 'sglang', max_model_len: 32_768 }] }
+    const { sent } = await run({ providerHint: 'lmstudio', model: 'sg-model', server: { otherServer: { models: sglang } } })
+    expect(localCompactionProfile('lmstudio', 'sg-model')?.window).toBe(32_768)
+    expect(chats(sent)[0]!.body.max_tokens).toBeLessThan(32_768)
+  })
+
+  test("a server that states no context keeps today's request: only the user's answer cap applies", async () => {
+    const quiet = { object: 'list', data: [{ id: 'quiet-model', object: 'model', owned_by: 'organization_owner' }] }
+    const plain = await run({ providerHint: 'lmstudio', model: 'quiet-model', server: { otherServer: { models: quiet } } })
+    expect(chats(plain.sent)[0]!.body.max_tokens).toBe(32_000)
+    expect(localModelContext('lmstudio', 'quiet-model')).toBeUndefined()
+    process.env.TAU_LOCAL_MAX_OUTPUT_TOKENS = '4096'
+    const capped = await run({ providerHint: 'lmstudio', model: 'quiet-model', server: { otherServer: { models: quiet } } })
+    expect(chats(capped.sent)[0]!.body.max_tokens).toBe(4096)
+  })
 })
 
 describe('thinking on LM Studio and other local servers', () => {
@@ -646,6 +807,73 @@ describe('thinking on LM Studio and other local servers', () => {
     const after = await run({ providerHint: 'generic', model: 'my-model', genericUrl: 'https://llm.example.test/v1' })
     expect(chats(after.sent)[0]!.body).toEqual(chats(before.sent)[0]!.body)
     expect(thinkingFieldsOf(chats(after.sent)[0]!.body)).toEqual({})
+  })
+
+  const budgetFieldsOf = (body: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(body).filter(([key]) =>
+      key === 'reasoning_effort' || key === 'chat_template_kwargs' || key === 'thinking_budget_tokens' || key === 'thinking_token_budget'))
+  const llama = (nCtx = 32_768) => ({ otherServer: { models: llamaModels('llama-model', nCtx), props: llamaProps(nCtx) } })
+
+  test('llama.cpp: a level also caps the thinking with thinking_budget_tokens', async () => {
+    process.env.TAU_LOCAL_THINKING = 'low'
+    const low = await run({ providerHint: 'lmstudio', model: 'llama-model', server: llama() })
+    expect(budgetFieldsOf(chats(low.sent)[0]!.body)).toEqual({ reasoning_effort: 'low', thinking_budget_tokens: 2_048 })
+    process.env.TAU_LOCAL_THINKING = 'high'
+    const high = await run({ providerHint: 'lmstudio', model: 'llama-model', server: llama() })
+    expect(budgetFieldsOf(chats(high.sent)[0]!.body)).toEqual({ reasoning_effort: 'high', thinking_budget_tokens: 16_384 })
+  })
+
+  test('vLLM gets thinking_token_budget; a server that takes no budget gets none', async () => {
+    process.env.TAU_LOCAL_THINKING = 'medium'
+    const vllm = await run({ providerHint: 'lmstudio', model: 'vllm-model', server: { otherServer: { models: vllmModels('vllm-model', 40_960) } } })
+    expect(budgetFieldsOf(chats(vllm.sent)[0]!.body)).toEqual({ reasoning_effort: 'medium', thinking_token_budget: 8_192 })
+    const sglang = { data: [{ id: 'sg-model', object: 'model', owned_by: 'sglang', max_model_len: 32_768 }] }
+    const other = await run({ providerHint: 'lmstudio', model: 'sg-model', server: { otherServer: { models: sglang } } })
+    expect(budgetFieldsOf(chats(other.sent)[0]!.body)).toEqual({ reasoning_effort: 'medium' })
+  })
+
+  test('TAU_LOCAL_THINKING_BUDGET caps /thinking on as well; thinking off never gets a budget; nothing asked sends nothing', async () => {
+    process.env.TAU_LOCAL_THINKING_BUDGET = '300'
+    const plain = await run({ providerHint: 'lmstudio', model: 'llama-model', server: llama() })
+    expect(budgetFieldsOf(chats(plain.sent)[0]!.body)).toEqual({})
+    const on = await run({ providerHint: 'lmstudio', model: 'llama-model', thinking: { type: 'enabled' }, server: llama() })
+    expect(budgetFieldsOf(chats(on.sent)[0]!.body)).toEqual({ chat_template_kwargs: { enable_thinking: true }, thinking_budget_tokens: 300 })
+    process.env.TAU_LOCAL_THINKING = 'off'
+    const off = await run({ providerHint: 'lmstudio', model: 'llama-model', server: llama() })
+    expect(budgetFieldsOf(chats(off.sent)[0]!.body)).toEqual({ chat_template_kwargs: { enable_thinking: false } })
+  })
+
+  test('a small answer limit makes the budget smaller, so the answer keeps 1,024 tokens', async () => {
+    process.env.TAU_LOCAL_THINKING = 'high'
+    const { sent } = await run({ providerHint: 'lmstudio', model: 'llama-model', server: llama(4_096) })
+    const [chat] = chats(sent)
+    expect(chat!.body.max_tokens).toBeLessThan(4_096)
+    expect(chat!.body.thinking_budget_tokens).toBe(chat!.body.max_tokens - 1_024)
+  })
+
+  test('a server that refuses the budget gets the request again without the thinking fields, and never again', async () => {
+    process.env.TAU_LOCAL_THINKING = 'low'
+    const server = { otherServer: { ...llama().otherServer, refusesBudget: true } }
+    const first = await run({ providerHint: 'lmstudio', model: 'llama-model', server })
+    expect(first.text).toBe('ok')
+    expect(chats(first.sent).map(chat => budgetFieldsOf(chat.body))).toEqual([{ reasoning_effort: 'low', thinking_budget_tokens: 2_048 }, {}])
+    const second = await run({ providerHint: 'lmstudio', model: 'llama-model', server })
+    expect(chats(second.sent).map(chat => budgetFieldsOf(chat.body))).toEqual([{}])
+  })
+
+  test('LM Studio itself and Ollama get no budget field, whatever is asked', async () => {
+    process.env.TAU_LOCAL_THINKING = 'low'
+    const levels = lmStudioModel({ allowed_options: ['off', 'low', 'medium', 'high'], default: 'medium' })
+    const lms = await run({ providerHint: 'lmstudio', model: 'local-model', server: { lmStudioModels: levels } })
+    expect(budgetFieldsOf(chats(lms.sent)[0]!.body)).toEqual({ reasoning_effort: 'low' })
+    const ollama = await run({
+      providerHint: 'ollama',
+      model: 'qwen3:4b',
+      server: { show: { model_info: { 'qwen3.context_length': 40_960 }, capabilities: ['completion', 'thinking'] } },
+    })
+    const [chat] = chats(ollama.sent)
+    expect(chat!.body.think).toBe('low')
+    expect(budgetFieldsOf(chat!.body)).toEqual({})
   })
 })
 

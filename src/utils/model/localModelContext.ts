@@ -17,6 +17,9 @@
  *   when it does not (Tau sets Ollama's context per request).
  * - LM Studio: the context it loaded the model with, which only LM Studio
  *   changes. Tau reads it before every request.
+ * - llama.cpp, vLLM and SGLang behind the LM Studio provider: the context
+ *   the server says it runs the model with, read the same way, or the one its
+ *   last refusal named.
  *
  * Auto compaction then plans for the context the model really has.
  */
@@ -175,8 +178,9 @@ export function noteLocalSentContext(model: string, tokens: number): void {
 }
 
 /**
- * The context LM Studio has the model loaded with. Only LM Studio changes it,
- * so the latest one read counts; a model it unloaded keeps the last one.
+ * The context LM Studio has the model loaded with, or the one another server
+ * behind the LM Studio provider runs it with. Only the server changes it, so
+ * the latest one read counts; a model it unloaded keeps the last one.
  */
 export function noteLocalLoadedContext(model: string, tokens: number | undefined): void {
   if (positive(tokens)) loadedContexts.set(model, tokens)

@@ -33,7 +33,8 @@ export const lmStudioTransformer: Transformer = {
   },
 
   contextExceededMarkers(): string[] {
-    return ['context length', 'context window', 'prompt is too long', 'too long']
+    // The last one is llama.cpp's, for any server that passes it on.
+    return ['context length', 'context window', 'prompt is too long', 'too long', 'exceeds the available context size']
   },
 
   preferredEditFormat(_model: string): 'apply_patch' | 'edit_block' | 'str_replace' {

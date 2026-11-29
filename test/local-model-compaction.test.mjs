@@ -126,6 +126,78 @@ async function startFakeLmStudio({ loaded }) {
   }
 }
 
+const LLAMA_MODEL = 'compact-test-llama'
+const VLLM_MODEL = 'compact-test-vllm'
+
+// Another OpenAI-compatible server behind the LM Studio provider: no LM Studio
+// list (404, as llama.cpp and vLLM answer), its own model list, token counts
+// when asked, and its own refusals, word for word:
+//   llama.cpp: its running context in /v1/models and /props; it refuses a
+//     prompt over that context.
+//   vLLM: max_model_len in /v1/models; it refuses a request whose prompt and
+//     answer limit together pass max_model_len.
+async function startFakeOtherServer({ kind, context }) {
+  const chats = []
+  const calls = []
+  const model = kind === 'llama.cpp' ? LLAMA_MODEL : VLLM_MODEL
+  const server = createServer(async (request, response) => {
+    request.setEncoding('utf8')
+    let raw = ''
+    for await (const part of request) raw += part
+    const body = raw ? JSON.parse(raw) : null
+    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
+    calls.push(`${request.method} ${path}`)
+    const json = (data, status = 200) => {
+      response.writeHead(status, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(data))
+    }
+    if (path === '/v1/models') {
+      return json({
+        object: 'list',
+        data: [kind === 'llama.cpp'
+          ? { id: model, aliases: [model], object: 'model', owned_by: 'llamacpp', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, meta: { n_ctx: context, n_ctx_train: 131_072 } }
+          : { id: model, object: 'model', owned_by: 'vllm', root: model, max_model_len: context }],
+      })
+    }
+    if (kind === 'llama.cpp' && path === '/props') {
+      return json({ default_generation_settings: { n_ctx: context }, total_slots: 1, modalities: { vision: false, audio: false } })
+    }
+    if (path !== '/v1/chat/completions') {
+      return kind === 'llama.cpp'
+        ? json({ error: { code: 404, message: 'File Not Found', type: 'not_found_error' } }, 404)
+        : json({ detail: 'Not Found' }, 404)
+    }
+
+    const promptTokens = Math.ceil(JSON.stringify({ messages: body.messages, tools: body.tools ?? [] }).length / CHARS_PER_TOKEN)
+    const lastUser = [...body.messages].reverse().find(message => message.role === 'user')
+    const isCompaction = JSON.stringify(lastUser?.content ?? '').includes(SUMMARY_MARKER)
+    const asksUsage = body.stream_options?.include_usage === true
+    const refused = kind === 'llama.cpp' ? promptTokens > context : promptTokens + body.max_tokens > context
+    chats.push({ promptTokens, maxTokens: body.max_tokens, asksUsage, isCompaction, refused })
+    if (refused && kind === 'llama.cpp') {
+      return json({ error: { code: 400, message: `request (${promptTokens} tokens) exceeds the available context size (${context} tokens), try increasing it`, type: 'exceed_context_size_error', n_prompt_tokens: promptTokens, n_ctx: context } }, 400)
+    }
+    if (refused) {
+      return json({ object: 'error', message: `'max_tokens' or 'max_completion_tokens' is too large: ${body.max_tokens}. This model's maximum context length is ${context} tokens and your request has ${promptTokens} input tokens (${body.max_tokens} > ${context} - ${promptTokens}). (parameter=max_tokens, value=${body.max_tokens})`, type: 'BadRequestError', param: null, code: 400 }, 400)
+    }
+    const text = isCompaction ? '<summary>The user shared long project notes in several parts.</summary>' : 'Noted.'
+    const chunk = data => response.write(`data: ${JSON.stringify(data)}\n\n`)
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    chunk({ id: 'x', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })
+    chunk({ id: 'x', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+    if (asksUsage) chunk({ id: 'x', object: 'chat.completion.chunk', model, choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: 8, total_tokens: promptTokens + 8 } })
+    response.end('data: [DONE]\n\n')
+  })
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  return {
+    chats,
+    calls,
+    model,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+    close: () => new Promise(done => { server.closeAllConnections?.(); server.close(() => done()) }),
+  }
+}
+
 function freshPlace(name, provider = 'ollama') {
   const home = join(root, name)
   const workspace = join(home, 'workspace')
@@ -307,3 +379,43 @@ test('an LM Studio model compacts within the context LM Studio loaded it with', 
     await server.close()
   }
 })
+
+for (const kind of ['llama.cpp', 'vLLM']) {
+  test(`a ${kind} model behind the LM Studio provider compacts within the context ${kind} runs it with`, async () => {
+    const contextSize = 32_768
+    const server = await startFakeOtherServer({ kind, context: contextSize })
+    try {
+      const place = freshPlace(`other-${kind}`, 'lmstudio')
+      const turns = 14
+      const run = await runConversation(place, cleanEnv(place, { LMSTUDIO_BASE_URL: server.baseUrl }), turns, server.model)
+      const chats = server.chats
+      const context = describeRun(run, server)
+      if (process.env.TAU_LOCAL_COMPACTION_VERBOSE) console.log(server.calls, chats)
+
+      assert.equal(run.results, turns, context)
+      assert.doesNotMatch(run.stdout, /Prompt is too long|API error/, context)
+      // The server was never asked for a request it had to refuse.
+      assert.deepEqual(chats.filter(chat => chat.refused), [], context)
+      const compactions = chats.filter(chat => chat.isCompaction)
+      assert.ok(compactions.length >= 1, `no compaction request\n${context}`)
+      for (const chat of chats) {
+        assert.equal(chat.asksUsage, true, context)
+        // Room for an answer, within the context: what vLLM checks, and what
+        // keeps llama.cpp from running out of context mid-answer.
+        assert.ok(chat.promptTokens + chat.maxTokens <= contextSize, `answer limit past the context: ${JSON.stringify(chat)}\n${context}`)
+        assert.ok(chat.promptTokens + 1024 <= contextSize || chat.isCompaction, `no room for an answer: ${JSON.stringify(chat)}\n${context}`)
+      }
+      // Compaction fired near 80% of the server's context, not at a 200K default.
+      const before = chats[chats.indexOf(compactions[0]) - 1]
+      assert.ok(before.promptTokens < contextSize * 0.8 + 3000, context)
+      assert.ok(compactions[0].maxTokens >= 2000, context)
+      const afterCompaction = chats.slice(chats.indexOf(compactions[0]) + 1).filter(chat => !chat.isCompaction)
+      assert.ok(afterCompaction.length >= 1, context)
+      assert.ok(afterCompaction[0].promptTokens < before.promptTokens / 2, context)
+      // LM Studio's list was asked for once: its 404 says this is another server.
+      assert.equal(server.calls.filter(call => call === 'GET /api/v1/models').length, 1, context)
+    } finally {
+      await server.close()
+    }
+  })
+}
