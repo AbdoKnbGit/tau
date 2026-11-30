@@ -52,6 +52,43 @@ export function peerCommandLine(argv: readonly string[], platform = process.plat
     .join(' ')
 }
 
+/**
+ * Text a window command could read as syntax instead of an argument: cmd's
+ * start (& | ^ < > and % ! expansion), Windows Terminal (;), shells ($ `),
+ * quotes and control characters. Node quotes an argument only when it has a
+ * space, so `x&calc` would reach cmd as two commands.
+ */
+function hasPeerCommandSyntax(text: string): boolean {
+  return /[&|^<>%;"!$`]/.test(text) || [...text].some(ch => ch.charCodeAt(0) < 0x20)
+}
+
+/** A session title made safe for the window command (and for -n). */
+function peerWindowTitle(text: string): string {
+  return [...text]
+    .map(ch => (hasPeerCommandSyntax(ch) ? ' ' : ch))
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^-+\s*/, '')
+    .slice(0, 64) || 'tau'
+}
+
+/**
+ * Why OpenPeer must not open this, or null. Everything here can end up in the
+ * window's command line, which the model writes and bypass mode doesn't show.
+ */
+export function openPeerInputProblem(input: OpenPeerInput): string | null {
+  const name = input.name?.trim()
+  if (name && (name.length > 64 || name.startsWith('-') || hasPeerCommandSyntax(name))) {
+    return 'name must be a short plain name (letters, digits, spaces, - . _), not starting with "-"'
+  }
+  const folder = input.folder?.trim()
+  if (folder && hasPeerCommandSyntax(folder)) {
+    return 'OpenPeer cannot open a folder whose path has & | ^ < > % ; " ! $ or `; ask the user to open that session'
+  }
+  return null
+}
+
 /** lstat, not stat: Windows app aliases, which is what wt.exe usually is, can't be stat'ed. */
 function isOnPeerPath(exe: string, env: NodeJS.ProcessEnv): boolean {
   const dirs = (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean)
@@ -224,7 +261,7 @@ export async function openPeerSession(
   input: OpenPeerInput,
   options: PeerTaskOptions & { openCommand?: readonly string[] },
 ): Promise<{ ok: boolean; message: string }> {
-  const problem = cannotSendPeerTask(options)
+  const problem = cannotSendPeerTask(options) ?? openPeerInputProblem(input)
   if (problem) return { ok: false, message: problem }
 
   let sessionId: string
@@ -254,6 +291,9 @@ export async function openPeerSession(
     }
     sessionId = found[0]!.sessionId
     folder = found[0]!.cwd!
+    if (hasPeerCommandSyntax(folder)) {
+      return { ok: false, message: `That session's folder has characters a window command could misread: ${folder}. Ask the user to reopen it.` }
+    }
     // The name the session itself will answer under: its title, else its folder.
     title = found[0]!.customTitle?.trim() || basename(folder) || 'tau'
   } else {
@@ -262,7 +302,7 @@ export async function openPeerSession(
       return { ok: false, message: 'Give folder as the absolute path of an existing folder, or session to reopen one.' }
     }
     sessionId = randomUUID()
-    title = input.name?.trim() || basename(folder) || 'tau'
+    title = peerWindowTitle(input.name?.trim() || basename(folder))
   }
   if (!existsSync(folder)) {
     return { ok: false, message: `That session's folder no longer exists: ${folder}` }
@@ -281,7 +321,7 @@ export async function openPeerSession(
   const template = options.openCommand?.length ? options.openCommand : defaultOpenCommand()
   const after = `Its answer arrives later as a task notification for peer:${title}. Don't wait or poll for it.`
   if (template) {
-    const argv = expandOpenCommand(template, { folder, title, tauArgs })
+    const argv = expandOpenCommand(template, { folder, title: peerWindowTitle(title), tauArgs })
     if (await startWindow(argv, folder, windowEnv())) {
       return { ok: true, message: `Opening "${title}" in a new window (${folder}); it takes the task as soon as it starts. ${after}` }
     }

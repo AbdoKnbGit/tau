@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import { getSessionId } from '../../bootstrap/state.js'
-import { openPeerSession } from '../../services/peers/open.js'
+import { openPeerInputProblem, openPeerSession } from '../../services/peers/open.js'
 import { isOrchestrator } from '../../services/peers/runtime.js'
 import { readPeerSettings } from '../../services/peers/settings.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
@@ -59,14 +59,14 @@ export const OpenPeerTool = buildTool({
         ? 'give session (to reopen one) or folder (for a new one)'
         : !input.message.trim()
           ? 'message must not be empty'
-          : null
+          : openPeerInputProblem(input)
     return problem ? { result: false, message: problem, errorCode: 9 } : { result: true }
   },
   // It starts a process the user will see, possibly in another project.
   async checkPermissions(input) {
     const what = input.session?.trim()
       ? `reopen session ${input.session.trim()}`
-      : `open a new Tau session in ${input.folder?.trim()}`
+      : `open a new Tau session${input.name?.trim() ? ` "${input.name.trim()}"` : ''} in ${input.folder?.trim()}`
     return { behavior: 'ask' as const, message: `Let the orchestrator ${what} in a new window and give it this task?` }
   },
   renderToolUseMessage(input) {

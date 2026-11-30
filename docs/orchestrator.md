@@ -32,6 +32,8 @@ A session is never both, so a task can't bounce back and forth, and an answer ne
 
 When no running session fits, the orchestrator uses OpenPeer to open one in a new terminal window. That can be a new session in a folder, or a closed session again with its whole history. It asks your permission each time. A window opened this way takes tasks only from that orchestrator, until you run `/peers on` in it.
 
+The permission prompt shows the session's name. A name or folder with characters a terminal could read as a command (`& | ^ < > % ; " ! $` and backticks) is refused.
+
 Built-in window commands:
 
 | Where Tau runs | Window it opens |

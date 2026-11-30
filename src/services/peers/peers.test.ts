@@ -16,6 +16,7 @@ import {
   describeClosedSession,
   expandOpenCommand,
   listClosedSessions,
+  openPeerInputProblem,
   openPeerSession,
   openSessionIds,
 } from './open.js'
@@ -575,6 +576,33 @@ async function main(): Promise<void> {
       const id = result.message.match(/--session-id ([0-9a-f-]+)/)?.[1]
       assert(id && result.message.includes(`tau --session-id ${id}`), result.message)
       eq((await takeMessages(id!)).length, 1, 'waiting')
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  await test('OpenPeer refuses names and folders a window command could misread', () => {
+    const base = { folder: 'C:\\work\\web', message: 'go' }
+    for (const name of ['x&calc', 'a;b', 'a|b', '$(id)', '`id`', 'a"b', '%PATH%', 'a^b', 'a<b', '-rf', 'line\nbreak', 'x'.repeat(65)]) {
+      assert(openPeerInputProblem({ ...base, name })?.startsWith('name must be'), `name ${JSON.stringify(name)}`)
+    }
+    for (const name of ['web', 'web app', 'my-app_2.0', 'Projet été']) {
+      eq(openPeerInputProblem({ ...base, name }), null, `name ${name}`)
+    }
+    assert(openPeerInputProblem({ folder: 'C:\\work\\a&b', message: 'go' })?.includes('cannot open a folder'), 'folder')
+    eq(openPeerInputProblem({ folder: 'C:\\Program Files (x86)\\web', message: 'go' }), null, 'spaces and brackets are fine')
+  })
+
+  await test('a refused OpenPeer opens no window and posts no task', async () => {
+    orchestrate()
+    const folder = mkdtempSync(join(tmpdir(), 'tau-peers-proj-'))
+    const record = join(folder, 'argv.json')
+    try {
+      const result = await openPeerSession({ folder, name: 'x&calc', message: 'go' }, { ...options(), openCommand: recordingCommand(record) })
+      assert(!result.ok && result.message.startsWith('name must be'), result.message)
+      await new Promise(r => setTimeout(r, 300))
+      assert(!existsSync(record), 'no window started')
+      eq(getPeerRole(), { kind: 'orchestrator', openTasks: 0 }, 'no task posted')
     } finally {
       rmSync(folder, { recursive: true, force: true })
     }
