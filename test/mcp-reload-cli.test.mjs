@@ -274,6 +274,9 @@ async function changedConfigCase(pty, command) {
       await waitFor(() => mainAfter('after').length > 0, `the request after ${command}`, 60_000, details)
       assert.equal(probeTools(mainAfter('after')[0]).length, 2, `the first request after ${command} waited for the restarted server\n${details()}`)
       await waitFor(() => !alive(old), 'the replaced server to exit', 15_000, details)
+      // A slow runner can close the old server before the new one has written
+      // its start line: wait for that line instead of reading the log at once.
+      await waitFor(() => lab.starts().some(s => s.marker === 'new'), 'the restarted server to start', 15_000, details)
       assert.deepEqual(lab.starts().map(s => s.marker), ['old', 'new'], details())
     })
   } finally {
