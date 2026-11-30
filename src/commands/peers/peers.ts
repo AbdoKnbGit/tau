@@ -27,7 +27,7 @@ export const call: LocalCommandCall = async args => {
     ? `This session is an orchestrator. Tasks sent since your last message: ${taskBudgetUsed()} of ${readPeerSettings().taskLimit}.`
     : isAccepting()
       ? 'This session takes tasks from orchestrator sessions. /peers off stops it.'
-      : "This session doesn't take tasks. /peers on lets an orchestrator (tau --orchestrate) send it tasks."
+      : "This session doesn't take tasks. /peers on lets an orchestrator (tau --orchestrate) send it tasks; tau --peer starts a session that takes them."
   const peers = await listPeerLines()
   const list = peers.length
     ? `Other sessions that take tasks:\n${peers.map(line => `  ${line}`).join('\n')}`

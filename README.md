@@ -270,7 +270,7 @@ Copying or exporting preserves the original LaTeX. Unsupported expressions stay 
 ### Orchestrate other sessions
 
 Start one session with `tau --orchestrate` and it hands the real work to other Tau sessions on your machine: each works in its own folder, with its own provider and model, in a window you can watch.
-Run `/peers on` in a session to let it take tasks, or let the orchestrator open one; answers come back by themselves, and the footer shows which window orchestrates and which works.
+Start a session with `tau --peer`, or run `/peers on` in one, to let it take tasks, or let the orchestrator open one; answers come back by themselves, and the footer shows which window orchestrates and which works.
 The orchestrator only reads and delegates, a worker follows the orchestrator's bypass for that task only, and no prompt cache is broken. [How it works](docs/orchestrator.md).
 
 ### Plan mode

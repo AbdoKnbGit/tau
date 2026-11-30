@@ -67,6 +67,8 @@ let orchestratorRole = false
 let acceptingPeerTasks = false
 /** Set by --peer-of: a session OpenPeer opened takes tasks only from its opener. */
 let acceptPeerTasksOnlyFrom: string | null = null
+/** Set by --peer: the session takes tasks from the start, as if /peers on ran. */
+let acceptPeerTasksAtStartup = false
 let peerHandlers: PeerHandlers | null = null
 let peerSelf: (PeerSelf & { activeAt: number }) | null = null
 let peerPollTimer: ReturnType<typeof setInterval> | null = null
@@ -143,6 +145,11 @@ export function isAccepting(): boolean {
 /** Called from main.tsx for --peer-of, before the REPL starts. */
 export function acceptPeersFrom(sessionId: string): void {
   acceptPeerTasksOnlyFrom = sessionId
+}
+
+/** Called from main.tsx for --peer, before the REPL starts. */
+export function acceptPeersAtStartup(): void {
+  acceptPeerTasksAtStartup = true
 }
 
 function ownPeerSender(permissionMode?: string): PeerSender {
@@ -226,7 +233,7 @@ export function attachPeerSession(
     acceptingPeerTasks = true
     startPeerTimers()
     writeOwnPeerCard()
-  } else if (acceptTasks) {
+  } else if (acceptTasks || acceptPeerTasksAtStartup) {
     setAccepting(true)
   }
   notifyPeerRole()
@@ -250,8 +257,9 @@ export function setAccepting(on: boolean): string | null {
   }
   if (!peerSelf || !peerHandlers) return 'Peer messaging is not ready in this session yet.'
   acceptingPeerTasks = on
-  // An explicit /peers on|off replaces a --peer-of restriction.
+  // An explicit /peers on|off replaces a --peer-of restriction and the --peer start.
   acceptPeerTasksOnlyFrom = null
+  acceptPeerTasksAtStartup = false
   notifyPeerRole()
   if (on) {
     startPeerTimers()
@@ -526,6 +534,7 @@ export async function resetPeersForTesting(): Promise<void> {
   await peerPollInFlight
   orchestratorRole = false
   acceptPeerTasksOnlyFrom = null
+  acceptPeerTasksAtStartup = false
   peerSelf = null
   peerInboxIds.clear()
   openPeerTasks.clear()

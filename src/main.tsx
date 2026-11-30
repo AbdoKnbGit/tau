@@ -34,7 +34,7 @@ import { initBuiltinPlugins } from './plugins/bundled/index.js';
 import { getEnvironmentPluginPaths, setSessionPluginUrls } from './utils/plugins/sessionPaths.js';
 import { launchRepl } from './replLauncher.js';
 import { requestLocalAtStartup } from './services/remote/autostart.js';
-import { acceptPeersFrom, setOrchestrator } from './services/peers/runtime.js';
+import { acceptPeersAtStartup, acceptPeersFrom, setOrchestrator } from './services/peers/runtime.js';
 import { hasGrowthBookEnvOverride, initializeGrowthBook, refreshGrowthBookAfterAuthChange } from './services/analytics/growthbook.js';
 import { fetchBootstrapData } from './services/api/bootstrap.js';
 import { type DownloadResult, downloadSessionFiles, type FilesApiConfig, parseFileSpecs } from './services/api/filesApi.js';
@@ -1101,7 +1101,7 @@ async function run(): Promise<CommanderCommand> {
   // --plugin-dir takes exactly one arg; repeat the flag for multiple dirs.
   .option('--plugin-dir <path>', 'Load a plugin directory or ZIP for this session (repeatable)', (val: string, prev: string[]) => [...prev, val], [] as string[])
   .option('--plugin-url <urls>', 'Load plugin ZIP archives from URLs for this session (repeatable)', (val: string, prev: string[]) => [...prev, val], [] as string[])
-  .option('--disable-slash-commands', 'Disable all skills', () => true).option('--chrome', 'Enable Tau in Chrome integration').option('--no-chrome', 'Disable Tau in Chrome integration').option('--remote-local', 'Start /remote local with the session: a phone on your Wi-Fi can connect, and phones you chose to remember reconnect without a QR code (plain HTTP on your network)', () => true).option('--orchestrate', 'Start as an orchestrator: send tasks to other Tau sessions on this machine and get their answers back (they opt in with /peers on)', () => true).addOption(new Option('--peer-of <sessionId>', 'Take tasks from this orchestrator session only (set by OpenPeer)').hideHelp()).option('--file <specs...>', 'File resources to download at startup. Format: file_id:relative_path (e.g., --file file_abc:doc.txt file_def:img.png)').action(async (prompt, options) => {
+  .option('--disable-slash-commands', 'Disable all skills', () => true).option('--chrome', 'Enable Tau in Chrome integration').option('--no-chrome', 'Disable Tau in Chrome integration').option('--remote-local', 'Start /remote local with the session: a phone on your Wi-Fi can connect, and phones you chose to remember reconnect without a QR code (plain HTTP on your network)', () => true).option('--orchestrate', 'Start as an orchestrator: send tasks to other Tau sessions on this machine and get their answers back (they opt in with /peers on or --peer)', () => true).option('--peer', 'Take tasks from orchestrator sessions on this machine from the start, as /peers on does; /peers off stops it', () => true).addOption(new Option('--peer-of <sessionId>', 'Take tasks from this orchestrator session only (set by OpenPeer)').hideHelp()).option('--file <specs...>', 'File resources to download at startup. Format: file_id:relative_path (e.g., --file file_abc:doc.txt file_def:img.png)').action(async (prompt, options) => {
     trace('action_handler_start');
     profileCheckpoint('action_handler_start');
 
@@ -1958,6 +1958,16 @@ async function run(): Promise<CommanderCommand> {
       requestLocalAtStartup();
     }
 
+    // --peer: take tasks from the start, as /peers on does. Checked first, so a
+    // clash with the other peer flags is reported for --peer.
+    if (options.peer) {
+      const clash = options.orchestrate ? '--peer and --orchestrate cannot be used together: a session either takes tasks or sends them' : options.peerOf ? '--peer cannot be used with --peer-of, which takes tasks from one orchestrator only' : isNonInteractiveSession ? '--peer needs an interactive session, so it cannot be used with --print' : null;
+      if (clash) {
+        writeToStderr(`Error: ${clash}.\n`);
+        process.exit(1);
+      }
+      acceptPeersAtStartup();
+    }
     // --orchestrate adds ListPeers and peer: addresses to SendMessage, so it
     // must be set before getTools() and never change for the process.
     if (options.orchestrate) {

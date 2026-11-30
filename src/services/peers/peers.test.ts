@@ -20,8 +20,10 @@ import {
   openSessionIds,
 } from './open.js'
 import {
+  acceptPeersAtStartup,
   acceptPeersFrom,
   attachPeerSession,
+  detachPeerSession,
   getPeerRole,
   isAccepting,
   openTaskCount,
@@ -593,6 +595,26 @@ async function main(): Promise<void> {
     await postMessage(taskFor(WORKER, { text: 'now anyone', from: { sessionId: OTHER, name: 'x', cwd: 'C:\\x' } }))
     await pollPeersForTesting()
     eq(h.tasks.map(t => t.text), ['from opener', 'now anyone'], 'opened up')
+  })
+
+  await test('a session started with --peer takes tasks at once, from any orchestrator, until /peers off', async () => {
+    acceptPeersAtStartup()
+    const h = recorder()
+    attachPeerSession(h, { sessionId: WORKER, cwd: 'C:\\a', name: 'api', status: 'idle' }, false)
+    await settlePeersForTesting()
+    eq((await listLiveCards()).map(c => c.name), ['api'], 'card without /peers on')
+    eq(getPeerRole(), { kind: 'worker', workingFor: null }, 'worker badge')
+    await postMessage(taskFor(WORKER, { text: 'from any', from: { sessionId: OTHER, name: 'x', cwd: 'C:\\x' } }))
+    await pollPeersForTesting()
+    eq(h.tasks.map(t => t.text), ['from any'], 'any orchestrator')
+    eq(setAccepting(false), null, '/peers off')
+    await settlePeersForTesting()
+    eq((await listLiveCards()).length, 0, 'card gone')
+    assert(!isAccepting(), 'stopped')
+    // /peers off is the user's word from then on: attaching again does not turn it back on.
+    detachPeerSession()
+    attachPeerSession(h, { sessionId: WORKER, cwd: 'C:\\a', name: 'api', status: 'idle' }, false)
+    assert(!isAccepting(), 'still off after a new attach')
   })
 
   await test('a task may wait longer when asked, a bad wait means the default', async () => {

@@ -4,7 +4,7 @@ One Tau session can act as an **orchestrator**: it plans, hands the real work to
 
 ## Quick start
 
-1. In each project that should take tasks, start Tau and run `/peers on`.
+1. In each project that should take tasks, start Tau with `tau --peer`, or run `/peers on` in a session that's already open.
 2. Start the orchestrator: `tau --orchestrate`.
 3. Ask for work in plain words, for example *"Have the api session fix the failing login test"*. The orchestrator finds the sessions, sends the tasks, and tells you what came back.
 
@@ -14,7 +14,7 @@ You don't have to name tools or sessions. The orchestrator's system prompt tells
 
 | | Orchestrator | Worker |
 | --- | --- | --- |
-| Started with | `tau --orchestrate` | Any `tau`, then `/peers on`. Or a window the orchestrator opened |
+| Started with | `tau --orchestrate` | `tau --peer`, or any `tau` then `/peers on`. Or a window the orchestrator opened |
 | Footer | `◆ orchestrator`, plus the number of tasks it waits on | `● worker`, plus whose task it runs right now |
 | Does | Reads, plans, sends tasks, opens sessions | The work, in its own permission mode |
 | Never | Changes files or runs commands that change things | Sends tasks |
@@ -98,12 +98,14 @@ Taking part changes nothing that providers cache:
 - Answers are cut at `peers.replyLimit` characters (default 8000).
 - The orchestrator treats an answer as a report from another session, never as your instruction.
 - Everything stays on your machine, in `tau-peers` inside Tau's config folder.
+- Tasks are plain files there, so any program running as you can leave one for a session that takes tasks, and a task that says its sender has bypass on runs with bypass on. Let a session take tasks (`/peers on`, `tau --peer`, `peers.inbound`) only where that is fine.
 
 ## Commands and settings
 
 | | |
 | --- | --- |
 | `tau --orchestrate` | Start an orchestrator. Not available with `--print`. |
+| `tau --peer` | Start a session that takes tasks, as `/peers on` does. Not available with `--print`, `--orchestrate` or `--peer-of`. |
 | `/peers` | Show this session's role and the sessions that take tasks |
 | `/peers on`, `/peers off` | Start or stop taking tasks in this session |
 
