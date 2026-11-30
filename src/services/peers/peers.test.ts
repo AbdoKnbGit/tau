@@ -581,7 +581,7 @@ async function main(): Promise<void> {
     }
   })
 
-  await test('OpenPeer refuses names and folders a window command could misread', () => {
+  await test('OpenPeer refuses names, folders, providers and models a window command could misread', () => {
     const base = { folder: 'C:\\work\\web', message: 'go' }
     for (const name of ['x&calc', 'a;b', 'a|b', '$(id)', '`id`', 'a"b', '%PATH%', 'a^b', 'a<b', '-rf', 'line\nbreak', 'x'.repeat(65)]) {
       assert(openPeerInputProblem({ ...base, name })?.startsWith('name must be'), `name ${JSON.stringify(name)}`)
@@ -591,6 +591,15 @@ async function main(): Promise<void> {
     }
     assert(openPeerInputProblem({ folder: 'C:\\work\\a&b', message: 'go' })?.includes('cannot open a folder'), 'folder')
     eq(openPeerInputProblem({ folder: 'C:\\Program Files (x86)\\web', message: 'go' }), null, 'spaces and brackets are fine')
+    assert(openPeerInputProblem({ ...base, provider: 'nope', model: 'x' })?.includes('use one of'), 'unknown provider')
+    assert(openPeerInputProblem({ ...base, provider: 'deepseek' })?.startsWith('provider needs model'), 'provider without model')
+    eq(openPeerInputProblem({ ...base, provider: 'DeepSeek', model: 'deepseek-chat' }), null, 'a display name is fine')
+    for (const model of ['qwen3:4b', 'deepseek/deepseek-v3', '@cf/meta/llama-3-8b', 'claude-opus-4-7[1m]', 'accounts/fireworks/models/x']) {
+      eq(openPeerInputProblem({ ...base, model }), null, `model ${model}`)
+    }
+    for (const model of ['gpt&calc', 'a b', 'x;y', '-x', '$(id)']) {
+      assert(openPeerInputProblem({ ...base, model })?.includes('not a model id'), `model ${model}`)
+    }
   })
 
   await test('a refused OpenPeer opens no window and posts no task', async () => {
@@ -603,6 +612,55 @@ async function main(): Promise<void> {
       await new Promise(r => setTimeout(r, 300))
       assert(!existsSync(record), 'no window started')
       eq(getPeerRole(), { kind: 'orchestrator', openTasks: 0 }, 'no task posted')
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  await test('OpenPeer opens a session on the provider and model asked for, after the usual arguments', async () => {
+    orchestrate()
+    const folder = mkdtempSync(join(tmpdir(), 'tau-peers-proj-'))
+    const record = join(folder, 'argv.json')
+    const reopened = join(folder, 'reopened.json')
+    try {
+      const opened = await openPeerSession(
+        { folder, name: 'web', message: 'go', provider: 'DeepSeek', model: 'deepseek-chat' },
+        { ...options(), openCommand: recordingCommand(record) },
+      )
+      assert(opened.ok, opened.message)
+      const argv = await waitForFile(record)
+      eq(argv.slice(-6), ['--peer-of', ORCH, '--provider', 'deepseek', '--model', 'deepseek-chat'], 'canonical provider and model, last')
+      saveTranscript('abcd7777-0000-4000-8000-000000000000', folder, 'auth; work')
+      const again = await openPeerSession(
+        { session: 'abcd7777', message: 'go on', provider: 'openai', model: 'gpt-6-luna' },
+        { ...options(), openCommand: recordingCommand(reopened) },
+      )
+      assert(again.ok, again.message)
+      const resumed = await waitForFile(reopened)
+      eq(resumed[1], 'auth work', 'a title made safe for the window command')
+      eq(
+        resumed.slice(-8),
+        ['--resume', 'abcd7777-0000-4000-8000-000000000000', '--peer-of', ORCH, '--provider', 'openai', '--model', 'gpt-6-luna'],
+        'resumed on them',
+      )
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  await test('a session that is already open keeps its own provider and model', async () => {
+    orchestrate()
+    const folder = mkdtempSync(join(tmpdir(), 'tau-peers-proj-'))
+    try {
+      const id = '88886666-0000-4000-8000-000000000000'
+      saveTranscript(id, folder, 'busy one')
+      registerOpen(id, process.pid)
+      await writeCard(cardFor(id, 'busy one'))
+      const routed = await openPeerSession(
+        { session: id, message: 'x', provider: 'deepseek', model: 'deepseek-chat' },
+        { ...options(), openCommand: ['nothing-here'] },
+      )
+      assert(routed.ok && routed.message.includes('keeps its own provider and model'), routed.message)
     } finally {
       rmSync(folder, { recursive: true, force: true })
     }

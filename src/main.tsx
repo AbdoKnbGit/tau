@@ -165,6 +165,7 @@ import { logContextMetrics } from 'src/utils/api.js';
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME, isClaudeInChromeAvailable, isClaudeInChromeMCPServer } from 'src/utils/claudeInChrome/common.js';
 import { registerCleanup } from 'src/utils/cleanupRegistry.js';
 import { eagerParseCliFlag } from 'src/utils/cliArgs.js';
+import { listAPIProviderNames, resolveAPIProviderName, setLaunchProvider } from 'src/utils/model/providers.js';
 import { createEmptyAttributionState } from 'src/utils/commitAttribution.js';
 import { countConcurrentSessions, registerSession, updateSessionName } from 'src/utils/concurrentSessions.js';
 import { getCwd } from 'src/utils/cwd.js';
@@ -539,6 +540,27 @@ function eagerLoadSettings(): void {
     loadSettingSourcesFromFlag(settingSourcesArg);
   }
   profileCheckpoint('eagerLoadSettings_end');
+}
+
+/**
+ * --provider runs this process on another provider without saving it, so it is
+ * read here, before init() or anything else asks for the provider. It needs a
+ * model: the saved model belongs to the saved provider, and providers share no
+ * default (getDefaultMainLoopModel() is a Claude model).
+ */
+function eagerLoadProvider(): void {
+  const value = eagerParseCliFlag('--provider');
+  if (value === undefined) return;
+  const provider = resolveAPIProviderName(value);
+  if (!provider) {
+    process.stderr.write(chalk.red(`Error: --provider "${value}" is not a provider. Use one of: ${listAPIProviderNames().join(', ')}.\n`));
+    process.exit(1);
+  }
+  if (!eagerParseCliFlag('--model') && !process.env.ANTHROPIC_MODEL) {
+    process.stderr.write(chalk.red(`Error: --provider needs --model too: your saved model belongs to your saved provider.\n`));
+    process.exit(1);
+  }
+  setLaunchProvider(provider);
 }
 function initializeEntrypoint(isNonInteractive: boolean): void {
   // Skip if already set (e.g., by SDK or other entrypoints)
@@ -930,6 +952,7 @@ export async function main() {
   trace('Calling eagerLoadSettings...');
   // Parse and load settings flags early, before init()
   eagerLoadSettings();
+  eagerLoadProvider();
   trace('eagerLoadSettings complete.');
   profileCheckpoint('main_before_run');
   trace('Calling run()...');
@@ -1086,7 +1109,7 @@ async function run(): Promise<CommanderCommand> {
     return Number.isFinite(n) ? n : undefined;
   }).hideHelp()).option('--from-pr [value]', 'Resume a session linked to a PR by PR number/URL, or open interactive picker with optional search term', value => value || true).option('--no-session-persistence', 'Disable session persistence - sessions will not be saved to disk and cannot be resumed (only works with --print)').addOption(new Option('--resume-session-at <message id>', 'When resuming, only messages up to and including the assistant message with <message.id> (use with --resume in print mode)').argParser(String).hideHelp()).addOption(new Option('--rewind-files <user-message-id>', 'Restore files to state at the specified user message and exit (requires --resume)').hideHelp())
   // @[MODEL LAUNCH]: Update the example model ID in the --model help text.
-  .option('--model <model>', `Model for the current session. Provide an alias for the latest model (e.g. 'sonnet' or 'opus') or a model's full name (e.g. 'claude-sonnet-4-6').`).addOption(new Option('--effort <level>', `Effort level for the current session (none on supported OpenAI models, low, medium, high, xhigh, max)`).argParser((rawValue: string) => {
+  .option('--model <model>', `Model for the current session. Provide an alias for the latest model (e.g. 'sonnet' or 'opus') or a model's full name (e.g. 'claude-sonnet-4-6').`).option('--provider <provider>', 'Provider for this session only, e.g. deepseek or openai; your saved provider stays as it is. Needs --model').addOption(new Option('--effort <level>', `Effort level for the current session (none on supported OpenAI models, low, medium, high, xhigh, max)`).argParser((rawValue: string) => {
     const value = rawValue.toLowerCase();
     const allowed = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
     if (!allowed.includes(value)) {

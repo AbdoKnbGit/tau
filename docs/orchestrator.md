@@ -32,7 +32,7 @@ A session is never both, so a task can't bounce back and forth, and an answer ne
 
 When no running session fits, the orchestrator uses OpenPeer to open one in a new terminal window. That can be a new session in a folder, or a closed session again with its whole history. It asks your permission each time. A window opened this way takes tasks only from that orchestrator, until you run `/peers on` in it.
 
-The permission prompt shows the session's name. A name or folder with characters a terminal could read as a command (`& | ^ < > % ; " ! $` and backticks) is refused.
+Ask for a provider or model, for example *"open a session in ~/api on DeepSeek with deepseek-chat"*, and the new session runs on them (`tau --provider deepseek --model deepseek-chat`, for that session only: your saved provider stays as it is). The permission prompt shows the session's name, provider and model. A name or folder with characters a terminal could read as a command (`& | ^ < > % ; " ! $` and backticks) is refused.
 
 Built-in window commands:
 
@@ -108,6 +108,7 @@ Taking part changes nothing that providers cache:
 | --- | --- |
 | `tau --orchestrate` | Start an orchestrator. Not available with `--print`. |
 | `tau --peer` | Start a session that takes tasks, as `/peers on` does. Not available with `--print`, `--orchestrate` or `--peer-of`. |
+| `tau --provider <id> --model <id>` | Run this session on another provider without changing your saved one, for example a worker: `tau --peer --provider deepseek --model deepseek-chat`. |
 | `/peers` | Show this session's role and the sessions that take tasks |
 | `/peers on`, `/peers off` | Start or stop taking tasks in this session |
 

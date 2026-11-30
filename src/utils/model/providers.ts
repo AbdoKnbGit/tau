@@ -35,8 +35,21 @@ export function isAPIProvider(value: string): value is APIProvider {
 // running session is frozen. `NODE_ENV=test` bypasses the cache so the
 // test suite can toggle providers freely.
 let _sessionActiveProvider: APIProvider | null = null
+/** --provider: this process's provider, never saved (see main.tsx). */
+let _launchProvider: APIProvider | null = null
+
+/**
+ * Pins this process to `provider` without saving it: --provider, read before
+ * anything asks for the provider. A switch inside the session replaces it.
+ */
+export function setLaunchProvider(provider: APIProvider): void {
+  _launchProvider = provider
+  _sessionActiveProvider = provider
+}
 
 function _resolveAPIProvider(): APIProvider {
+  // 0. --provider, for this process only
+  if (_launchProvider !== null) return _launchProvider
   // 1. Check persistent config first (set by /provider command)
   const configured = getGlobalConfig().activeProvider
   if (configured && VALID_PROVIDERS.includes(configured as APIProvider)) {
@@ -130,6 +143,7 @@ export const subscribeActiveProviderChange = activeProviderChanged.subscribe
 export function setActiveProvider(provider: APIProvider): void {
   const changed = _sessionActiveProvider !== provider
   _sessionActiveProvider = provider
+  _launchProvider = null
   saveGlobalConfig(current => ({
     ...current,
     activeProvider: provider,
@@ -143,6 +157,7 @@ export function setActiveProvider(provider: APIProvider): void {
  */
 export function clearActiveProvider(): void {
   _sessionActiveProvider = null
+  _launchProvider = null
   saveGlobalConfig(current => ({
     ...current,
     activeProvider: undefined,

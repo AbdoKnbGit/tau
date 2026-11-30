@@ -20,11 +20,22 @@ const inputSchema = lazySchema(() =>
       .optional()
       .describe('Absolute path of a folder for a new session, when not reopening one'),
     name: z.string().optional().describe('Name for a new session; defaults to the folder name'),
+    provider: z
+      .string()
+      .optional()
+      .describe('Provider for the session, e.g. "deepseek" or "openai"; needs model. Only when the user asked for it'),
+    model: z.string().optional().describe('Model id for the session. Only when the user asked for it'),
   }),
 )
 type InputSchema = ReturnType<typeof inputSchema>
 
 type Output = { ok: boolean; message: string }
+
+/** " on deepseek / deepseek-chat" when the call names a provider or model, so the user approves the exact target. */
+function peerTarget(input: { provider?: string; model?: string }): string {
+  const parts = [input.provider?.trim(), input.model?.trim()].filter(Boolean)
+  return parts.length ? ` on ${parts.join(' / ')}` : ''
+}
 
 export const OpenPeerTool = buildTool({
   name: OPEN_PEER_TOOL_NAME,
@@ -67,10 +78,10 @@ export const OpenPeerTool = buildTool({
     const what = input.session?.trim()
       ? `reopen session ${input.session.trim()}`
       : `open a new Tau session${input.name?.trim() ? ` "${input.name.trim()}"` : ''} in ${input.folder?.trim()}`
-    return { behavior: 'ask' as const, message: `Let the orchestrator ${what} in a new window and give it this task?` }
+    return { behavior: 'ask' as const, message: `Let the orchestrator ${what}${peerTarget(input)} in a new window and give it this task?` }
   },
   renderToolUseMessage(input) {
-    return input.session ? `reopen ${input.session}` : `open ${input.folder ?? ''}`
+    return `${input.session ? `reopen ${input.session}` : `open ${input.folder ?? ''}`}${peerTarget(input)}`
   },
   async call(input, context) {
     const settings = readPeerSettings()

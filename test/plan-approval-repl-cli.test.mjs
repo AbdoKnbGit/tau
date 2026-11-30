@@ -322,6 +322,10 @@ async function runApproval(pty, mode) {
     NO_PROXY: '127.0.0.1,localhost',
     ENABLE_TOOL_SEARCH: 'false',
     DISABLE_AUTO_COMPACT: '1',
+    // The fixture sends its tool list 2.5 s late on purpose; a slow runner can
+    // use up the default 10 s launch wait first, so a request leaves without
+    // the tool. Hold it longer, as mcp-reload-cli does.
+    TAU_MCP_LAUNCH_WAIT_MS: '60000',
   })
   let term,
     raw = '',

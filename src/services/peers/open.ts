@@ -18,6 +18,7 @@ import { existsSync, lstatSync, statSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { basename, delimiter, isAbsolute, join } from 'path'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
+import { listAPIProviderNames, resolveAPIProviderName } from '../../utils/model/providers.js'
 import {
   listSessionsImpl,
   parseSessionInfoFromLite,
@@ -62,6 +63,9 @@ function hasPeerCommandSyntax(text: string): boolean {
   return /[&|^<>%;"!$`]/.test(text) || [...text].some(ch => ch.charCodeAt(0) < 0x20)
 }
 
+/** A model id as providers write them: qwen3:4b, org/model, @cf/model, opus[1m]. */
+const PEER_MODEL_ID = /^[A-Za-z0-9@][\w.:/@+[\]-]{0,199}$/
+
 /** A session title made safe for the window command (and for -n). */
 function peerWindowTitle(text: string): string {
   return [...text]
@@ -86,6 +90,13 @@ export function openPeerInputProblem(input: OpenPeerInput): string | null {
   if (folder && hasPeerCommandSyntax(folder)) {
     return 'OpenPeer cannot open a folder whose path has & | ^ < > % ; " ! $ or `; ask the user to open that session'
   }
+  const provider = input.provider?.trim()
+  if (provider && !resolveAPIProviderName(provider)) {
+    return `provider "${provider}" is unknown; use one of: ${listAPIProviderNames().join(', ')}`
+  }
+  const model = input.model?.trim()
+  if (provider && !model) return 'provider needs model too: the default model belongs to the default provider'
+  if (model && !PEER_MODEL_ID.test(model)) return `"${model}" is not a model id`
   return null
 }
 
@@ -254,7 +265,15 @@ function windowEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-export type OpenPeerInput = { session?: string; folder?: string; name?: string; message: string }
+export type OpenPeerInput = {
+  session?: string
+  folder?: string
+  name?: string
+  message: string
+  /** --provider for the session: this process only, never saved. Needs model. */
+  provider?: string
+  model?: string
+}
 
 /** Orchestrator side of OpenPeer. */
 export async function openPeerSession(
@@ -263,6 +282,8 @@ export async function openPeerSession(
 ): Promise<{ ok: boolean; message: string }> {
   const problem = cannotSendPeerTask(options) ?? openPeerInputProblem(input)
   if (problem) return { ok: false, message: problem }
+  const provider = input.provider?.trim() ? resolveAPIProviderName(input.provider) : undefined
+  const model = input.model?.trim() || undefined
 
   let sessionId: string
   let folder: string
@@ -273,7 +294,12 @@ export async function openPeerSession(
     if ([...open].some(id => id.toLowerCase().startsWith(wanted))) {
       // Already open somewhere: hand it the task there instead of a second copy.
       const live = (await listLiveCards()).find(c => c.sessionId.toLowerCase().startsWith(wanted))
-      if (live) return sendPeerTask(live.sessionId, input.message, options)
+      if (live) {
+        const sent = await sendPeerTask(live.sessionId, input.message, options)
+        return sent.ok && (provider || model)
+          ? { ...sent, message: `${sent.message} It was already open, so it keeps its own provider and model.` }
+          : sent
+      }
       return {
         ok: false,
         message:
@@ -315,9 +341,11 @@ export async function openPeerSession(
   )
   if (failed) return { ok: false, message: failed }
 
+  // Provider and model last, so the arguments without them stay as they were.
+  const overrides = [...(provider ? ['--provider', provider] : []), ...(model ? ['--model', model] : [])]
   const tauArgs = input.session
-    ? ['--resume', sessionId, '--peer-of', options.sessionId]
-    : ['--session-id', sessionId, '-n', title, '--peer-of', options.sessionId]
+    ? ['--resume', sessionId, '--peer-of', options.sessionId, ...overrides]
+    : ['--session-id', sessionId, '-n', title, '--peer-of', options.sessionId, ...overrides]
   const template = options.openCommand?.length ? options.openCommand : defaultOpenCommand()
   const after = `Its answer arrives later as a task notification for peer:${title}. Don't wait or poll for it.`
   if (template) {
