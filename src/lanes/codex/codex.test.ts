@@ -63,6 +63,8 @@ async function main(): Promise<void> {
   await test('lists the GPT-6 and GPT-5.6 families with models.dev metadata', async () => {
     const models = await codexLane.listModels()
     const expected = [
+      ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+      ['gpt-6.2-astra', 'GPT-6.2 Astra'],
       ['gpt-6.1-sol', 'GPT-6.1 Sol'],
       ['gpt-6.1-terra', 'GPT-6.1 Terra'],
       ['gpt-6-sol', 'GPT-6 Sol'],
@@ -80,6 +82,7 @@ async function main(): Promise<void> {
       assert(model?.contextWindow === 1050000, `expected 1.05M context for ${id}`)
       assert(model?.supportsToolCalling === true, `expected tool calling for ${id}`)
       assert(model?.tags?.includes('reasoning'), `expected reasoning tag for ${id}`)
+      assert(model?.tags?.includes('vision'), `expected vision tag for ${id}`)
     }
     assert(models.find(m => m.id === 'gpt-6-sol')?.tags?.includes('recommended'), 'GPT-6 Sol should be recommended')
     assert(models.filter(m => m.tags?.includes('recommended')).length === 1, 'one recommended row')

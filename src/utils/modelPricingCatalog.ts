@@ -183,6 +183,12 @@ export type CatalogTable = {
    * picker from it; absent from tables written before it was stored.
    */
   efforts?: Record<string, Record<string, string[]>>
+  /**
+   * The EFFORT_HOSTS of the build that derived this table. A table derived
+   * for fewer hosts lacks the newer hosts' values, so it is refreshed at the
+   * next opportunity, as a table missing a field is.
+   */
+  effortHosts?: string[]
 }
 
 /** The shape modelCost.ts consumes. Declared here to avoid importing it. */
@@ -241,10 +247,18 @@ const PROVIDER_ALIASES: Readonly<Record<string, string>> = {
 const NEVER_PRICED: ReadonlySet<string> = new Set(['ollama', 'lmstudio'])
 
 /**
- * Hosts whose thinking options the table keeps. Other providers either have
- * a catalog of their own (Cline, Alibaba, OpenCode) or no effort control.
+ * Hosts whose thinking options the table keeps, for providers that draw their
+ * effort picker from it: Fireworks, Command Code, Kilo, Requesty and
+ * AgentRouter. Other providers either have a catalog of their own (Cline,
+ * Alibaba, OpenCode, the direct providers, xAI, Meta) or no effort control.
  */
-const EFFORT_HOSTS: ReadonlySet<string> = new Set(['fireworks-ai'])
+const EFFORT_HOSTS: ReadonlySet<string> = new Set([
+  'fireworks-ai',
+  'commandcode',
+  'kilo',
+  'requesty',
+  'agentrouter',
+])
 
 /** models.dev's effort values, least effort first. */
 const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'adaptive'] as const
@@ -401,7 +415,16 @@ export function deriveTable(payload: unknown, fetchedAt: number): CatalogTable {
       if (Object.keys(hostEfforts).length > 0) efforts[providerId] = hostEfforts
     }
   }
-  return { version: CACHE_VERSION, fetchedAt, providers, limits, ceilings, images, efforts }
+  return {
+    version: CACHE_VERSION,
+    fetchedAt,
+    providers,
+    limits,
+    ceilings,
+    images,
+    efforts,
+    effortHosts: [...EFFORT_HOSTS],
+  }
 }
 
 /**
@@ -462,6 +485,13 @@ function loadTable(): CatalogTable | null {
       if (block !== undefined && (block === null || typeof block !== 'object')) {
         parsed[key] = undefined
       }
+    }
+    const effortHosts: unknown = parsed.effortHosts
+    if (
+      effortHosts !== undefined
+      && !(Array.isArray(effortHosts) && effortHosts.every(host => typeof host === 'string'))
+    ) {
+      parsed.effortHosts = undefined
     }
     table = parsed
   } catch {
@@ -597,9 +627,16 @@ export function lookupCatalogImageInput(
  * not list yet: a new release usually reaches other hosts first. The exact id
  * is tried before the id without its vendor prefix, and a split answer is no
  * answer, since one host can serve a text-only build of a vision model.
+ *
+ * `majority` also accepts a strong majority for image input (MAJORITY_SHARE
+ * of the hosts, at least MAJORITY_MIN_HOSTS of them). With hundreds of hosts,
+ * one stale or text-only listing otherwise leaves a popular vision model
+ * unknown (Kimi K2.6: 61 hosts say images, 5 do not). It is for providers
+ * whose own catalog never states modality, so nothing else can answer.
  */
 export function lookupCatalogImageInputAnyHost(
   candidates: readonly string[],
+  options: { majority?: boolean } = {},
 ): boolean | undefined {
   if (isModelPricingDisabled()) return undefined
   const current = loadTable()
@@ -608,28 +645,50 @@ export function lookupCatalogImageInputAnyHost(
   for (const candidate of candidates) {
     const id = candidate.toLowerCase()
     for (const [map, key] of [[index.byId, id], [index.byLeaf, leafOf(id)]] as const) {
-      const value = map.get(key)
-      if (value !== undefined) return value ?? undefined
+      const tally = map.get(key)
+      if (tally !== undefined) return imageVerdict(tally, options.majority === true)
     }
   }
   return undefined
 }
 
+/** Share of the describing hosts that must say "images" for a majority. */
+const MAJORITY_SHARE = 0.8
+/** Fewest hosts saying "images" that a majority can rest on. */
+const MAJORITY_MIN_HOSTS = 5
+
+function imageVerdict(tally: ImageTally, majority: boolean): boolean | undefined {
+  if (tally.no === 0) return true
+  if (tally.yes === 0) return false
+  if (
+    majority
+    && tally.yes >= MAJORITY_MIN_HOSTS
+    && tally.yes >= MAJORITY_SHARE * (tally.yes + tally.no)
+  ) {
+    return true
+  }
+  return undefined
+}
+
+/** How many host rows say a model takes image input, and how many say not. */
+type ImageTally = { yes: number; no: number }
+
 type ConsensusIndex = {
   table: CatalogTable
-  /** true/false where every host agrees, null where they disagree. */
-  byId: Map<string, boolean | null>
-  byLeaf: Map<string, boolean | null>
+  byId: Map<string, ImageTally>
+  byLeaf: Map<string, ImageTally>
 }
 let consensus: ConsensusIndex | null = null
 
 function consensusIndex(current: CatalogTable): ConsensusIndex {
   if (consensus?.table === current) return consensus
-  const byId = new Map<string, boolean | null>()
-  const byLeaf = new Map<string, boolean | null>()
-  const note = (map: Map<string, boolean | null>, key: string, value: boolean) => {
-    const seen = map.get(key)
-    map.set(key, seen === undefined || seen === value ? value : null)
+  const byId = new Map<string, ImageTally>()
+  const byLeaf = new Map<string, ImageTally>()
+  const note = (map: Map<string, ImageTally>, key: string, value: boolean) => {
+    const tally = map.get(key) ?? { yes: 0, no: 0 }
+    if (value) tally.yes += 1
+    else tally.no += 1
+    map.set(key, tally)
   }
   for (const values of Object.values(current.images ?? {})) {
     for (const [id, value] of Object.entries(values)) {
@@ -639,6 +698,62 @@ function consensusIndex(current: CatalogTable): ConsensusIndex {
   }
   consensus = { table: current, byId, byLeaf }
   return consensus
+}
+
+/**
+ * A window for a model that no source scoped to its host describes: the lower
+ * quartile of the usable windows every models.dev host states for it (the
+ * exact id first, then the id without its vendor prefix), and only when that
+ * is below `below`.
+ *
+ * Only ever lower than the caller's default. A host can serve a model with a
+ * smaller window than its siblings do (NVIDIA serves Mistral Large 4 at 262K
+ * where others list 1M), so borrowing a larger window could size a prompt past
+ * what this host accepts. A smaller one moves compaction earlier at worst,
+ * and it stops a small model (Gemma 2 27B at 8K) from being planned at 200K.
+ */
+export function lookupCatalogContextWindowAnyHost(
+  candidates: readonly string[],
+  below: number,
+): number | undefined {
+  if (isModelPricingDisabled()) return undefined
+  const current = loadTable()
+  if (!current?.limits) return undefined
+  const index = windowIndex(current)
+  const ids = candidates.map(candidate => candidate.toLowerCase())
+  const windows = ids.map(id => index.byId.get(id)).find(Boolean)
+    ?? ids.map(id => index.byLeaf.get(leafOf(id))).find(Boolean)
+  if (!windows) return undefined
+  const sorted = [...windows].sort((a, b) => a - b)
+  const quartile = sorted[Math.floor(sorted.length / 4)]!
+  return quartile < below ? quartile : undefined
+}
+
+type WindowIndex = {
+  table: CatalogTable
+  byId: Map<string, number[]>
+  byLeaf: Map<string, number[]>
+}
+let windowsByModel: WindowIndex | null = null
+
+function windowIndex(current: CatalogTable): WindowIndex {
+  if (windowsByModel?.table === current) return windowsByModel
+  const byId = new Map<string, number[]>()
+  const byLeaf = new Map<string, number[]>()
+  const note = (map: Map<string, number[]>, key: string, value: number) => {
+    const list = map.get(key)
+    if (list) list.push(value)
+    else map.set(key, [value])
+  }
+  for (const values of Object.values(current.limits ?? {})) {
+    for (const [id, value] of Object.entries(values)) {
+      if (typeof value !== 'number' || !(value > 0)) continue
+      note(byId, id, value)
+      note(byLeaf, leafOf(id), value)
+    }
+  }
+  windowsByModel = { table: current, byId, byLeaf }
+  return windowsByModel
 }
 
 function leafOf(id: string): string {
@@ -715,15 +830,38 @@ export function lookupCatalogEfforts(
   return undefined
 }
 
+// Deliberately not cleared by resetCatalogForTests: a frozen answer outlives
+// the table it came from, exactly as it does in a session.
+const statedEfforts = new Map<string, readonly string[] | null>()
+
+/**
+ * What lookupCatalogEfforts answers, read once per process, provider and
+ * model. Some models render the effort into their prompt, so a table that
+ * arrives or refreshes mid-session must not change what a running
+ * conversation sends: the first answer stands until the next session, an
+ * absent one included. `candidates[0]` names the model.
+ */
+export function lookupCatalogEffortsOnce(
+  tauProvider: string,
+  candidates: readonly string[],
+): readonly string[] | undefined {
+  const key = `${tauProvider}::${(candidates[0] ?? '').trim().toLowerCase()}`
+  if (statedEfforts.has(key)) return statedEfforts.get(key) ?? undefined
+  const stated = lookupCatalogEfforts(tauProvider, candidates)
+  if (!stated) noteMissingCatalogEfforts()
+  statedEfforts.set(key, stated ?? null)
+  return stated
+}
+
 /**
  * Note that thinking options were looked up. Refreshes the table when it
  * could not have answered: nothing downloaded yet, or a table from before the
- * options were stored. Same gating as noteMissingContextWindow; returns
- * immediately.
+ * options were stored or from a build that kept them for fewer hosts. Same
+ * gating as noteMissingContextWindow; returns immediately.
  */
 export function noteMissingCatalogEfforts(): void {
   if (isModelPricingDisabled() || isEssentialTrafficOnly()) return
-  if (loadTable()?.efforts) return
+  if (hasCurrentShape(loadTable())) return
   ensureModelPricesFresh()
 }
 
@@ -806,7 +944,13 @@ function refreshRetryDelay(failures: number): number {
  * to learn context windows and prompt ceilings.
  */
 function hasCurrentShape(table: CatalogTable | null): boolean {
-  return Boolean(table?.limits && table.ceilings && table.images && table.efforts)
+  return Boolean(
+    table?.limits
+    && table.ceilings
+    && table.images
+    && table.efforts
+    && [...EFFORT_HOSTS].every(host => table.effortHosts?.includes(host)),
+  )
 }
 
 /**

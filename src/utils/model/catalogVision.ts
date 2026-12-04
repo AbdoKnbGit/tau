@@ -18,7 +18,17 @@ import { getLxdModelMeta } from './lxdCatalog.js'
 import { getMetaModelMeta } from './metaCatalog.js'
 import { getMimoModelMeta } from './mimoCatalog.js'
 import { getOpencodeModelMeta } from './opencodeModelsDevCatalog.js'
+import { openAICatalogImageInput } from './openaiGptModels.js'
 import { getXaiModelMeta } from './xaiCatalog.js'
+
+/**
+ * Providers whose own model list never states modality and whose models.dev
+ * block covers only part of what they serve, so the other hosts' word is all
+ * there is. A strong majority answers for them where one stale listing would
+ * otherwise leave a vision model text-only (Kimi K2.6 on Cloudflare, Gemma 4
+ * on NIM).
+ */
+const MAJORITY_VISION_PROVIDERS: ReadonlySet<string> = new Set(['nim', 'cloudflare'])
 
 export function catalogImageInput(provider: string, model: string): boolean | undefined {
   return providerCatalogImageInput(provider, model)
@@ -29,7 +39,7 @@ export function catalogImageInput(provider: string, model: string): boolean | un
     ?? (provider === 'fireworks' ? getFireworksModelMeta(model)?.imageInput : undefined)
     // A model this host does not describe yet, where every host that does
     // agrees: a new release reaches some hosts before others.
-    ?? lookupCatalogImageInputAnyHost([model])
+    ?? lookupCatalogImageInputAnyHost([model], { majority: MAJORITY_VISION_PROVIDERS.has(provider) })
 }
 
 function providerCatalogImageInput(provider: string, model: string): boolean | undefined {
@@ -45,6 +55,8 @@ function providerCatalogImageInput(provider: string, model: string): boolean | u
       return getMetaModelMeta(model)?.imageInput
     case 'mimo':
       return getMimoModelMeta(model)?.vision
+    case 'openai':
+      return openAICatalogImageInput(model)
     case 'opencode':
     case 'opencodego':
       return getOpencodeModelMeta(provider, model)?.imageInput

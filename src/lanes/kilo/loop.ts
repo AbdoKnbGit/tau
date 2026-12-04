@@ -33,7 +33,7 @@
  * matching the native Kilo CLI's kilo-gateway/src/api/models.ts filter.
  */
 
-import { getCompatEffort } from '../../utils/model/compatEffort.js'
+import { getCompatRequestEffort } from '../../utils/model/compatEffort.js'
 import type {
   AnthropicStreamEvent,
   ModelInfo,
@@ -391,7 +391,7 @@ export class KiloLane implements Lane {
     thinking?: LaneProviderCallParams['thinking']
     effortValue?: LaneProviderCallParams['effortValue']
   }): Record<string, unknown> {
-    const effort = getCompatEffort('kilocode', opts.model, opts.effortValue)
+    const effort = getCompatRequestEffort('kilocode', opts.model, opts.effortValue)
     // Kilo proxies OpenRouter, which caps max_tokens per-model. 8192 is a
     // safe upper bound for the chat path (matches the prior openai-compat
     // transformer clamp). Kilo-auto routes internally, no per-model cap.

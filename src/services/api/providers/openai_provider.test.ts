@@ -42,7 +42,7 @@ async function main(): Promise<void> {
 
   const originalFetch = globalThis.fetch
   try {
-    await test('shows only the current curated OpenAI GPT-6.1, GPT-6 and GPT-5.6 models', async () => {
+    await test('shows only the current curated OpenAI GPT-6.2, GPT-6.1, GPT-6 and GPT-5.6 models', async () => {
       globalThis.fetch = (async () =>
         new Response(JSON.stringify({
           data: [
@@ -56,6 +56,8 @@ async function main(): Promise<void> {
       const provider = new OpenAIProvider({ apiKey: 'test-key' })
       const models = await provider.listModels()
       const curated = [
+        ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+        ['gpt-6.2-astra', 'GPT-6.2 Astra'],
         ['gpt-6.1-sol', 'GPT-6.1 Sol'],
         ['gpt-6.1-terra', 'GPT-6.1 Terra'],
         ['gpt-6-sol', 'GPT-6 Sol'],

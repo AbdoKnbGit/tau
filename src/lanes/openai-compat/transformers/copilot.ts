@@ -78,6 +78,15 @@ function _requestId(): string {
   return c?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+/** Whether a Chat Completions message list carries an `image_url` part. */
+function _carriesImage(messages: readonly unknown[] | undefined): boolean {
+  return messages?.some(message => {
+    const content = (message as { content?: unknown } | null)?.content
+    return Array.isArray(content) && content.some(part =>
+      (part as { type?: unknown } | null)?.type === 'image_url')
+  }) === true
+}
+
 function _requiresMaxCompletionTokens(model: string): boolean {
   // gpt-5*, o1*, o3*, o4* reject `max_tokens`; they want max_completion_tokens.
   return /gpt-5|o[134]-/i.test(model)
@@ -234,6 +243,13 @@ export const copilotTransformer: Transformer = {
       headers.session_id = ctx.sessionId
       headers['x-client-request-id'] = ctx.sessionId
       headers['x-session-affinity'] = ctx.sessionId
+    }
+    // Copilot requires a request that carries an image to be flagged as a
+    // vision request; OpenCode and pi both send this header for it.
+    // Once an image is in the history every later request carries it, so
+    // the header stays put for the rest of the conversation.
+    if (_carriesImage(ctx?.body?.messages)) {
+      headers['Copilot-Vision-Request'] = 'true'
     }
     return headers
   },

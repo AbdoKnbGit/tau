@@ -161,6 +161,7 @@ import {
 } from '../shared/mcp_bridge.js'
 import { TOOL_SEARCH_TOOL_NAME } from '../../tools/ToolSearchTool/constants.js'
 import { getTransformer, type ProviderId } from './transformers/index.js'
+import type { HeaderContext } from './transformers/base.js'
 import { resolveEditFormat } from './capabilities.js'
 import {
   formatCopilotModelUnsupportedMessage,
@@ -867,7 +868,7 @@ export class OpenAICompatLane implements Lane {
     }
 
     // Headers per-provider.
-    const headers = buildRequestHeaders(provider, cfg.apiKey, model, cacheSessionId)
+    const headers = buildRequestHeaders(provider, cfg.apiKey, model, cacheSessionId, body)
 
     // Fire request.
     const url = normalizeBaseUrl(cfg.baseUrl) + '/chat/completions'
@@ -1752,7 +1753,8 @@ export class OpenAICompatLane implements Lane {
       try {
         const url = `${normalizeBaseUrl(cfg.baseUrl)}/models`
         const headers: Record<string, string> = { 'Accept': 'application/json' }
-        if (cfg.apiKey) headers['Authorization'] = `Bearer ${cfg.apiKey}`
+        // MiMo authenticates on its own `api-key` header (buildHeaders below).
+        if (cfg.apiKey && !transformer.ownsAuthHeader?.()) headers['Authorization'] = `Bearer ${cfg.apiKey}`
         const extra = transformer.buildHeaders?.(cfg.apiKey) ?? {}
         for (const [k, v] of Object.entries(extra)) {
           // Reuse provider-specific auth/catalog headers (e.g. Copilot's
@@ -1863,7 +1865,7 @@ function learnContextWindowsFromUpstream(
   void (async () => {
     try {
       const headers: Record<string, string> = { Accept: 'application/json' }
-      if (cfg.apiKey) headers['Authorization'] = `Bearer ${cfg.apiKey}`
+      if (cfg.apiKey && !transformer.ownsAuthHeader?.()) headers['Authorization'] = `Bearer ${cfg.apiKey}`
       // Same provider-specific auth/catalog headers the live path builds, but
       // keep Accept as JSON rather than the streaming default.
       for (const [k, v] of Object.entries(transformer.buildHeaders?.(cfg.apiKey) ?? {})) {
@@ -3345,6 +3347,7 @@ function buildRequestHeaders(
   apiKey: string,
   model: string,
   sessionId?: string,
+  body?: HeaderContext['body'],
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -3360,7 +3363,7 @@ function buildRequestHeaders(
   if (apiKey && !transformer.ownsAuthHeader?.()) {
     headers['Authorization'] = `Bearer ${apiKey}`
   }
-  const extra = transformer.buildHeaders?.(apiKey, { model, sessionId }) ?? {}
+  const extra = transformer.buildHeaders?.(apiKey, { model, sessionId, ...(body ? { body } : {}) }) ?? {}
   for (const [k, v] of Object.entries(extra)) headers[k] = v
   return headers
 }

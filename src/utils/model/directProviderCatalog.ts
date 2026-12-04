@@ -23,6 +23,12 @@ export interface DirectModelMeta {
   released: string
   vision: boolean
   tools: boolean
+  /**
+   * models.dev marks the row deprecated. Kept so a model the provider still
+   * lists keeps its window, image input and thinking ladder; left out of the
+   * offline list, which offers only current models.
+   */
+  deprecated?: boolean
 }
 type Catalog = Record<string, Record<string, DirectModelMeta>>
 const TTL = 24 * 60 * 60 * 1000
@@ -101,7 +107,7 @@ export function deriveDirectCatalog(payload: unknown): Catalog {
       if (!row || typeof row !== 'object') continue
       const limit = row.limit as { context?: number; output?: number } | undefined
       const modalities = row.modalities as { input?: string[]; output?: string[] } | undefined
-      if (!positive(limit?.context) || !positive(limit?.output) || row.status === 'deprecated'
+      if (!positive(limit?.context) || !positive(limit?.output)
         || !modalities?.output?.includes('text')) continue
       const options = Array.isArray(row.reasoning_options) ? row.reasoning_options : []
       const efforts = options.flatMap(option => option?.type === 'effort' && Array.isArray(option.values)
@@ -112,6 +118,7 @@ export function deriveDirectCatalog(payload: unknown): Catalog {
         reasoning: row.reasoning === true, toggle: options.some(o => o?.type === 'toggle'),
         efforts: [...new Set<string>(efforts)], released: typeof row.release_date === 'string' ? row.release_date : '',
         vision: modalities.input?.includes('image') === true, tools: row.tool_call === true,
+        ...(row.status === 'deprecated' ? { deprecated: true } : {}),
       }
     }
   }
@@ -153,7 +160,9 @@ export function getDirectModelMeta(provider: DirectProvider | DirectThinkingProv
   if (provider === 'mistral') return getMistralModelMeta(model)
   const id = model.trim().toLowerCase()
   const row = rowsFor(provider)[id]
-  if (!row) return undefined
+  // DeepSeek's deprecated rows are its legacy V4 aliases, which keep their
+  // own handling (the scoped window table, the legacy label below).
+  if (!row || (row.deprecated && provider === 'deepseek')) return undefined
   // Official Chat Completions docs supersede stale models.dev transport metadata.
   // K3 always reasons and uses top-level reasoning_effort (2026-09-13).
   if (provider === 'moonshot' && id === 'kimi-k3') return { ...row, toggle: false, efforts: ['low', 'high', 'max'] }
@@ -177,7 +186,8 @@ export function enrichDirectModel(provider: DirectProvider, model: ModelInfo): M
 }
 
 export function directProviderModels(provider: DirectProvider): ModelInfo[] {
-  return Object.keys(rowsFor(provider)).map(id => enrichDirectModel(provider, {
+  const rows = rowsFor(provider)
+  return Object.keys(rows).filter(id => !rows[id]!.deprecated).map(id => enrichDirectModel(provider, {
     id: provider === 'minimax' ? id.replace(/^minimax-m/, 'MiniMax-M') : id, name: id,
   })).filter(model => provider !== 'deepseek' || !['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'].includes(model.id))
     .sort((a, b) => (getDirectModelMeta(provider, b.id)?.released ?? '').localeCompare(getDirectModelMeta(provider, a.id)?.released ?? '') || a.id.localeCompare(b.id))

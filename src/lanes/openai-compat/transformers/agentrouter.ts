@@ -2,8 +2,10 @@
  * AgentRouter transformer (https://agentrouter.org).
  *
  * Independent OpenRouter-style gateway. Speaks the OpenAI Chat
- * Completions wire format. Curated catalog of 8 models exposed by the
- * upstream:
+ * Completions wire format. The picker lists what `/v1/models` returns for
+ * the key, since the gateway's line-up moves (models.dev lists Opus 4.8,
+ * Opus 5, DeepSeek V4 Flash, GPT-5.6 Sol and GLM-5.3 on 2026-12-01). The
+ * curated catalog below answers whenever that call fails:
  *   - claude-haiku-4-5-20251001, claude-opus-4-6      (Anthropic family)
  *   - glm-4.5, glm-4.6, glm-5.1                       (Z.ai GLM family)
  *   - deepseek-r1-0528, deepseek-v3.1, deepseek-v3.2  (DeepSeek family)
@@ -26,7 +28,7 @@
  */
 
 import type { Transformer, TransformContext } from './base.js'
-import { getCompatEffort } from '../../../utils/model/compatEffort.js'
+import { getCompatRequestEffort } from '../../../utils/model/compatEffort.js'
 import type { OpenAIChatRequest } from './shared_types.js'
 
 const AGENTROUTER_MODELS: Array<{ id: string; name: string }> = [
@@ -39,6 +41,9 @@ const AGENTROUTER_MODELS: Array<{ id: string; name: string }> = [
   { id: 'deepseek-v3.1', name: 'DeepSeek V3.1' },
   { id: 'deepseek-v3.2', name: 'DeepSeek V3.2' },
 ]
+
+/** Image, speech and embedding rows a chat picker has no use for. */
+const AGENTROUTER_NON_CHAT = /(?:embed|rerank|moderation|whisper|tts|speech|audio|dall-e|image|video)/i
 
 function isClaudeModel(model: string): boolean {
   return model.toLowerCase().startsWith('claude-')
@@ -65,7 +70,7 @@ export const agentrouterTransformer: Transformer = {
     if (ctx.sessionId && isClaudeModel(body.model)) {
       body.prompt_cache_key = ctx.sessionId
     }
-    const effort = getCompatEffort('agentrouter', body.model, ctx.effortValue)
+    const effort = getCompatRequestEffort('agentrouter', body.model, ctx.effortValue)
     if (effort) body.reasoning = { effort }
     else delete body.reasoning
     return body
@@ -98,5 +103,13 @@ export const agentrouterTransformer: Transformer = {
 
   staticCatalog(): Array<{ id: string; name: string }> {
     return AGENTROUTER_MODELS.map(m => ({ ...m }))
+  },
+
+  preferLiveModelCatalog(): boolean {
+    return true
+  },
+
+  filterModelCatalog(models) {
+    return models.filter(model => !AGENTROUTER_NON_CHAT.test(model.id))
   },
 }

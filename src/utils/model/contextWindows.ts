@@ -3,6 +3,7 @@ import type { APIProvider } from './providers.js'
 import {
   isLocalProvider,
   lookupCatalogContextWindow,
+  lookupCatalogContextWindowAnyHost,
   lookupCatalogPromptCeiling,
   noteMissingContextWindow,
 } from '../modelPricingCatalog.js'
@@ -28,8 +29,25 @@ import { getMetaContextWindow } from './metaCatalog.js'
 type ContextWindowMap = Record<string, number>
 
 const OPENAI_LONG_CONTEXT_WINDOW = 1_050_000
+/** OpenAI rows whose 922K input ceiling holds even without a cached catalog. */
+const OPENAI_FIXED_CEILING_MODELS: ReadonlySet<string> = new Set([
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+])
+
 const GEMINI_LONG_CONTEXT_WINDOW = 1_048_576
 const GEMINI_15_PRO_CONTEXT_WINDOW = 2_097_152
+
+/** Hosts whose unsized models borrow a smaller window from other hosts (lookupHostWindow). */
+const CROSS_HOST_WINDOW_PROVIDERS: ReadonlySet<string> = new Set(['nim', 'cloudflare'])
+
+/**
+ * MODEL_CONTEXT_WINDOW_DEFAULT in utils/context.ts, the window an unsized
+ * model is planned at. Mirrored because context.ts imports this module.
+ */
+const DEFAULT_CONTEXT_WINDOW = 200_000
 
 const providerContextWindows = new Map<APIProvider, Map<string, number>>()
 
@@ -61,8 +79,11 @@ const PROVIDER_SCOPED_CONTEXT_WINDOWS: Partial<Record<APIProvider, ContextWindow
       levels.map(level => [`gemini-4-${family}-${level}`, GEMINI_LONG_CONTEXT_WINDOW])),
   ]),
   // GPT-6 on the OpenAI (Codex) provider, per models.dev (2026-09-26;
-  // GPT-6.1 Terra checked 2026-11-10). Input ceilings are applied separately below.
+  // GPT-6.1 Terra checked 2026-11-10, GPT-6.2 Sol and Astra 2026-12-01).
+  // Input ceilings are applied separately below.
   openai: {
+    'gpt-6.2-sol': OPENAI_LONG_CONTEXT_WINDOW,
+    'gpt-6.2-astra': OPENAI_LONG_CONTEXT_WINDOW,
     'gpt-6.1-sol': OPENAI_LONG_CONTEXT_WINDOW,
     'gpt-6.1-terra': OPENAI_LONG_CONTEXT_WINDOW,
     'gpt-6-sol': OPENAI_LONG_CONTEXT_WINDOW,
@@ -514,6 +535,14 @@ function lookupHostWindow(
     noteMissingContextWindow(provider)
   }
 
+  // NIM and Cloudflare list models that neither their /models nor their
+  // models.dev block size. What the other hosts state answers for them, but
+  // only below the default window: these hosts serve some models with less
+  // than their siblings, so a borrowed larger number could overflow.
+  if (CROSS_HOST_WINDOW_PROVIDERS.has(provider)) {
+    return lookupCatalogContextWindowAnyHost(candidates, DEFAULT_CONTEXT_WINDOW)
+  }
+
   return undefined
 }
 
@@ -535,12 +564,13 @@ function capToPromptCeiling(
   if (ANTHROPIC_NATIVE_PROVIDERS.has(provider)) {
     return window
   }
-  // GPT-6.1 Sol and Terra: models.dev's OpenAI rows (Terra checked 2026-11-10).
-  // Keep their input ceiling even before the catalog is cached, after /models
-  // records the larger total window. Other hosts retain their own limits.
+  // GPT-6.1 Sol and Terra, GPT-6.2 Sol and Astra: models.dev's OpenAI rows
+  // (Terra checked 2026-11-10, 6.2 on 2026-12-01). Keep their input ceiling
+  // even before the catalog is cached, after /models records the larger total
+  // window. Other hosts retain their own limits.
   const ceiling = lookupCatalogPromptCeiling(provider, candidates)
     ?? (provider === 'openai' && candidates.some(candidate =>
-      candidate === 'gpt-6.1-sol' || candidate === 'gpt-6.1-terra') ? 922_000 : undefined)
+      OPENAI_FIXED_CEILING_MODELS.has(candidate)) ? 922_000 : undefined)
   return ceiling !== undefined && ceiling < window ? ceiling : window
 }
 

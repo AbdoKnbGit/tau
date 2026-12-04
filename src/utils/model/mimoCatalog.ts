@@ -14,6 +14,7 @@
  */
 
 import type { ModelInfo } from '../../services/api/providers/base_provider.js'
+import { lookupCatalogContextWindow, lookupCatalogImageInput } from '../modelPricingCatalog.js'
 
 /** Effort stops MiMo accepts on `reasoning_effort`. */
 export type MimoEffort = 'low' | 'medium' | 'high'
@@ -91,9 +92,10 @@ export interface MimoCatalogRow {
 
 /**
  * Fold a live `/v1/models` response into the metadata map. MiMo's catalog
- * endpoint returns a plain OpenAI list, so unknown rows inherit conservative
- * defaults rather than being dropped — a new MiMo model stays usable without
- * a Tau release.
+ * endpoint returns a plain OpenAI list, so an unknown row takes what
+ * models.dev states for it on the `xiaomi` host (window, image input), then
+ * conservative defaults, rather than being dropped — a new MiMo model stays
+ * usable without a Tau release.
  */
 export function recordMimoCatalog(rows: readonly MimoCatalogRow[]): void {
   for (const row of rows) {
@@ -104,11 +106,12 @@ export function recordMimoCatalog(rows: readonly MimoCatalogRow[]): void {
     _meta.set(key, {
       id,
       name: row.name?.trim() || previous?.name || id,
-      contextWindow: row.context_length ?? previous?.contextWindow ?? 256_000,
+      contextWindow: row.context_length ?? previous?.contextWindow
+        ?? lookupCatalogContextWindow('mimo', [key]) ?? 256_000,
       maxOutputTokens:
         row.max_output_tokens ?? row.max_tokens ?? previous?.maxOutputTokens ?? 64_000,
       reasoning: previous?.reasoning ?? true,
-      vision: previous?.vision ?? false,
+      vision: previous?.vision ?? lookupCatalogImageInput('mimo', [key]) ?? false,
       tools: previous?.tools ?? true,
     })
   }

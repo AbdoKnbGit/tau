@@ -127,6 +127,24 @@ test('GPT-6.1 Terra keeps output headroom after the picker records its total win
   }
 })
 
+test('GPT-6.2 Sol and Astra keep the 922K input ceiling of their 1.05M window', () => {
+  recordProviderModelContextWindows('openai', [
+    { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', contextWindow: 1_050_000 },
+    { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', contextWindow: 1_050_000 },
+  ])
+  for (const catalog of [{}, PAYLOAD]) {
+    useCatalogue(catalog)
+    for (const model of ['gpt-6.2-sol', 'openai/gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.2-astra::effort=max']) {
+      assert(getProviderCatalogContextWindow(model, 'openai') === 922_000,
+        `expected 922K input ceiling for ${model}`)
+    }
+    assert(getProviderCatalogContextWindow('gpt-6.2-sol', 'openrouter') === undefined,
+      'the OpenAI ceiling must not change another host')
+    assert(getProviderCatalogContextWindow('gpt-6.2-sol-preview', 'openai') === undefined,
+      'an unknown 6.2 variant must not inherit the pinned window')
+  }
+})
+
 test('OpenCode Zen claude-fable-5-1 gets its real 1M window, not the 200K default', () => {
   useCatalogue(PAYLOAD)
   const window = getProviderCatalogContextWindow('claude-fable-5-1', 'opencode')

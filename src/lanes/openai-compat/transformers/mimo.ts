@@ -24,6 +24,7 @@ import type { Transformer, TransformContext, HeaderContext } from './base.js'
 import type { OpenAIChatRequest } from './shared_types.js'
 import {
   mimoMaxOutputTokens,
+  mimoModelCatalog,
   mimoStaticCatalog,
   recordMimoCatalog,
   type MimoCatalogRow,
@@ -32,6 +33,9 @@ import {
   resolveMimoRequestEffort,
   supportsMimoEffortSelection,
 } from '../../../utils/model/mimoThinking.js'
+
+/** Speech, audio and embedding rows a chat picker has no use for. */
+const MIMO_NON_CHAT = /(?:tts|asr|audio|speech|voice|embed|rerank)/i
 
 export const mimoTransformer: Transformer = {
   id: 'mimo',
@@ -60,12 +64,27 @@ export const mimoTransformer: Transformer = {
     return mimoStaticCatalog()
   },
 
+  // Ask `/v1/models` so a model MiMo adds (mimo-v2.6-pro-ultraspeed) reaches
+  // the picker without a Tau release; the curated list answers whenever the
+  // call fails or the key is missing.
+  preferLiveModelCatalog() {
+    return true
+  },
+
   filterModelCatalog(models) {
     // `/v1/models` is auth-gated, so this only runs once the user is logged
-    // in. Fold the response in so a newly released MiMo model picks up its
-    // real context window and output cap without a Tau release.
-    recordMimoCatalog(models as unknown as readonly MimoCatalogRow[])
-    return models
+    // in. Fold the chat rows in so a newly released MiMo model picks up its
+    // window and image input, then list what is known: the curated rows plus
+    // the new ones, as the MiMo provider's own listModels does.
+    const rows: MimoCatalogRow[] = models
+      .filter(model => /^mimo-/i.test(model.id) && !MIMO_NON_CHAT.test(model.id))
+      .map(model => ({
+        id: model.id,
+        name: model.name,
+        context_length: (model as { contextWindow?: number }).contextWindow,
+      }))
+    recordMimoCatalog(rows)
+    return mimoModelCatalog()
   },
 
   transformRequest(body: OpenAIChatRequest, ctx: TransformContext): OpenAIChatRequest {

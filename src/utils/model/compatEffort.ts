@@ -2,12 +2,12 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { selectInheritedEffort, type EffortFallback } from './effortInheritance.js'
-import { getAllReasoningLevels, modelSupportsReasoning } from './openaiReasoning.js'
+import { getAllReasoningLevels, modelSupportsReasoning, openAIModelReasoningLevels } from './openaiReasoning.js'
 import { FIREWORKS_AUTO_MODEL, qualifyFireworksId } from './fireworksCatalog.js'
-import { lookupCatalogEfforts, noteMissingCatalogEfforts } from '../modelPricingCatalog.js'
+import { lookupCatalogEffortsOnce } from '../modelPricingCatalog.js'
 
 const LEVELS = ['low', 'medium', 'high'] as const
-export type CompatEffort = typeof LEVELS[number] | 'none' | 'on' | 'xhigh' | 'max' | 'adaptive'
+export type CompatEffort = typeof LEVELS[number] | 'none' | 'on' | 'minimal' | 'xhigh' | 'max' | 'adaptive'
 let loadedPath = ''
 let selections: Record<string, string> = {}
 
@@ -16,15 +16,60 @@ export function compatEffortLevels(provider: string, model: string): readonly Co
   const m = model.trim().toLowerCase()
   switch (provider) {
     case 'groq': return m.includes('gpt-oss') ? LEVELS : []
-    case 'vercel':
-    case 'requesty': return m.startsWith('openai/') ? gatewayOpenAIEfforts(m) : []
+    case 'vercel': return m.startsWith('openai/') ? gatewayOpenAIEfforts(m) : []
+    // The id rules, plus whatever models.dev states for the row on this
+    // gateway: what OpenCode, which reads the same catalog, sends there.
+    case 'requesty': return withStatedGatewayEfforts('requesty', [m, withoutVendor(m)],
+      m.startsWith('openai/') ? gatewayOpenAIEfforts(m) : [])
     case 'modelrouter': return gatewayOpenAIEfforts(m)
-    case 'agentrouter': return m.startsWith('claude-opus-4') || m.startsWith('claude-haiku-4') || m.includes('deepseek-r1') || m.startsWith('glm-5') ? LEVELS : []
+    case 'agentrouter': return withStatedGatewayEfforts('agentrouter', [m],
+      m.startsWith('claude-opus-4') || m.startsWith('claude-haiku-4') || m.includes('deepseek-r1') || m.startsWith('glm-5') ? LEVELS : [])
     case 'fireworks': return fireworksEffortLevels(m)
-    case 'kilocode': return /^(?:openai\/)?(?:gpt-|o[1-9])/.test(m) ? gatewayOpenAIEfforts(m)
-      : /claude-(?:sonnet|opus)-4|gemini-(?:2\.5|3)|deepseek-(?:reasoner|r1)|thinking/.test(m) ? LEVELS : []
+    case 'kilocode': return withStatedGatewayEfforts('kilocode', [m],
+      /^(?:openai\/)?(?:gpt-|o[1-9])/.test(m) ? gatewayOpenAIEfforts(m)
+        : /claude-(?:sonnet|opus)-4|gemini-(?:2\.5|3)|deepseek-(?:reasoner|r1)|thinking/.test(m) ? LEVELS : [])
     default: return []
   }
+}
+
+/**
+ * Values Kilo, Requesty and AgentRouter take in their `reasoning.effort` /
+ * `reasoning_effort` field. `adaptive` is left out: it is Fireworks' word
+ * for MiniMax M3 and means nothing to these gateways.
+ */
+const GATEWAY_EFFORTS: ReadonlySet<string> = new Set(['none', 'minimal', ...LEVELS, 'xhigh', 'max'])
+
+const GATEWAY_LADDER_ORDER: readonly CompatEffort[] = ['none', 'minimal', ...LEVELS, 'xhigh', 'max', 'on']
+
+/**
+ * A gateway row's ladder: the levels its id rules gave it, plus the ones
+ * models.dev states for it. models.dev only adds: a row it describes more
+ * thinly (OpenRouter-style gateways normalize any level) keeps every level it
+ * had, and an OpenAI model gains only levels OpenAI's own rules allow it. Read
+ * once per process (lookupCatalogEffortsOnce). A bare toggle reads as Off /
+ * On, sent as `none` and `medium`, as on Fireworks; On is dropped once a real
+ * level can turn thinking on.
+ */
+function withStatedGatewayEfforts(
+  provider: string,
+  candidates: readonly string[],
+  ruled: readonly CompatEffort[],
+): readonly CompatEffort[] {
+  const stated = lookupCatalogEffortsOnce(provider, candidates)
+  const openAI: readonly string[] | undefined = openAIModelReasoningLevels(candidates[0] ?? '')
+  const levels = (stated ?? []).filter(value =>
+    GATEWAY_EFFORTS.has(value) && (!openAI || openAI.includes(value))) as CompatEffort[]
+  if (levels.length === 0) return ruled
+  const merged = new Set<CompatEffort>([...ruled, ...levels])
+  const canTurnOn = [...merged].some(level => level !== 'none' && level !== 'on')
+  if (merged.has('none') && !canTurnOn) merged.add('on')
+  else if (canTurnOn) merged.delete('on')
+  return GATEWAY_LADDER_ORDER.filter(level => merged.has(level))
+}
+
+/** `openai/gpt-6.1-sol` as `gpt-6.1-sol`: models.dev keys Requesty's rows without the vendor. */
+function withoutVendor(model: string): string {
+  return model.slice(model.indexOf('/') + 1)
 }
 
 function gatewayOpenAIEfforts(model: string): readonly CompatEffort[] {
@@ -57,25 +102,18 @@ function fireworksEffortLevels(model: string): readonly CompatEffort[] {
 
 const COMPAT_EFFORTS: ReadonlySet<string> = new Set([...LEVELS, 'none', 'xhigh', 'max', 'adaptive'])
 
-// Read once per model per process: the effort reaches the rendered prompt on
-// some models, so a table that arrives or refreshes mid-session must not
-// change what a running conversation sends.
-const statedLadders = new Map<string, readonly CompatEffort[]>()
-
 function statedFireworksEffortLevels(model: string): readonly CompatEffort[] {
   const key = model.trim().toLowerCase()
-  const frozen = statedLadders.get(key)
-  if (frozen) return frozen
-  // Fireworks takes a bare name (`glm-5p3`) as well as the full path.
-  const stated = lookupCatalogEfforts('fireworks', [key, qualifyFireworksId(key)])
-  if (!stated) noteMissingCatalogEfforts()
+  // Fireworks takes a bare name (`glm-5p3`) as well as the full path. Read
+  // once per model per process: the effort reaches the rendered prompt on
+  // some models, so a table that arrives or refreshes mid-session must not
+  // change what a running conversation sends.
+  const stated = lookupCatalogEffortsOnce('fireworks', [key, qualifyFireworksId(key)])
   const levels = (stated ?? []).filter(value => COMPAT_EFFORTS.has(value)) as CompatEffort[]
   // A bare toggle: thinking off, or on at the server's level (sent as medium).
-  const ladder: readonly CompatEffort[] = levels.length === 1 && levels[0] === 'none'
+  return levels.length === 1 && levels[0] === 'none'
     ? ['none', 'on']
     : levels
-  statedLadders.set(key, ladder)
-  return ladder
 }
 
 function path(): string {

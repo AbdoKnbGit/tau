@@ -175,6 +175,24 @@ export function modelSupportsMaxReasoning(modelId: string): boolean {
 }
 
 /**
+ * The levels OpenAI's own rules allow for an OpenAI model another provider
+ * serves (`gpt-6.1-sol`, `openai/gpt-5.4-pro`, `o3`), or undefined for any
+ * other model; empty for one that takes no effort (`gpt-5.3-chat-latest`).
+ * A gateway's catalog can list a uniform ladder that a GPT Pro model would
+ * refuse, so the levels such a catalog adds to an OpenAI model are held to
+ * these. A routing suffix (`@eu`) is not part of the model.
+ */
+export function openAIModelReasoningLevels(
+  modelId: string,
+): readonly OpenAIReasoningLevel[] | undefined {
+  const id = modelId.trim().toLowerCase().replace(/@[\w-]+$/, '')
+  const slash = id.lastIndexOf('/')
+  if (slash >= 0 && id.slice(0, slash) !== 'openai') return undefined
+  if (!/^(?:gpt-|o[1-9])/.test(id.slice(slash + 1))) return undefined
+  return modelSupportsReasoning(id) ? getAllReasoningLevels(id) : []
+}
+
+/**
  * Check if an OpenAI model supports reasoning_effort.
  * GPT-5 family + o-series reasoning models.
  */

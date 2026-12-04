@@ -71,6 +71,11 @@ export interface HeaderContext {
   model: string
   /** Stable claudex session id, used only by providers with cache affinity. */
   sessionId?: string
+  /**
+   * The Chat Completions body about to be sent, for a provider whose headers
+   * depend on it (Copilot flags image requests). Absent elsewhere.
+   */
+  body?: { readonly messages?: readonly unknown[] }
 }
 
 export interface Transformer {

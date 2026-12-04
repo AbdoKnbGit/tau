@@ -7,6 +7,8 @@ import {
   getCommandCodeCatalogEfforts,
 } from './commandCodeCatalog.js'
 import { commandCodeRegistryName } from './commandCodeRegistry.js'
+import { lookupCatalogEffortsOnce } from '../modelPricingCatalog.js'
+import { openAIModelReasoningLevels } from './openaiReasoning.js'
 
 export type CommandCodeEffort =
   | 'default'
@@ -244,7 +246,45 @@ function isGpt54Mini(model: string): boolean {
   return leaf === 'gpt-5-4-mini' || leaf.startsWith('gpt-5-4-mini-')
 }
 
+const COMMAND_CODE_WIRE_EFFORTS: ReadonlySet<string> = new Set(
+  COMMAND_CODE_EFFORT_LEVELS.filter(level => level !== 'default'),
+)
+
+/**
+ * The levels models.dev states for this row on Command Code, or none when it
+ * states nothing. Read once per process (lookupCatalogEffortsOnce), so a
+ * catalog refresh never moves a running conversation's effort. A bare toggle
+ * reads as Off. An OpenAI model gains only levels OpenAI's own rules allow.
+ */
+function statedCommandCodeEfforts(model: string): readonly CommandCodeEffort[] {
+  const id = model.trim().toLowerCase()
+  // A dated snapshot (`-20251001`) is its base model, as in the registry.
+  const undated = id.replace(/[-@]\d{8}$/, '')
+  const stated = lookupCatalogEffortsOnce('commandcode', undated === id ? [id] : [id, undated])
+  const openAI: readonly string[] | undefined = openAIModelReasoningLevels(undated)
+  return (stated ?? []).filter(value =>
+    COMMAND_CODE_WIRE_EFFORTS.has(value) && (!openAI || openAI.includes(value))) as CommandCodeEffort[]
+}
+
+/**
+ * Command Code's table and family rules, plus the levels models.dev states
+ * for the row: XHigh on Opus 4.8 and GPT-6.1 Sol, a whole ladder for a model
+ * the table never knew (Gemini 4 Argon). models.dev only adds; every level
+ * the table offered stays, Off on Claude rows included (their route takes a
+ * thinking budget, where sending none is always valid).
+ */
 export function commandCodeEffortLevelsForModel(
+  model: string,
+): readonly CommandCodeEffort[] {
+  const tabled = tabledCommandCodeEffortLevels(model)
+  const stated = statedCommandCodeEfforts(model)
+  if (stated.length === 0) return tabled
+  const merged = new Set<CommandCodeEffort>([...tabled, ...stated])
+  return COMMAND_CODE_EFFORT_LEVELS.filter(level => level === 'default' || merged.has(level))
+}
+
+/** The ladder from Command Code's own table, then the family rules. */
+function tabledCommandCodeEffortLevels(
   model: string,
 ): readonly CommandCodeEffort[] {
   const catalogEfforts = getCommandCodeCatalogEfforts(model)
