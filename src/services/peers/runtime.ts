@@ -128,6 +128,11 @@ export function setPeerWorkingFor(name: string | null): void {
   notifyPeerRole()
 }
 
+/** Taker: a task's turn is running now (the same turn the footer badge and a task's bypass follow). */
+export function isRunningPeerTask(): boolean {
+  return peerWorkingFor !== null
+}
+
 /** Called once from main.tsx, before the tool list is built. */
 export function setOrchestrator(): void {
   orchestratorRole = true
@@ -136,6 +141,13 @@ export function setOrchestrator(): void {
 
 export function isOrchestrator(): boolean {
   return orchestratorRole
+}
+
+/** What a message sent now records about the role it was sent in (see role.ts); nothing outside an orchestrator. */
+export type PeerRoleStamp = 'orchestrator'
+
+export function peerRoleStamp(): PeerRoleStamp | undefined {
+  return orchestratorRole ? 'orchestrator' : undefined
 }
 
 export function isAccepting(): boolean {
@@ -329,6 +341,10 @@ function peerTaskRefusal(task: PeerTask): { outcome: PeerOutcome; text: string }
 
 async function handlePeerMessage(message: PeerMessage): Promise<void> {
   if (message.kind === 'reply') {
+    // Only an orchestrator sends tasks. An answer reaching any other session
+    // was meant for an orchestrator that ran this conversation before it was
+    // continued here, so it is dropped rather than shown as a notification.
+    if (!orchestratorRole) return
     openPeerTasks.delete(message.inReplyTo)
     notifyPeerRole()
     peerHandlers!.onReply(message)

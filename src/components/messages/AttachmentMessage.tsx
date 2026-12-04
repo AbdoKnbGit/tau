@@ -262,6 +262,10 @@ export function AttachmentMessage({
       return <Line>
           Plan renamed to {getDisplayPath(attachment.newPath)}
         </Line>;
+    case 'peer_role':
+      return <Line>
+          {attachment.orchestrator ? 'This session is an orchestrator again, so the model was told to hand changes to other sessions.' : 'Earlier turns ran as an orchestrator. This session is not one, so the model was told to make changes itself. Resume with --orchestrate to delegate again.'}
+        </Line>;
     case 'invoked_skills':
       {
         if (attachment.skills.length === 0) {

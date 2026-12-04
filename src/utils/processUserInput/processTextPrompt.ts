@@ -7,6 +7,7 @@ import type {
   UserMessage,
 } from 'src/types/message.js'
 import { logEvent } from '../../services/analytics/index.js'
+import { peerRoleStamp } from '../../services/peers/runtime.js'
 import type { PermissionMode } from '../../types/permissions.js'
 import { createUserMessage } from '../messages.js'
 import { getInitialSettings } from '../settings/settings.js'
@@ -100,6 +101,7 @@ export function processTextPrompt(
       permissionMode,
       isMeta: isMeta || undefined,
       pastedDisplayText,
+      peerRole: peerRoleStamp(),
     })
 
     return {
@@ -118,6 +120,7 @@ export function processTextPrompt(
     permissionMode,
     isMeta: isMeta || undefined,
     pastedDisplayText,
+    peerRole: peerRoleStamp(),
   })
 
   return {

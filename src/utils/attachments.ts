@@ -167,6 +167,8 @@ import {
   getIsInteractive,
 } from '../bootstrap/state.js'
 import { getMermaidDiagramsChange, getMermaidDiagramsReminder, getMermaidNotDrawnReminder } from './mermaidDiagramsReminder.js'
+import { getPeerRoleAttachment, type PeerRoleAttachment } from '../services/peers/role.js'
+import { isOrchestrator } from '../services/peers/runtime.js'
 import { getUndrawnMermaidReasons } from './mermaidDiagramFeedback.js'
 import type { QuerySource } from '../constants/querySource.js'
 import { getAPIProvider } from './model/providers.js'
@@ -639,6 +641,7 @@ export type Attachment =
        */
       shownToUser?: true
     }
+  | PeerRoleAttachment
   | {
       type: 'mcp_resource'
       server: string
@@ -1047,6 +1050,12 @@ export async function getAttachments(
           return reasons.length === 0
             ? []
             : [{ type: 'mermaid_not_drawn' as const, reasons, guidance: getMermaidNotDrawnReminder(reasons) }]
+        }),
+        maybe('peer_role', async () => {
+          // A conversation continued in a session whose peer role differs
+          // from the one its history ran in (services/peers/role.ts).
+          const attachment = getPeerRoleAttachment(messages ?? [], isOrchestrator())
+          return attachment ? [attachment] : []
         }),
         maybe('diagnostics', async () =>
           getDiagnosticAttachments(toolUseContext),

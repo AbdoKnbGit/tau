@@ -13,6 +13,7 @@ import { randomUUID } from 'crypto'
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'fs/promises'
 import { hostname } from 'os'
 import { join } from 'path'
+import { ASK_USER_QUESTION_TOOL_NAME } from '../../tools/AskUserQuestionTool/prompt.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 
 export const PEER_ADDRESS_PREFIX = 'peer:'
@@ -347,14 +348,27 @@ export function cutText(text: string, limit: number): string {
   return `${text.slice(0, limit)}\n[Cut at ${limit} characters. The full answer is in that session.]`
 }
 
-/** What the receiving session's model reads for a task. */
+/**
+ * What the receiving session's model reads for a task. Everything in it is
+ * about this task's turn, so it says nothing about the session's own prompts
+ * when the conversation is continued later. Questions go back to the sender,
+ * which asks the user once (AskUserQuestion refuses during a task, below).
+ */
 export function formatTaskPrompt(task: PeerTask): string {
   const name = peerAttr(task.from.name)
   return (
     `<peer-task from="${name}" cwd="${peerAttr(task.from.cwd)}">\n${task.text}\n</peer-task>\n` +
-    `This task came from the Tau session "${name}". When you finish, your final message goes back to it automatically, so end with what you did and how you checked it. If you need something from it first, end your turn with your question.`
+    `This task came from the Tau session "${name}". Your last message in this turn goes back to it automatically, so end with what you did and how you checked it. Answer what you can from the code yourself. If the task contradicts itself or what you found, or needs a decision only "${name}" or the user can make, don't guess: end this turn with the problem or your question, and "${name}" will ask the user if needed and send a follow-up task. Don't call ${ASK_USER_QUESTION_TOOL_NAME} while you work on this task.`
   )
 }
+
+/**
+ * What the model is told when it tries to ask its user during a task: one
+ * question in the sender's window instead of the same one in both windows,
+ * each holding its session until someone answers.
+ */
+export const PEER_TASK_QUESTION_REFUSAL =
+  'This turn runs a task from another Tau session, which asks the user when that is needed. Do not ask here: end your turn with the question instead, and that session will send a follow-up task.'
 
 const OUTCOME_SUMMARY: Record<PeerOutcome, [status: string, text: string]> = {
   done: ['completed', 'answered'],

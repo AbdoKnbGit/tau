@@ -49,6 +49,7 @@ import {
   listLiveCards,
   newMessageId,
   peersDir,
+  PEER_TASK_QUESTION_REFUSAL,
   postMessage,
   resolvePeer,
   takeMessages,
@@ -58,6 +59,7 @@ import {
   type PeerReply,
   type PeerTask,
 } from './store.js'
+import { ASK_USER_QUESTION_TOOL_NAME } from '../../tools/AskUserQuestionTool/prompt.js'
 
 let passed = 0
 let failed = 0
@@ -225,6 +227,8 @@ async function main(): Promise<void> {
     const text = formatTaskPrompt(taskFor(WORKER, { from: { sessionId: ORCH, name: 'ma"in\n', cwd: 'C:\\w' } }))
     assert(text.startsWith('<peer-task from="ma in" cwd="C:\\w">\nfix the login test\n</peer-task>'), text)
     assert(text.includes('goes back to it automatically'), 'explains the answer')
+    // About this task's turn only, so nothing carries over to the session's own prompts later.
+    assert(text.includes('Your last message in this turn') && text.includes(`Don't call ${ASK_USER_QUESTION_TOOL_NAME} while you work on this task.`), text)
   })
 
   await test('an answer is a task notification addressed by peer:', () => {
@@ -396,6 +400,46 @@ async function main(): Promise<void> {
     await postMessage(taskFor(WORKER, { text: 'to the old id' }))
     await pollPeersForTesting()
     eq(h.tasks.map(t => t.text), ['to the old id'], 'still delivered')
+  })
+
+  await test('a session that takes tasks drops answers: only an orchestrator sent any', async () => {
+    const h = recorder()
+    attachPeerSession(h, { sessionId: WORKER, cwd: 'C:\\a', name: 'api', status: 'idle' }, true)
+    // Left for this conversation while an orchestrator ran it, before it was continued here.
+    await postMessage({
+      kind: 'reply',
+      id: newMessageId(),
+      to: WORKER,
+      from: { sessionId: OTHER, name: 'db', cwd: 'C:\\d' },
+      text: 'done',
+      sentAt: Date.now(),
+      inReplyTo: 'x',
+      outcome: 'done',
+    })
+    await postMessage(taskFor(WORKER, { text: 'still taken' }))
+    await pollPeersForTesting()
+    eq(h.replies.length, 0, 'no answer shown')
+    eq(h.tasks.map(t => t.text), ['still taken'], 'tasks still arrive')
+    eq(readdirSync(peerInboxDir(WORKER)).length, 0, 'nothing left behind')
+  })
+
+  await test('a question during a task goes back to its sender; at other times it is asked here', async () => {
+    const { AskUserQuestionTool } = await import('../../tools/AskUserQuestionTool/AskUserQuestionTool.js')
+    const input = {
+      questions: [{
+        question: 'Which database?',
+        header: 'Database',
+        options: [{ label: 'Postgres', description: 'p' }, { label: 'SQLite', description: 's' }],
+        multiSelect: false,
+      }],
+    }
+    const verdict = () => AskUserQuestionTool.validateInput!(input as never, {} as never)
+    eq((await verdict()).result, true, 'no task running: asked as usual')
+    setPeerWorkingFor('main')
+    const refused = (await verdict()) as { result: boolean; message?: string }
+    eq([refused.result, refused.message], [false, PEER_TASK_QUESTION_REFUSAL], 'during a task: sent back')
+    setPeerWorkingFor(null)
+    eq((await verdict()).result, true, 'after the task: asked as usual')
   })
 
   await test('an answer goes to the sender, cut at its limit', async () => {

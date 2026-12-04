@@ -26,6 +26,7 @@ A session is never both, so a task can't bounce back and forth, and an answer ne
 - The orchestrator sends a task with SendMessage to `peer:<name>`. The name is the session's title, or its folder name. When two sessions share a name, an id prefix from ListPeers picks one.
 - The worker runs the task as a turn of its own once it is idle. It never runs inside your prompt, and you see it in the worker's window.
 - The answer is the last thing the worker wrote for that task. It goes back as soon as that turn is over: when the next task or prompt starts, or when the worker is idle again. If you press Esc in the worker, the orchestrator hears "interrupted". If you close the window, it hears "closed".
+- During a task, the worker doesn't ask its own user questions. When the task is unclear in a way the code can't settle, or contradicts itself or the code, the worker ends the task's turn with the question, and it reaches the orchestrator as the answer. The orchestrator asks you if needed and sends a follow-up task, so you answer once, in one window. Permission prompts still appear in the worker's window.
 - The orchestrator gets each answer as a notification and carries on. It doesn't wait or poll.
 
 ## Opening sessions
@@ -82,6 +83,15 @@ Running tests or builds changes things too, so the orchestrator asks a session t
 | Bypass off | Bypass on (chosen in the worker) | The worker declines the task. A session with checks off takes tasks only from one that has them off too. |
 
 "Bypass on" includes plan mode with bypass turned on. While a worker runs an orchestrator's task in bypass, other sessions still see its own mode. Another orchestrator's task is therefore taken, and it runs afterwards with the worker's usual checks. To forbid bypass in a project, set `"permissions": { "disableBypassPermissionsMode": "disable" }` in its settings.
+
+## Continuing a conversation in another role
+
+A session's role comes from how you start it, not from the conversation it continues. `tau --continue` or `tau --resume` without `--orchestrate` continues an orchestrator's conversation as a normal session; with `--orchestrate`, any conversation continues as an orchestrator; a closed session OpenPeer reopens is a worker.
+
+- When an orchestrator's conversation continues in a session that is not one, the model is told once, with the next prompt, that what the conversation says about refused changes and handing work on no longer applies. A line on screen says so too. Back in an orchestrator, it is told that as well. Continuing in the same role adds nothing, and any other conversation continued with `--orchestrate` needs no note: the orchestrator's system prompt says what it is.
+- An orchestrator saves each prompt with its role, which is never sent to the model; that is how a later session can tell. Conversations from before that are recognized by their ListPeers, OpenPeer and `peer:` calls.
+- A session that is not an orchestrator drops answers that arrive for tasks sent earlier in the same conversation: only an orchestrator can use them.
+- The note is added at the end like a new turn, so the history itself is sent unchanged.
 
 ## Prompt cache
 

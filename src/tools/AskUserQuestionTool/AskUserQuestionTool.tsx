@@ -10,6 +10,8 @@ import type { Tool } from '../../Tool.js';
 import { buildTool, type ToolDef } from '../../Tool.js';
 import { lazySchema } from '../../utils/lazySchema.js';
 import { shouldAutoAnswerUserQuestions } from '../../utils/permissions/permissions.js';
+import { isRunningPeerTask } from '../../services/peers/runtime.js';
+import { PEER_TASK_QUESTION_REFUSAL } from '../../services/peers/store.js';
 import { ASK_USER_QUESTION_TOOL_CHIP_WIDTH, ASK_USER_QUESTION_TOOL_NAME, ASK_USER_QUESTION_TOOL_PROMPT, DESCRIPTION, PREVIEW_FEATURE_PROMPT } from './prompt.js';
 const questionOptionSchema = lazySchema(() => z.object({
   label: z.string().describe('Distinct 1-5 word option label'),
@@ -149,6 +151,17 @@ export const AskUserQuestionTool: Tool<InputSchema, Output> = buildTool({
   async validateInput({
     questions
   }) {
+    // During a task from another Tau session, the question goes back to that
+    // session, which asks the user once (services/peers/store.ts). Neither a
+    // dialog nor bypass's guessed answer here: one would hold both windows,
+    // the other would decide what the sender should.
+    if (isRunningPeerTask()) {
+      return {
+        result: false,
+        message: PEER_TASK_QUESTION_REFUSAL,
+        errorCode: 2
+      };
+    }
     if (getQuestionPreviewFormat() !== 'html') {
       return {
         result: true

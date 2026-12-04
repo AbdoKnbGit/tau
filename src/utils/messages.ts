@@ -5,6 +5,7 @@ import { isPlainStdoutContextEvent } from './hooks/hookPolicy.js'
 import { getAPIProvider, usesAnthropicMessagesWire, type APIProvider } from './model/providers.js'
 import { normalizeModelStringForAPI } from './model/model.js'
 import { resolveEffectiveAPIProvider } from '../services/api/providerRouting.js'
+import { peerRoleStamp, type PeerRoleStamp } from '../services/peers/runtime.js'
 import { stripCodexReasoningFromBlock } from '../lanes/codex/reasoning.js'
 import type { CodexReasoningState } from '../lanes/codex/reasoning.js'
 import { restoreOpenRouterToolIdMetadata } from '../lanes/openai-compat/openrouter_tool_ids.js'
@@ -488,6 +489,7 @@ export function createUserMessage({
   permissionMode,
   origin,
   pastedDisplayText,
+  peerRole,
 }: {
   content: string | ContentBlockParam[]
   isMeta?: true
@@ -517,7 +519,13 @@ export function createUserMessage({
   // What the transcript shows when pasted text was folded. Never sent to the
   // model: requests read message.content only. See pastedPromptDisplay.ts.
   pastedDisplayText?: string
+  // The peer role the message was sent in, saved so a later session can tell
+  // how the conversation ran. Never sent. See services/peers/role.ts.
+  peerRole?: PeerRoleStamp
 }): UserMessage {
+  // A compaction summary speaks for the turns it replaces, so it records the
+  // role they ran in.
+  const sentInRole = peerRole ?? (isCompactSummary ? peerRoleStamp() : undefined)
   const m: UserMessage = {
     type: 'user',
     message: {
@@ -538,6 +546,7 @@ export function createUserMessage({
     permissionMode,
     origin,
     ...(pastedDisplayText ? { pastedDisplayText } : {}),
+    ...(sentInRole ? { peerRole: sentInRole } : {}),
   }
   return m
 }
@@ -4034,6 +4043,12 @@ You have exited plan mode. You can now make edits, run tools, and take actions.$
       const content = `The approved plan file was renamed from ${attachment.oldPath} to ${attachment.newPath}. Use the new path for future reads or edits.`
       return wrapMessagesInSystemReminder([
         createUserMessage({ content, isMeta: true }),
+      ])
+    }
+    case 'peer_role': {
+      // The text was fixed when it was first sent (services/peers/role.ts).
+      return wrapMessagesInSystemReminder([
+        createUserMessage({ content: attachment.text, isMeta: true }),
       ])
     }
     case 'explore_mode': {
