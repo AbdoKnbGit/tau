@@ -199,6 +199,14 @@ export interface Transformer {
   ): Array<{ id: string; name?: string }>
 
   /**
+   * Optional: sees the provider's /v1/models rows as received, before the
+   * catalog conversion drops what the picker does not show. For a provider
+   * whose list states something per model that Tau keeps, such as
+   * Requesty's prices.
+   */
+  recordModelList?(rows: unknown): void
+
+  /**
    * Optional per-model tool filter. Used to trim the tool array for
    * models with tight input-token / TPM budgets (e.g. Groq Llama on
    * free tier: 6k/12k TPM). Returning a subset drops the rest. Default

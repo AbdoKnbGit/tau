@@ -19,19 +19,30 @@
  * rate. Its window is the one Meta documents for every hosted Muse text model,
  * and only when the id is a Muse id.
  *
- * Dependency-light on purpose (fs/os/path and the pricing opt-out only):
+ * Dependency-light on purpose (fs/os/path, and the pricing opt-out and tier
+ * reader only):
  * contextWindows.ts and modelCost.ts read it synchronously on the cost path.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { isModelPricingDisabled } from '../modelPricingCatalog.js'
+import { isModelPricingDisabled, readTiers } from '../modelPricingCatalog.js'
 
 export const META_DEFAULT_BASE_URL = 'https://api.meta.ai/v1'
 
 /** USD per million tokens. Meta charges nothing to write the cache. */
 export interface MetaPrice {
+  input: number
+  cachedInput: number
+  output: number
+  /** Long-context rates, lowest threshold first (Muse Ember's 200K). */
+  tiers?: readonly MetaPriceTier[]
+}
+
+/** The rates a request bills at, wholly, once its prompt exceeds `above` tokens. */
+export interface MetaPriceTier {
+  above: number
   input: number
   cachedInput: number
   output: number
@@ -207,8 +218,16 @@ export function metaMetaFromModelsDev(id: string, raw: unknown): MetaModelMeta |
   const cost = model.cost as { input?: unknown; output?: unknown; cache_read?: unknown } | undefined
   const inputRate = nonNegative(cost?.input)
   const outputRate = nonNegative(cost?.output)
+  const tiers = cost && typeof cost === 'object' ? readTiers(cost as Record<string, unknown>) : undefined
   const price = inputRate !== undefined && outputRate !== undefined
-    ? { input: inputRate, output: outputRate, cachedInput: nonNegative(cost?.cache_read) ?? inputRate }
+    ? {
+      input: inputRate,
+      output: outputRate,
+      cachedInput: nonNegative(cost?.cache_read) ?? inputRate,
+      ...(tiers && {
+        tiers: tiers.map(([above, input, output, cachedInput]) => ({ above, input, output, cachedInput: cachedInput ?? input })),
+      }),
+    }
     : known?.price
 
   return {
@@ -429,9 +448,18 @@ export function metaMaxOutputTokens(model: string): number | undefined {
   return getMetaModelMeta(model)?.maxOutputTokens ?? (isMuseModelId(model) ? MUSE_MAX_OUTPUT_TOKENS : undefined)
 }
 
-/** Per-million prices for a model, or undefined for an unpriced id. */
-export function getMetaCatalogPrice(model: string): MetaPrice | undefined {
-  return getMetaModelMeta(model)?.price
+/**
+ * Per-million prices for a model, or undefined for an unpriced id. A prompt
+ * over a long-context threshold, cached tokens included, bills wholly at that
+ * tier's rates (dev.meta.ai/docs/pricing-rate-limits).
+ */
+export function getMetaCatalogPrice(model: string, promptTokens = 0): MetaPrice | undefined {
+  const price = getMetaModelMeta(model)?.price
+  let tier: MetaPriceTier | undefined
+  for (const candidate of price?.tiers ?? []) {
+    if (promptTokens > candidate.above) tier = candidate
+  }
+  return tier ? { input: tier.input, cachedInput: tier.cachedInput, output: tier.output } : price
 }
 
 /** Test seam: forget the stored and live catalogs (optionally seed a payload). */

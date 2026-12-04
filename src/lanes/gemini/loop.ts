@@ -372,6 +372,11 @@ export class GeminiLane implements Lane {
     // Proto3 JSON omits a zero count, so a response that never carried
     // cachedContentTokenCount is an inferred zero, not an explicit one.
     let cacheFieldSeen = false
+    // candidatesTokenCount leaves out the thoughts, which Google bills as
+    // output and its signatures put back into the next prompt, so a reply's
+    // output counts them, as every other lane's does. Antigravity keeps its
+    // own count.
+    const outputWithThoughts = () => outputTokens + (isAntigravityRequest ? 0 : thinkingTokens)
 
     // Stream state per turn.
     const messageId = `gemini-${Date.now()}`
@@ -850,7 +855,7 @@ export class GeminiLane implements Lane {
           type: 'message_delta',
           delta: { stop_reason: 'end_turn' },
           usage: {
-            output_tokens: outputTokens,
+            output_tokens: outputWithThoughts(),
             input_tokens: inputTokens,
             ...(cacheReadTokens > 0 && {
               cache_read_input_tokens: cacheReadTokens,
@@ -863,7 +868,7 @@ export class GeminiLane implements Lane {
         yield { type: 'message_stop' }
         return {
           input_tokens: inputTokens,
-          output_tokens: outputTokens,
+          output_tokens: outputWithThoughts(),
           cache_read_tokens: cacheReadTokens,
           cache_write_tokens: cacheWriteTokens,
           thinking_tokens: thinkingTokens,
@@ -913,7 +918,7 @@ export class GeminiLane implements Lane {
         type: 'message_delta',
         delta: { stop_reason: 'end_turn' },
         usage: {
-          output_tokens: outputTokens,
+          output_tokens: outputWithThoughts(),
           input_tokens: inputTokens,
           ...(cacheReadTokens > 0 && {
             cache_read_input_tokens: cacheReadTokens,
@@ -926,7 +931,7 @@ export class GeminiLane implements Lane {
       yield { type: 'message_stop' }
       return {
         input_tokens: inputTokens,
-        output_tokens: outputTokens,
+        output_tokens: outputWithThoughts(),
         cache_read_tokens: cacheReadTokens,
         cache_write_tokens: cacheWriteTokens,
         thinking_tokens: thinkingTokens,
@@ -1014,7 +1019,7 @@ export class GeminiLane implements Lane {
       // — without this, cache_read_input_tokens always displays as 0 on the
       // CLI / Google-account path even when Gemini reports a cache hit.
       usage: {
-        output_tokens: outputTokens,
+        output_tokens: outputWithThoughts(),
         input_tokens: inputTokens,
         ...(cacheReadTokens > 0 && {
           cache_read_input_tokens: cacheReadTokens,
@@ -1028,7 +1033,7 @@ export class GeminiLane implements Lane {
 
     return {
       input_tokens: inputTokens,
-      output_tokens: outputTokens,
+      output_tokens: outputWithThoughts(),
       cache_read_tokens: cacheReadTokens,
       cache_write_tokens: cacheWriteTokens,
       thinking_tokens: thinkingTokens,

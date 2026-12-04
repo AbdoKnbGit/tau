@@ -595,7 +595,10 @@ const spend = { requests: 0, usd: 0, unpriced: 0 }
  * rate and nothing is charged to write the cache.
  */
 export function metaRequestCostUsd(model: string, usage: NormalizedUsage): number | undefined {
-  const price = getMetaCatalogPrice(model)
+  const price = getMetaCatalogPrice(
+    model,
+    usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
+  )
   if (!price) return undefined
   return (
     usage.input_tokens * price.input

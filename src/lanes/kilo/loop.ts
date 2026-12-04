@@ -73,6 +73,7 @@ import {
   KILO_FALLBACK_FREE_IDS,
 } from './catalog.js'
 import { decideImageSupport, recordModelVision } from '../shared/vision_capability.js'
+import { recordKiloListPrices } from '../../utils/model/gatewayListPrices.js'
 import { substituteUnsendableMedia } from '../shared/media_extract.js'
 import { applyKiloCacheBreakpoints } from './cache.js'
 import {
@@ -234,6 +235,9 @@ export class KiloLane implements Lane {
         recordModelVision('kilocode', m.id, input.includes('image'))
       }
     }
+    // It also states what Kilo bills for each, which prices them
+    // (gatewayListPrices.ts).
+    recordKiloListPrices(rawModels)
 
     let models = rawModels
       .filter((m): m is RawKiloModelInfo & { id: string } => typeof m.id === 'string' && m.id.length > 0)

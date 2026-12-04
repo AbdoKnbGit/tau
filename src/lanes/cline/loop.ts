@@ -62,6 +62,7 @@ import {
   recordClinePassModelNames,
 } from '../../utils/model/clinePassCatalog.js'
 import { decideImageSupport, recordModelVision } from '../shared/vision_capability.js'
+import { recordClineListPrices } from '../../utils/model/gatewayListPrices.js'
 import { substituteUnsendableMedia } from '../shared/media_extract.js'
 import { buildClineToolsForRequest } from './tools.js'
 import {
@@ -387,6 +388,10 @@ export class ClineLane implements Lane {
               recordModelVision(providerHint ?? 'cline', row.id, input.includes('image'))
             }
           }
+          // It also states what Cline bills for each, which prices them on
+          // the Cline provider (gatewayListPrices.ts). Cline Pass keeps its
+          // own prices.
+          if ((providerHint ?? 'cline') === 'cline') recordClineListPrices(fresh.models)
           // A partial refresh keeps the last good copy of the missing feed.
           const previous = this.catalogs.get(root)
           const models = fresh.models ?? previous?.models ?? null

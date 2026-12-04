@@ -111,7 +111,7 @@ function finiteOrNull(value: unknown): number | null {
  * opencode's effective behaviour and errs toward charging the premium rather
  * than silently under-reporting it.
  */
-function readTiers(cost: Record<string, unknown>): CatalogTierRow[] | undefined {
+export function readTiers(cost: Record<string, unknown>): CatalogTierRow[] | undefined {
   const rows: CatalogTierRow[] = []
 
   const listed = Array.isArray(cost.tiers) ? cost.tiers : []
@@ -512,6 +512,18 @@ export function lookupCatalogPrice(
   model: string,
   contextTokens = 0,
 ): CatalogPrice | null {
+  const row = lookupCatalogPriceRow(tauProvider, model)
+  return row ? rowToPrice(row, contextTokens) : null
+}
+
+/**
+ * The stored row lookupCatalogPrice prices from, before a tier applies: the
+ * host's whole statement, for a caller that sets it beside another source.
+ */
+export function lookupCatalogPriceRow(
+  tauProvider: string,
+  model: string,
+): CatalogPriceRow | null {
   if (isModelPricingDisabled()) return null
   const providerId = resolveCatalogProvider(tauProvider)
   if (!providerId) return null
@@ -522,10 +534,9 @@ export function lookupCatalogPrice(
   // Prefer a downloaded rate (including future sale changes), then use the
   // verified offline rate. Never borrow a GLM price from a different host.
   const mistral = tauProvider === 'mistral' ? getMistralModelMeta(model) : undefined
-  if (!rows) return mistral ? rowToPrice(mistral.price, contextTokens) : null
+  if (!rows) return mistral ? mistral.price : null
 
-  const row =
-    rows[model]
+  return rows[model]
     ?? rows[model.toLowerCase()]
     // models.dev spells a handful of ids with dashes where the provider uses
     // dots - `qwen2-5-72b-instruct` for DashScope's `qwen2.5-72b-instruct`.
@@ -533,8 +544,7 @@ export function lookupCatalogPrice(
     // differ only by that substitution, so this cannot cross-match one model's
     // price onto another.
     ?? rows[model.toLowerCase().replace(/\./g, '-')]
-    ?? (mistral ? [mistral.id, ...mistral.aliases].map(id => rows[id]).find(Boolean) ?? mistral.price : undefined)
-  return row ? rowToPrice(row, contextTokens) : null
+    ?? (mistral ? [mistral.id, ...mistral.aliases].map(id => rows[id]).find(Boolean) ?? mistral.price : null)
 }
 
 /**

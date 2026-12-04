@@ -1766,6 +1766,7 @@ export class OpenAICompatLane implements Lane {
         const resp = await fetch(url, { headers, method: 'GET' })
         if (resp.ok) {
           const data = await resp.json() as { data?: CompatCatalogModel[]; result?: CompatCatalogModel[] }
+          transformer.recordModelList?.(data.data ?? data.result)
           const raw = (data.data ?? data.result ?? [])
             .map(m => toCompatCatalogModel(providerName, m))
             .filter((model): model is ModelInfo => model !== null)
@@ -1883,6 +1884,7 @@ function learnContextWindowsFromUpstream(
         data?: CompatCatalogModel[]
         result?: CompatCatalogModel[]
       }
+      transformer.recordModelList?.(data.data ?? data.result)
       const models = (data.data ?? data.result ?? [])
         .map(m => toCompatCatalogModel(providerName, m))
         .filter(

@@ -1,4 +1,5 @@
 import { getCompatRequestEffort } from '../../../utils/model/compatEffort.js'
+import { recordRequestyListPrices } from '../../../utils/model/gatewayListPrices.js'
 import type { Transformer, TransformContext } from './base.js'
 import type { OpenAIChatRequest } from './shared_types.js'
 
@@ -17,6 +18,12 @@ export const requestyTransformer: Transformer = {
     enableRequestyAutoCaching(body)
     applyOpenAIReasoningEffort(body, ctx)
     return body
+  },
+
+  // The list states what Requesty bills for each model and upstream, which
+  // prices those ids (gatewayListPrices.ts).
+  recordModelList(rows: unknown): void {
+    recordRequestyListPrices(rows)
   },
 
   schemaDropList(): Set<string> {

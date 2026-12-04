@@ -38,6 +38,7 @@ import { commandCodeRegistryPrice } from './model/commandCodeRegistry.js'
 import { FIREWORKS_AUTO_MODEL, FIREWORKS_MODEL_PREFIX } from './model/fireworksCatalog.js'
 import { getXaiCatalogPrice } from './model/xaiCatalog.js'
 import { getMetaCatalogPrice } from './model/metaCatalog.js'
+import { lookupGatewayListPrice } from './model/gatewayListPrices.js'
 
 // @see https://platform.claude.com/docs/en/about-claude/pricing
 export type ModelCosts = {
@@ -161,6 +162,48 @@ const COST_GEMINI_FREE: ModelCosts = {
 }
 
 /**
+ * The whole prompt a request occupied, which decides a long-context tier.
+ * Tau's buckets are additive: input_tokens excludes the cached ones.
+ */
+function promptTokensOf(usage: Usage): number {
+  return (
+    (usage.input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0)
+  )
+}
+
+/**
+ * Hosts whose models.dev row prices a model ahead of the vendor tables below.
+ * Each publishes what it bills under its own spelling of the id, which the
+ * tables misread: a dotted `claude-opus-4.8` as Opus 4 ($15/$75 for $5/$25),
+ * Opus 5.5 at Opus 5's $5/$25 for $4/$20, every Gemini 3.x and 4 model at the
+ * table's $0.15/$0.60 Flash rate (Gemini 4 Carbon is $4/$20), and no `-fast`
+ * or long-context premium. Everywhere else the tables still answer first.
+ */
+const HOST_ROW_FIRST_PROVIDERS: ReadonlySet<string> = new Set([
+  'gemini',
+  'copilot',
+  'opencode',
+  'opencodego',
+  'vercel',
+  'kilocode',
+])
+
+/**
+ * What the host itself publishes for this exact id: a gateway's own model
+ * list (Cline, Kilo, Requesty), else its models.dev row on the hosts above.
+ */
+function getHostPublishedCosts(model: string, usage: Usage): ModelCosts | null {
+  const provider = getAPIProvider()
+  const promptTokens = promptTokensOf(usage)
+  return lookupGatewayListPrice(provider, model, promptTokens)
+    ?? (HOST_ROW_FIRST_PROVIDERS.has(provider)
+      ? lookupCatalogPrice(provider, model, promptTokens)
+      : null)
+}
+
+/**
  * Resolve Gemini model cost by prefix matching. Handles two cases:
  *   1. Model is already a Gemini name (e.g. "gemini-2.5-flash")
  *   2. Model is a Claude name (e.g. "claude-opus-4-6") but the active
@@ -168,7 +211,7 @@ const COST_GEMINI_FREE: ModelCosts = {
  *
  * Returns null if neither case applies.
  */
-function getGeminiModelCosts(model: string): ModelCosts | null {
+function getGeminiModelCosts(model: string, usage: Usage): ModelCosts | null {
   let m = model.toLowerCase()
 
   // If the model is a Claude name but we're using Gemini provider,
@@ -184,6 +227,9 @@ function getGeminiModelCosts(model: string): ModelCosts | null {
     } catch {
       return null
     }
+    // That model's own published rate, as for any id Gemini runs.
+    const published = lookupCatalogPrice('gemini', m, promptTokensOf(usage))
+    if (published) return published
   }
 
   if (!m.startsWith('gemini-')) return null
@@ -240,10 +286,7 @@ const COMMAND_CODE_FREE = {
  */
 function getCommandCodeModelCosts(model: string, usage: Usage): ModelCosts | null {
   if (getAPIProvider() !== 'commandcode') return null
-  const promptTokens =
-    (usage.input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) +
-    (usage.cache_creation_input_tokens ?? 0)
+  const promptTokens = promptTokensOf(usage)
   return commandCodeRegistryPrice(model, promptTokens)
     ?? lookupCatalogPrice('commandcode', model, promptTokens)
     ?? getCommandCodeCatalogCosts(model)
@@ -273,10 +316,7 @@ export function pricedModel(requested: string, served: string | undefined): stri
 function getFireworksServedModelCosts(model: string, usage: Usage): ModelCosts | null {
   const id = model.trim()
   if (getAPIProvider() !== 'fireworks' || !id || id.includes('/')) return null
-  const promptTokens =
-    (usage.input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) +
-    (usage.cache_creation_input_tokens ?? 0)
+  const promptTokens = promptTokensOf(usage)
   return lookupCatalogPrice('fireworks', `${FIREWORKS_MODEL_PREFIX}${id}`, promptTokens)
     ?? lookupCatalogPrice('fireworks', `accounts/fireworks/routers/${id}`, promptTokens)
     ?? lookupCatalogPrice('firstParty', id, promptTokens)
@@ -291,11 +331,7 @@ function getFireworksServedModelCosts(model: string, usage: Usage): ModelCosts |
  */
 function getXaiModelCosts(model: string, usage: Usage): ModelCosts | null {
   if (getAPIProvider() !== 'xai') return null
-  const promptTokens =
-    (usage.input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) +
-    (usage.cache_creation_input_tokens ?? 0)
-  const price = getXaiCatalogPrice(model, promptTokens, process.env.XAI_BASE_URL)
+  const price = getXaiCatalogPrice(model, promptTokensOf(usage), process.env.XAI_BASE_URL)
   if (!price) return null
   return {
     inputTokens: price.input,
@@ -308,13 +344,14 @@ function getXaiModelCosts(model: string, usage: Usage): ModelCosts | null {
 
 /**
  * Meta's published rates (models.dev, checked against dev.meta.ai's pricing
- * page): one flat rate per model, with no long-context tier, no regional
- * premium and no cache-write charge, so an uncached prompt token is a plain
- * input token. Contributor ids are their own rows at their own rates.
+ * page), with no regional premium and no cache-write charge, so an uncached
+ * prompt token is a plain input token. Muse Ember bills a prompt over 200K
+ * tokens, cached ones included, wholly at its long-context rate. Contributor
+ * ids are their own rows at their own rates.
  */
-function getMetaModelCosts(model: string): ModelCosts | null {
+function getMetaModelCosts(model: string, usage: Usage): ModelCosts | null {
   if (getAPIProvider() !== 'meta') return null
-  const price = getMetaCatalogPrice(model)
+  const price = getMetaCatalogPrice(model, promptTokensOf(usage))
   if (!price) return null
   return {
     inputTokens: price.input,
@@ -399,8 +436,12 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
  * reason to substitute someone else's.
  */
 export function getModelCosts(model: string, usage: Usage): ModelCosts | null {
-  // Check Gemini models first — they use prefix matching, not canonical names.
-  const geminiCosts = getGeminiModelCosts(model)
+  // What the host itself publishes for this id comes before the vendor tables.
+  const hostCosts = getHostPublishedCosts(model, usage)
+  if (hostCosts) return hostCosts
+
+  // Gemini models next — they use prefix matching, not canonical names.
+  const geminiCosts = getGeminiModelCosts(model, usage)
   if (geminiCosts) return geminiCosts
 
   const antigravityClaudeCosts = getAntigravityClaudeTierCosts(model)
@@ -415,7 +456,7 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts | null {
   const xaiCosts = getXaiModelCosts(model, usage)
   if (xaiCosts) return xaiCosts
 
-  const metaCosts = getMetaModelCosts(model)
+  const metaCosts = getMetaModelCosts(model, usage)
   if (metaCosts) return metaCosts
 
   const shortName = getCanonicalName(model)
@@ -437,12 +478,8 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts | null {
   // entries by provider and by the provider's own model id, so a hit here is
   // an exact match for what this session is actually running.
   // Which long-context tier applies is decided by the whole prompt the
-  // provider metered. Tau's buckets are additive - input_tokens excludes the
-  // cached ones - so the context this request occupied is their sum.
-  const contextTokens =
-    (usage.input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) +
-    (usage.cache_creation_input_tokens ?? 0)
+  // provider metered.
+  const contextTokens = promptTokensOf(usage)
   // Model Studio bills its Singapore and Beijing endpoints at different rates
   // for the same model id, and they are separate catalogue entries, so the
   // configured endpoint decides which table applies.
