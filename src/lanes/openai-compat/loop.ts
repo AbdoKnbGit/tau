@@ -162,6 +162,7 @@ import {
 import { TOOL_SEARCH_TOOL_NAME } from '../../tools/ToolSearchTool/constants.js'
 import { getTransformer, type ProviderId } from './transformers/index.js'
 import type { HeaderContext } from './transformers/base.js'
+import { rememberNimRefusesStreamOptions } from './transformers/nim.js'
 import { resolveEditFormat } from './capabilities.js'
 import {
   formatCopilotModelUnsupportedMessage,
@@ -1079,6 +1080,18 @@ export class OpenAICompatLane implements Lane {
       ) {
         streamOptionsRetried = true
         rememberLmStudioRefusesStreamOptions(cfg.baseUrl)
+        delete body.stream_options
+        continue
+      }
+      // The same for a NIM deployment that does not take it, per model.
+      if (
+        !streamOptionsRetried
+        && provider === 'nim'
+        && body.stream_options
+        && isStreamOptionsRefusal(response.status, errText)
+      ) {
+        streamOptionsRetried = true
+        rememberNimRefusesStreamOptions(model)
         delete body.stream_options
         continue
       }

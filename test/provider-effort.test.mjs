@@ -122,8 +122,9 @@ const cases = [
   ['kilocode', 'openai/gpt-5.4', 'low', 'high'],
   ['xai', 'grok-4.7', 'low', 'xhigh'],
   ['meta', 'muse-spark-1.3', 'low', 'max'],
+  ['nim', 'nvidia/nemotron-3-ultra-550b-a55b', 'medium', 'high'],
 ]
-const noEffortProviders = ['nim', 'minimax', 'ollama', 'lmstudio', 'copilot', 'cursor', 'iflow', 'kiro']
+const noEffortProviders = ['minimax', 'ollama', 'lmstudio', 'copilot', 'cursor', 'iflow', 'kiro']
 
 function body(model) {
   return { model, messages: [

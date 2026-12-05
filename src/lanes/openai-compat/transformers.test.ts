@@ -27,6 +27,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TRANSFORMERS, getTransformer } from './transformers/index.js'
+import { rememberNimRefusesStreamOptions } from './transformers/nim.js'
 import {
   _resetOpenRouterAutoPinForTest,
   recordOpenRouterServedProvider,
@@ -1058,33 +1059,51 @@ async function main(): Promise<void> {
   })
 
   // ── NIM / Ollama: stream_options ────────────────────────────────
-  test('nim deletes stream_options', () => {
-    const body = mkBody('nvidia/llama-3.1-nemotron')
-    TRANSFORMERS.nim.transformRequest(body, mkCtx('nvidia/llama-3.1-nemotron'))
-    assert(body.stream_options === undefined, 'stream_options not deleted')
+  test('nim keeps stream_options, except for a model that refused it', () => {
+    // Most NIM models report usage only when stream_options asks for it.
+    const body = mkBody('nvidia/nemotron-3-ultra-550b-a55b')
+    TRANSFORMERS.nim.transformRequest(body, mkCtx('nvidia/nemotron-3-ultra-550b-a55b'))
+    assert(body.stream_options?.include_usage === true, 'stream_options was deleted')
+    rememberNimRefusesStreamOptions('fixture/refuses-stream-options')
+    const refused = mkBody('fixture/refuses-stream-options')
+    TRANSFORMERS.nim.transformRequest(refused, mkCtx('fixture/refuses-stream-options'))
+    assert(refused.stream_options === undefined, 'a refusing model still got stream_options')
   })
-  test('nim clamps large max_tokens reservations by default', () => {
-    const old = process.env.NIM_MAX_TOKENS
+  test('nim sends the requested max_tokens unless NIM_MAX_TOKENS caps it', () => {
+    const saved = { nim: process.env.NIM_MAX_TOKENS, provider: process.env.PROVIDER_MAX_TOKENS }
     delete process.env.NIM_MAX_TOKENS
+    delete process.env.PROVIDER_MAX_TOKENS
     try {
-      assert(TRANSFORMERS.nim.clampMaxTokens(32000) === 8192, 'expected default 8192 cap')
-      assert(TRANSFORMERS.nim.clampMaxTokens(4096) === 4096, 'small request should pass through')
+      assert(TRANSFORMERS.nim.clampMaxTokens(32000) === 32000, 'expected no default cap')
       process.env.NIM_MAX_TOKENS = '2048'
       assert(TRANSFORMERS.nim.clampMaxTokens(4096) === 2048, 'expected env cap to win')
+      assert(TRANSFORMERS.nim.clampMaxTokens(1024) === 1024, 'small request should pass through')
     } finally {
-      if (old === undefined) delete process.env.NIM_MAX_TOKENS
-      else process.env.NIM_MAX_TOKENS = old
+      for (const [name, value] of [['NIM_MAX_TOKENS', saved.nim], ['PROVIDER_MAX_TOKENS', saved.provider]] as const) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
     }
   })
-  test('nim filters to fast core tools unless full tools are requested', () => {
+  test('nim sends every tool unless NIM_FAST_TOOLS asks for the fast core subset', () => {
     const envNames = [
       'NIM_NO_OPTIMIZE', 'CLAUDEX_NIM_NO_OPTIMIZE',
+      'NIM_FAST_TOOLS', 'CLAUDEX_NIM_FAST_TOOLS',
       'NIM_FULL_TOOLS', 'CLAUDEX_NIM_FULL_TOOLS',
       'NIM_KEEP_MCP_TOOLS', 'CLAUDEX_NIM_KEEP_MCP_TOOLS',
+      'NIM_TOOL_PREAMBLE', 'CLAUDEX_NIM_TOOL_PREAMBLE',
     ] as const
     const saved = new Map(envNames.map(name => [name, process.env[name]]))
     for (const name of envNames) delete process.env[name]
     try {
+      const everyTool = [{ name: 'NotebookEdit' }, { name: 'mcp__github__list_issues' }, { name: 'Read' }]
+      assert((TRANSFORMERS.nim.filterTools?.('nvidia/nemotron-3-ultra-550b-a55b', everyTool) ?? everyTool).length === 3,
+        'default NIM dropped tools')
+      assert(TRANSFORMERS.nim.skipToolUsagePreamble?.('nvidia/nemotron-3-ultra-550b-a55b') === false,
+        'default NIM skipped the tool usage rules the other compat providers send')
+      process.env.NIM_FAST_TOOLS = '1'
+      assert(TRANSFORMERS.nim.skipToolUsagePreamble?.('moonshotai/kimi-k2-instruct') === true,
+        'expected NIM to skip preamble in fast mode')
       const raw = [
         { name: 'Bash' }, { name: 'PowerShell' }, { name: 'Read' }, { name: 'Edit' },
         { name: 'Write' }, { name: 'Grep' }, { name: 'Glob' }, { name: 'TodoWrite' },
@@ -1118,10 +1137,6 @@ async function main(): Promise<void> {
         else process.env[name] = value
       }
     }
-  })
-  test('nim skips compat tool preamble by default', () => {
-    assert(TRANSFORMERS.nim.skipToolUsagePreamble?.('moonshotai/kimi-k2-instruct') === true,
-      'expected NIM to skip preamble in fast mode')
   })
   test('ollama deletes stream_options', () => {
     const body = mkBody('llama3')

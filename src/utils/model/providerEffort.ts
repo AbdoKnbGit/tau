@@ -17,6 +17,7 @@ import { clearXaiEffort, getXaiEffort, hasExplicitXaiEffort, setXaiEffort, xaiEf
 import { getXaiModelMeta } from './xaiCatalog.js'
 import { clearMetaEffort, getMetaEffort, hasExplicitMetaEffort, metaEffortLevelsFor, setMetaEffort } from './metaThinking.js'
 import { getMetaModelMeta, isMuseModelId } from './metaCatalog.js'
+import { nimModelReasons } from './nim_catalog.js'
 
 export type ProviderEffortState = {
   supported: boolean
@@ -185,6 +186,7 @@ export function getProviderEffort(
       : (isDirectThinkingProvider(provider) && getDirectModelMeta(provider, model)?.reasoning)
           || (provider === 'xai' && getXaiModelMeta(model)?.reasoning)
           || (provider === 'meta' && (getMetaModelMeta(model)?.reasoning ?? isMuseModelId(model)))
+          || (provider === 'nim' && nimModelReasons(model))
         ? 'thinking always on' : 'provider/model default',
     explicit: false,
     source: 'unavailable',

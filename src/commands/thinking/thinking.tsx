@@ -11,6 +11,7 @@ import {
   isThirdPartyProvider,
 } from '../../utils/model/providers.js'
 import { openRouterModelReasons } from '../../utils/model/openrouterReasoningCatalog.js'
+import { nimModelReasons } from '../../utils/model/nim_catalog.js'
 
 /**
  * Static whitelist of third-party models known to support a
@@ -23,7 +24,6 @@ const THIRD_PARTY_THINKING_MODELS: Record<string, string[]> = {
   // not this command, and deepseek-reasoner was retired on 2026-07-24.
   deepseek: [],
   moonshot: ['kimi-k2.6', 'kimi-k2.5', 'kimi-k2-thinking', 'kimi-k2-thinking-turbo'],
-  nim: ['moonshotai/kimi-k2-thinking', 'kimi-k2-thinking'],
   openrouter: [
     'anthropic/claude-opus-4-6',
     'anthropic/claude-sonnet-4-6',
@@ -41,6 +41,8 @@ function currentModelSupportsThinking(model: string): boolean {
   // OpenRouter states this per model in its own catalogue, so the hand-kept
   // list below is only the fallback for a row it has not described yet.
   if (provider === 'openrouter' && openRouterModelReasons(model)) return true
+  // NIM: what its catalog checked on NIM (its thinking levels are in /models).
+  if (provider === 'nim') return nimModelReasons(model)
   const models = THIRD_PARTY_THINKING_MODELS[provider]
   if (!models) return false
   return models.some(m => model.includes(m))

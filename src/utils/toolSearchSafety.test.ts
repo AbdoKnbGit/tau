@@ -424,16 +424,32 @@ test('Groq small-tier request pipeline keeps allowed deferred schemas eagerly', 
   )
 })
 
-test('NIM fast mode disables discovery and rejects schemas pruned post-filter', () => {
+test('NIM sends every tool eagerly; its opt-in fast mode disables discovery and rejects pruned schemas', () => {
   const envNames = [
     'NIM_NO_OPTIMIZE', 'CLAUDEX_NIM_NO_OPTIMIZE',
+    'NIM_FAST_TOOLS', 'CLAUDEX_NIM_FAST_TOOLS',
     'NIM_FULL_TOOLS', 'CLAUDEX_NIM_FULL_TOOLS',
     'NIM_KEEP_MCP_TOOLS', 'CLAUDEX_NIM_KEEP_MCP_TOOLS',
   ] as const
   const saved = new Map(envNames.map(name => [name, process.env[name]]))
   for (const name of envNames) delete process.env[name]
   try {
-    assert(isNimFastToolFilterActive(), 'default NIM fast filter is inactive')
+    // Default: the full tool set, every schema up front, as on the other
+    // compat providers, and no call refused for a tool that was sent.
+    assert(!isNimFastToolFilterActive(), 'NIM pruned tools by default')
+    assert(getProviderFilteredToolCallDecision('nim', 'NotebookEdit') === null,
+      'default NIM refused a tool it had sent')
+    assert(
+      !providerModelSupportsClientSideToolDiscovery('nim', 'moonshotai/kimi-k3.1-pro'),
+      'default NIM loaded tools on demand instead of sending every schema',
+    )
+    assert(
+      shouldDisableToolDeferralForProvider('nim', 'normal'),
+      'default NIM schemas were classified deferred',
+    )
+
+    process.env.NIM_FAST_TOOLS = 'true'
+    assert(isNimFastToolFilterActive(), 'NIM_FAST_TOOLS did not turn on the fast subset')
     assert(
       !providerModelSupportsClientSideToolDiscovery('nim', 'moonshotai/kimi-k2-instruct'),
       'NIM fast request kept client discovery active',

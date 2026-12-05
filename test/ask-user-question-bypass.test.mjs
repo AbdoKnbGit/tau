@@ -201,31 +201,25 @@ test('hooks retain their answer-supplying path, but bare approval still requires
 test('every registered provider honors the shared decision and auto-answers when the tool is available', async t => {
   for (const provider of r.API_PROVIDERS) {
     await t.test(provider, () => r.runWithForcedProvider({ provider }, async () => {
-      // NIM's default fast-tool subset excludes AskUserQuestion entirely.
-      const previousFullTools = process.env.NIM_FULL_TOOLS
-      if (provider === 'nim') process.env.NIM_FULL_TOOLS = '1'
-      try {
-        settings(true)
-        assert.equal((await permission()).behavior, 'ask')
-        settings(false)
-        assert.equal((await permission()).behavior, 'allow')
-        const { results } = await executeQuestion(input)
-        assert.equal(results.length, 1)
-        assert.notEqual(results[0].is_error, true)
-        assert.match(results[0].content, /"Should the app support guest checkout\?"="Yes" \(automatically selected\)/)
-        assert.doesNotMatch(results[0].content, /User has answered/)
-      } finally {
-        if (previousFullTools === undefined) delete process.env.NIM_FULL_TOOLS
-        else process.env.NIM_FULL_TOOLS = previousFullTools
-      }
+      settings(true)
+      assert.equal((await permission()).behavior, 'ask')
+      settings(false)
+      assert.equal((await permission()).behavior, 'allow')
+      const { results } = await executeQuestion(input)
+      assert.equal(results.length, 1)
+      assert.notEqual(results[0].is_error, true)
+      assert.match(results[0].content, /"Should the app support guest checkout\?"="Yes" \(automatically selected\)/)
+      assert.doesNotMatch(results[0].content, /User has answered/)
     }))
   }
 })
 
 test('automatic answers do not bypass NIM fast-tool restrictions', async () => {
-  const flags = ['NIM_FULL_TOOLS', 'CLAUDEX_NIM_FULL_TOOLS', 'NIM_NO_OPTIMIZE', 'CLAUDEX_NIM_NO_OPTIMIZE']
+  const flags = ['NIM_FAST_TOOLS', 'CLAUDEX_NIM_FAST_TOOLS', 'NIM_FULL_TOOLS', 'CLAUDEX_NIM_FULL_TOOLS', 'NIM_NO_OPTIMIZE', 'CLAUDEX_NIM_NO_OPTIMIZE']
   const previous = flags.map(flag => process.env[flag])
   for (const flag of flags) delete process.env[flag]
+  // The fast subset, which leaves AskUserQuestion out, is opt-in.
+  process.env.NIM_FAST_TOOLS = '1'
   try {
     await r.runWithForcedProvider({ provider: 'nim' }, async () => {
       const { results } = await executeQuestion(input)

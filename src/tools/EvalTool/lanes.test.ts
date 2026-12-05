@@ -124,14 +124,22 @@ test("Groq's curated small tier keeps Eval", () => {
 })
 
 test("NIM's fast subset keeps Eval", () => {
-  assert(
-    isToolKeptByNimFastFilter(EVAL_TOOL_NAME),
-    'the NIM fast subset dropped Eval',
-  )
-  assert(
-    !isToolKeptByNimFastFilter('ArtifactCanvas'),
-    'the NIM filter stopped filtering, so this test proves nothing',
-  )
+  // The subset is opt-in (NIM_FAST_TOOLS); check it where it applies.
+  const saved = process.env.NIM_FAST_TOOLS
+  process.env.NIM_FAST_TOOLS = '1'
+  try {
+    assert(
+      isToolKeptByNimFastFilter(EVAL_TOOL_NAME),
+      'the NIM fast subset dropped Eval',
+    )
+    assert(
+      !isToolKeptByNimFastFilter('ArtifactCanvas'),
+      'the NIM filter stopped filtering, so this test proves nothing',
+    )
+  } finally {
+    if (saved === undefined) delete process.env.NIM_FAST_TOOLS
+    else process.env.NIM_FAST_TOOLS = saved
+  }
 })
 
 test('Eval is never deferred behind a ToolSearch round-trip', () => {

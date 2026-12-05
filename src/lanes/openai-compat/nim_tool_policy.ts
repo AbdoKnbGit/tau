@@ -25,8 +25,15 @@ export function areNimOptimizationsDisabled(): boolean {
   return envFlag('NIM_NO_OPTIMIZE') || envFlag('CLAUDEX_NIM_NO_OPTIMIZE')
 }
 
-/** Whether the transformer will prune the request to its fast tool subset. */
+/**
+ * Whether the transformer will prune the request to its fast tool subset.
+ * Only when NIM_FAST_TOOLS asks: NIM's current models answer Tau's full tool
+ * set as fast as the subset (NIM caches the prompt prefix, schemas included),
+ * and the subset left out plan mode, questions, background-task control and
+ * every MCP tool. NIM_FULL_TOOLS and NIM_NO_OPTIMIZE still turn it off.
+ */
 export function isNimFastToolFilterActive(): boolean {
+  if (!envFlag('NIM_FAST_TOOLS') && !envFlag('CLAUDEX_NIM_FAST_TOOLS')) return false
   return !(
     areNimOptimizationsDisabled() ||
     envFlag('NIM_FULL_TOOLS') ||

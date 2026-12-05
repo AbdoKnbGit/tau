@@ -17,6 +17,7 @@ import { getFireworksModelMeta, qualifyFireworksId } from './fireworksCatalog.js
 import { getLxdModelMeta } from './lxdCatalog.js'
 import { getMetaModelMeta } from './metaCatalog.js'
 import { getMimoModelMeta } from './mimoCatalog.js'
+import { nimCatalogImageInput } from './nim_catalog.js'
 import { getOpencodeModelMeta } from './opencodeModelsDevCatalog.js'
 import { openAICatalogImageInput } from './openaiGptModels.js'
 import { getXaiModelMeta } from './xaiCatalog.js'
@@ -55,6 +56,10 @@ function providerCatalogImageInput(provider: string, model: string): boolean | u
       return getMetaModelMeta(model)?.imageInput
     case 'mimo':
       return getMimoModelMeta(model)?.vision
+    // What NIM's own deployment did with an image, where it was checked:
+    // NVIDIA serves some models with less than their other hosts.
+    case 'nim':
+      return nimCatalogImageInput(model)
     case 'openai':
       return openAICatalogImageInput(model)
     case 'opencode':

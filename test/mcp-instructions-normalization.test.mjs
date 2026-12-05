@@ -99,9 +99,18 @@ for (const gated of [false, true]) {
     const clients = [{ type: 'connected', name: 'probe', instructions: 'session ABC', capabilities: { tools: {} } }]
     const tools = [{ name: 'mcp__probe__call', mcpInfo: { serverName: 'probe' } }]
     r.runWithForcedProvider({ provider: 'nim' }, () => {
-      assert.deepEqual(r.getMcpInstructionsDeltaAttachment(clients, tools, 'e2e-model', []), [])
-      process.env.NIM_KEEP_MCP_TOOLS = '1'
+      // NIM sends MCP tools by default, so their instructions go with them.
       assert.equal(r.getMcpInstructionsDeltaAttachment(clients, tools, 'e2e-model', []).length, 1)
+      // Its opt-in fast subset hides them, and their instructions with them.
+      process.env.NIM_FAST_TOOLS = '1'
+      try {
+        assert.deepEqual(r.getMcpInstructionsDeltaAttachment(clients, tools, 'e2e-model', []), [])
+        process.env.NIM_KEEP_MCP_TOOLS = '1'
+        assert.equal(r.getMcpInstructionsDeltaAttachment(clients, tools, 'e2e-model', []).length, 1)
+      } finally {
+        delete process.env.NIM_FAST_TOOLS
+        delete process.env.NIM_KEEP_MCP_TOOLS
+      }
     })
   })
 

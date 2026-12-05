@@ -189,6 +189,13 @@ export type CatalogTable = {
    * next opportunity, as a table missing a field is.
    */
   effortHosts?: string[]
+  /**
+   * Whether a model calls tools, per host and lowercased model id, for the
+   * TOOL_CALL_HOSTS only. Absent from tables written before it was stored;
+   * such a table gains it at its next daily refresh, and NIM's picker falls
+   * back to its own list until then.
+   */
+  tools?: Record<string, Record<string, boolean>>
 }
 
 /** The shape modelCost.ts consumes. Declared here to avoid importing it. */
@@ -259,6 +266,13 @@ const EFFORT_HOSTS: ReadonlySet<string> = new Set([
   'requesty',
   'agentrouter',
 ])
+
+/**
+ * Hosts whose tool-calling flag the table keeps. NIM's own model list states
+ * it for few rows, and lists embedding, safety and translation models beside
+ * its chat models; its picker shows only the models that call tools.
+ */
+const TOOL_CALL_HOSTS: ReadonlySet<string> = new Set(['nvidia'])
 
 /** models.dev's effort values, least effort first. */
 const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'adaptive'] as const
@@ -353,6 +367,7 @@ export function deriveTable(payload: unknown, fetchedAt: number): CatalogTable {
   const ceilings: NonNullable<CatalogTable['ceilings']> = {}
   const images: NonNullable<CatalogTable['images']> = {}
   const efforts: NonNullable<CatalogTable['efforts']> = {}
+  const tools: NonNullable<CatalogTable['tools']> = {}
   if (payload && typeof payload === 'object') {
     for (const [providerId, provider] of Object.entries(
       payload as Record<string, unknown>,
@@ -365,6 +380,7 @@ export function deriveTable(payload: unknown, fetchedAt: number): CatalogTable {
       const hostCeilings: Record<string, number> = {}
       const hostImages: Record<string, boolean> = {}
       const hostEfforts: Record<string, string[]> = {}
+      const hostTools: Record<string, boolean> = {}
       for (const [modelId, model] of Object.entries(
         models as Record<string, unknown>,
       )) {
@@ -387,6 +403,14 @@ export function deriveTable(payload: unknown, fetchedAt: number): CatalogTable {
         if (EFFORT_HOSTS.has(providerId) && !hostEfforts[windowKey]) {
           const values = readEfforts(model)
           if (values) hostEfforts[windowKey] = values
+        }
+        const toolCall = (model as { tool_call?: unknown } | null)?.tool_call
+        if (
+          TOOL_CALL_HOSTS.has(providerId)
+          && typeof toolCall === 'boolean'
+          && typeof hostTools[windowKey] !== 'boolean'
+        ) {
+          hostTools[windowKey] = toolCall
         }
 
         const cost = (model as { cost?: unknown } | null)?.cost as
@@ -413,6 +437,7 @@ export function deriveTable(payload: unknown, fetchedAt: number): CatalogTable {
       }
       if (Object.keys(hostImages).length > 0) images[providerId] = hostImages
       if (Object.keys(hostEfforts).length > 0) efforts[providerId] = hostEfforts
+      if (Object.keys(hostTools).length > 0) tools[providerId] = hostTools
     }
   }
   return {
@@ -424,6 +449,7 @@ export function deriveTable(payload: unknown, fetchedAt: number): CatalogTable {
     images,
     efforts,
     effortHosts: [...EFFORT_HOSTS],
+    tools,
   }
 }
 
@@ -480,7 +506,7 @@ function loadTable(): CatalogTable | null {
     if (!parsed.providers || typeof parsed.providers !== 'object') return null
     // Windows are optional: a table from before they were stored still
     // prices. A malformed block is dropped rather than trusted.
-    for (const key of ['limits', 'ceilings', 'images', 'efforts'] as const) {
+    for (const key of ['limits', 'ceilings', 'images', 'efforts', 'tools'] as const) {
       const block = parsed[key]
       if (block !== undefined && (block === null || typeof block !== 'object')) {
         parsed[key] = undefined
@@ -627,6 +653,25 @@ export function lookupCatalogImageInput(
       const value = values[key]
       if (typeof value === 'boolean') return value
     }
+  }
+  return undefined
+}
+
+/**
+ * Whether models.dev says a model on this host calls tools, or undefined when
+ * its row says nothing or the host is not a TOOL_CALL_HOSTS one.
+ */
+export function lookupCatalogToolCall(
+  tauProvider: string,
+  candidates: readonly string[],
+): boolean | undefined {
+  if (isModelPricingDisabled()) return undefined
+  const providerId = resolveCatalogProvider(tauProvider)
+  const values = providerId ? loadTable()?.tools?.[providerId] : undefined
+  if (!values) return undefined
+  for (const candidate of candidates) {
+    const value = values[candidate.trim().toLowerCase()]
+    if (typeof value === 'boolean') return value
   }
   return undefined
 }

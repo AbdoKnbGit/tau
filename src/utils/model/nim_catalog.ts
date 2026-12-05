@@ -1,19 +1,40 @@
 /**
- * NIM Model Catalog — comprehensive list of all models available on NVIDIA NIM.
+ * NVIDIA NIM model catalog: the chat models NIM serves that call tools.
  *
- * Models are organized by provider/organization for easy browsing.
- * Used by the /models command to provide searchable model selection.
+ * The /models picker lists NIM's live /v1/models and keeps the models that call
+ * tools (lanes/openai-compat/transformers/nim.ts). This list is what it shows
+ * when that listing cannot be read, and it names the picker's sections. NVIDIA
+ * retires hosted models every few weeks, so the live listing decides what is
+ * shown: a model here that NIM no longer lists is left out.
  *
- * Updated: April 2026
+ * Checked against NIM on 2026-12-05.
  */
 
+/**
+ * A thinking level for a NIM model, sent as `reasoning_effort`. `none` turns
+ * thinking off. `on` turns it on for a model that does not think by default
+ * and has no levels beyond that; it goes out as `medium`, which every such
+ * model took as on.
+ */
+export type NimEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'on'
+
 export interface NimModelEntry {
-  /** Full model ID as used in API calls (e.g. "meta/llama3-70b-instruct") */
+  /** Full model ID as used in API calls (e.g. "nvidia/nemotron-3-ultra-550b-a55b") */
   id: string
   /** Short display name */
   name: string
   /** Provider/organization that created the model */
   provider: string
+  /** Whether NIM's deployment of the model takes image input, checked on NIM. */
+  vision?: boolean
+  /** Whether the model thinks before it answers when no level is sent, checked on NIM. */
+  reasoning?: boolean
+  /**
+   * The `reasoning_effort` values that change how the model thinks on NIM,
+   * least first, checked on NIM. Empty: no control (the model's own default
+   * applies, thinking or not).
+   */
+  efforts?: readonly NimEffort[]
 }
 
 export interface NimProviderGroup {
@@ -25,108 +46,67 @@ export interface NimProviderGroup {
   models: NimModelEntry[]
 }
 
+const icon = (codePoint: number): string => String.fromCodePoint(codePoint)
+
 export const NIM_PROVIDER_GROUPS: NimProviderGroup[] = [
-  // ─── Meta ──────────────────────────────────────────────────────
-  {
-    name: 'Meta',
-    icon: '\u{1F999}',  // 🦙
-    models: [
-      { id: 'meta/llama-3.1-405b-instruct', name: 'LLaMA 3.1 405B Instruct', provider: 'Meta' },
-      { id: 'meta/llama-3.3-70b-instruct', name: 'LLaMA 3.3 70B Instruct', provider: 'Meta' },
-      { id: 'meta/llama-4-maverick-17b-128e-instruct', name: 'LLaMA 4 Maverick 17B', provider: 'Meta' },
-      { id: 'meta/llama-4-scout-17b-16e-instruct', name: 'LLaMA 4 Scout 17B', provider: 'Meta' },
-    ],
-  },
-
-  // ─── Microsoft ─────────────────────────────────────────────────
-  {
-    name: 'Microsoft',
-    icon: '\u{1FA9F}',  // 🪟
-    models: [
-      { id: 'microsoft/phi-4-multimodal-instruct', name: 'Phi-4 Multimodal', provider: 'Microsoft' },
-      { id: 'microsoft/phi-4-mini-flash-reasoning', name: 'Phi-4 Mini Flash Reasoning', provider: 'Microsoft' },
-    ],
-  },
-
-  // ─── Mistral AI ─────────────────────────────────────────────────
-  {
-    name: 'Mistral AI',
-    icon: '\u{1F534}',  // 🔴
-    models: [
-      { id: 'mistralai/mistral-large-3-675b-instruct-2512', name: 'Mistral Large 3 675B', provider: 'Mistral AI' },
-      { id: 'mistralai/mistral-medium-3-instruct', name: 'Mistral Medium 3', provider: 'Mistral AI' },
-      { id: 'mistralai/mistral-small-4-119b-2603', name: 'Mistral Small 4 119B', provider: 'Mistral AI' },
-      { id: 'mistralai/devstral-2-123b-instruct-2512', name: 'Devstral 2 123B', provider: 'Mistral AI' },
-      { id: 'mistralai/magistral-small-2506', name: 'Magistral Small', provider: 'Mistral AI' },
-      { id: 'mistralai/mixtral-8x22b-instruct-v0.1', name: 'Mixtral 8x22B', provider: 'Mistral AI' },
-    ],
-  },
-
-  // ─── Google ─────────────────────────────────────────────────────
-  {
-    name: 'Google',
-    icon: '\u{1F535}',  // 🔵
-    models: [
-      { id: 'google/gemma-4-31b-it', name: 'Gemma 4 31B IT', provider: 'Google' },
-      { id: 'google/gemma-2-27b-it', name: 'Gemma 2 27B IT', provider: 'Google' },
-    ],
-  },
-
-  // ─── NVIDIA ────────────────────────────────────────────────────
   {
     name: 'NVIDIA',
-    icon: '\u{1F7E2}',  // 🟢
+    icon: icon(0x1f7e2),
     models: [
-      { id: 'nvidia/llama-3.1-nemotron-ultra-253b-v1', name: 'Nemotron Ultra 253B', provider: 'NVIDIA' },
-      { id: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', name: 'Nemotron Super 49B v1.5', provider: 'NVIDIA' },
-      { id: 'nvidia/nemotron-3-super-120b-a12b', name: 'Nemotron 3 Super 120B', provider: 'NVIDIA' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'Nemotron 3 Ultra 550B', provider: 'NVIDIA', vision: false, reasoning: true, efforts: ['none', 'medium', 'high'] },
+      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL 120B', provider: 'NVIDIA', vision: true, reasoning: true, efforts: ['none'] },
+      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning 30B', provider: 'NVIDIA', vision: false, reasoning: true, efforts: ['none'] },
+      { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', name: 'Nemotron 3 Nano Omni 30B', provider: 'NVIDIA', vision: true, reasoning: true, efforts: ['none'] },
+      { id: 'nvidia/nemotron-3.5-bolt-e4b', name: 'Nemotron 3.5 Bolt E4B', provider: 'NVIDIA', vision: true, reasoning: false, efforts: ['on'] },
     ],
   },
-
-  // ─── DeepSeek ──────────────────────────────────────────────────
   {
-    name: 'DeepSeek',
-    icon: '\u{1F537}',  // 🔷
+    name: 'MiniMax',
+    icon: icon(0x1f7e0),
     models: [
-      { id: 'deepseek-ai/deepseek-v4-pro', name: 'DeepSeek V4 Pro', provider: 'DeepSeek' },
-      { id: 'deepseek-ai/deepseek-v4-flash', name: 'DeepSeek V4 Flash', provider: 'DeepSeek' },
-      { id: 'deepseek-ai/deepseek-v3.2', name: 'DeepSeek V3.2', provider: 'DeepSeek' },
-      { id: 'deepseek-ai/deepseek-v3.1-terminus', name: 'DeepSeek V3.1 Terminus', provider: 'DeepSeek' },
-      { id: 'deepseek-ai/deepseek-r1-distill-qwen-32b', name: 'DeepSeek R1 Distill Qwen 32B', provider: 'DeepSeek' },
+      { id: 'minimaxai/minimax-m3.1-flash', name: 'MiniMax M3.1 Flash', provider: 'MiniMax', vision: true, reasoning: true },
     ],
   },
-
-  // ─── Qwen / Alibaba ───────────────────────────────────────────
   {
-    name: 'Qwen / Alibaba',
-    icon: '\u{1F7E3}',  // 🟣
+    name: 'Mistral AI',
+    icon: icon(0x1f534),
     models: [
-      { id: 'qwen/qwen3-coder-480b-a35b-instruct', name: 'Qwen3 Coder 480B', provider: 'Qwen' },
-      { id: 'qwen/qwen3.5-397b-a17b', name: 'Qwen3.5 397B', provider: 'Qwen' },
-      { id: 'qwen/qwen3.5-122b-a10b', name: 'Qwen3.5 122B', provider: 'Qwen' },
-      { id: 'qwen/qwen3-next-80b-a3b-thinking', name: 'Qwen3 Next 80B Thinking', provider: 'Qwen' },
-      { id: 'qwen/qwen2.5-coder-32b-instruct', name: 'Qwen2.5 Coder 32B', provider: 'Qwen' },
-      { id: 'qwen/qwq-32b', name: 'QwQ 32B', provider: 'Qwen' },
+      { id: 'mistralai/mistral-large-4-1t-a52b', name: 'Mistral Large 4', provider: 'Mistral AI', vision: true, reasoning: true, efforts: ['low', 'medium', 'high'] },
     ],
   },
-
-  // ─── OpenAI (open-source) ───────────────────────────────────────
   {
-    name: 'OpenAI',
-    icon: '\u{26AA}',  // ⚪
+    name: 'Moonshot AI',
+    icon: icon(0x1f300),
     models: [
-      { id: 'openai/gpt-oss-120b', name: 'GPT OSS 120B', provider: 'OpenAI' },
+      { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', provider: 'Moonshot AI', reasoning: true },
     ],
   },
-
-  // ─── Moonshotai / Kimi ────────────────────────────────────────
   {
-    name: 'Moonshotai / Kimi',
-    icon: '\u{1F300}',  // 🌀
+    name: 'Poolside',
+    icon: icon(0x1f30a),
     models: [
-      { id: 'moonshotai/kimi-k2-instruct', name: 'Kimi K2 Instruct', provider: 'Moonshotai' },
-      { id: 'moonshotai/kimi-k2-thinking', name: 'Kimi K2 Thinking', provider: 'Moonshotai' },
-      { id: 'moonshotai/kimi-k2.5', name: 'Kimi K2.5', provider: 'Moonshotai' },
+      { id: 'poolside/laguna-xs-2.1', name: 'Laguna XS 2.1', provider: 'Poolside', vision: false, reasoning: false, efforts: ['on'] },
+    ],
+  },
+  {
+    name: 'StepFun',
+    icon: icon(0x1f463),
+    models: [
+      { id: 'stepfun-ai/step-5-preview', name: 'Step 5 Preview', provider: 'StepFun', vision: true, reasoning: true },
+    ],
+  },
+  {
+    name: 'Thinking Machines',
+    icon: icon(0x1f9e0),
+    models: [
+      { id: 'thinkingmachines/inkling-2-small', name: 'Inkling 2 Small', provider: 'Thinking Machines', vision: true, reasoning: true },
+    ],
+  },
+  {
+    name: 'Z.ai',
+    icon: icon(0x1f537),
+    models: [
+      { id: 'z-ai/glm-5.3-flash', name: 'GLM-5.3 Flash', provider: 'Z.ai', reasoning: true },
     ],
   },
 ]
@@ -138,6 +118,78 @@ export const ALL_NIM_MODELS: NimModelEntry[] = NIM_PROVIDER_GROUPS.flatMap(g => 
 
 /** Static catalog count */
 export const NIM_MODEL_COUNT = ALL_NIM_MODELS.length
+
+/**
+ * The picker section for a model the list above does not name, by the vendor
+ * prefix of its id. NVIDIA keeps adding these vendors' models.
+ */
+const NIM_VENDOR_SECTIONS: Readonly<Record<string, string>> = {
+  'deepseek-ai': 'DeepSeek',
+  google: 'Google',
+  meta: 'Meta',
+  microsoft: 'Microsoft',
+  minimaxai: 'MiniMax',
+  mistralai: 'Mistral AI',
+  moonshotai: 'Moonshot AI',
+  nvidia: 'NVIDIA',
+  openai: 'OpenAI',
+  poolside: 'Poolside',
+  qwen: 'Qwen',
+  'stepfun-ai': 'StepFun',
+  thinkingmachines: 'Thinking Machines',
+  'z-ai': 'Z.ai',
+}
+
+/** The picker section a NIM model id belongs to, when its vendor is known. */
+export function nimVendorSection(modelId: string): string | undefined {
+  const slash = modelId.indexOf('/')
+  return slash > 0 ? NIM_VENDOR_SECTIONS[modelId.slice(0, slash).toLowerCase()] : undefined
+}
+
+const NIM_MODELS_BY_ID = new Map(ALL_NIM_MODELS.map(model => [model.id, model]))
+
+/** This catalog's entry for a model id, if it names the model. */
+export function getNimModelEntry(modelId: string): NimModelEntry | undefined {
+  return NIM_MODELS_BY_ID.get(modelId.trim().toLowerCase())
+}
+
+/**
+ * The thinking levels the picker offers for a NIM model. Only levels checked
+ * on NIM: a level models.dev states for NVIDIA's host can be refused there
+ * (Mistral Large 4 answers `none` with a 400), so a model this catalog does
+ * not name gets no control and keeps its own default.
+ */
+export function nimEffortLevels(modelId: string): readonly NimEffort[] {
+  return getNimModelEntry(modelId)?.efforts ?? []
+}
+
+/**
+ * NVIDIA's own word on image input from NIM's last /v1/models listing, by
+ * lowercased id: a row's `model_type` (`vlm` or `llm`). Kept here rather than
+ * in the shared vision memory, whose last resort reads one provider's record
+ * for another, so it answers for NIM only.
+ */
+let listedVision: ReadonlyMap<string, boolean> = new Map()
+
+/** Replace what the last listing stated (nim.ts records it per listing). */
+export function setNimListedVision(statements: ReadonlyMap<string, boolean>): void {
+  listedVision = statements
+}
+
+/**
+ * Whether NIM's deployment of a model takes images: what NIM's listing states,
+ * then what this catalog checked on NIM.
+ */
+export function nimCatalogImageInput(modelId: string): boolean | undefined {
+  const id = modelId.trim().toLowerCase()
+  return listedVision.get(id) ?? getNimModelEntry(id)?.vision
+}
+
+/** Whether a NIM model thinks before it answers, by default or at one of its levels. */
+export function nimModelReasons(modelId: string): boolean {
+  const entry = getNimModelEntry(modelId)
+  return entry?.reasoning === true || (entry?.efforts ?? []).some(level => level !== 'none')
+}
 
 // ─── Live model fetching ────────────────────────────────────────
 // Fetches actually-available models from the NIM API and caches them.

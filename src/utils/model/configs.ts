@@ -267,11 +267,10 @@ function hasOpencodeAccountKey(): boolean {
 //   plus  → openai/gpt-oss-120b (flagship open model on Groq)
 //   Haiku → llama-3.3-70b-versatile (proven fast workhorse)
 //
-// NVIDIA NIM (April 2026):
-//   free  → nvidia/nemotron-3-super-120b-a12b (NVIDIA-hosted default)
-//   pro   → nvidia/llama-3.1-nemotron-ultra-253b-v1
-//   plus  → nvidia/llama-3.1-nemotron-ultra-253b-v1
-//   Haiku → nvidia/nemotron-3-nano-30b-a3b
+// NVIDIA NIM (December 2026, every tier the same, each one calls tools on NIM):
+//   Opus   → nvidia/nemotron-3-ultra-550b-a55b (NVIDIA's largest, 1M)
+//   Sonnet → nvidia/nemotron-3.5-super-vl-120b-a12b (takes images)
+//   Haiku  → nvidia/nemotron-3.5-lightning-30b-a3b (fast)
 
 function normalizeCommandCodeBaseUrl(raw: string): string {
   const trimmed = raw.replace(/\/+$/, '')
@@ -1013,19 +1012,19 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     defaultTier: 'pro',
     tiers: {
       free: {
-        opus:   'nvidia/nemotron-3-super-120b-a12b',
-        sonnet: 'nvidia/llama-3.3-nemotron-super-49b-v1.5',
-        haiku:  'nvidia/nemotron-3-nano-30b-a3b',
+        opus:   'nvidia/nemotron-3-ultra-550b-a55b',
+        sonnet: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+        haiku:  'nvidia/nemotron-3.5-lightning-30b-a3b',
       },
       pro: {
-        opus:   process.env.NIM_MODEL_OPUS   ?? 'nvidia/llama-3.1-nemotron-ultra-253b-v1',
-        sonnet: process.env.NIM_MODEL_SONNET ?? 'nvidia/nemotron-3-super-120b-a12b',
-        haiku:  process.env.NIM_MODEL_HAIKU  ?? 'nvidia/nemotron-3-nano-30b-a3b',
+        opus:   process.env.NIM_MODEL_OPUS   ?? 'nvidia/nemotron-3-ultra-550b-a55b',
+        sonnet: process.env.NIM_MODEL_SONNET ?? 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+        haiku:  process.env.NIM_MODEL_HAIKU  ?? 'nvidia/nemotron-3.5-lightning-30b-a3b',
       },
       plus: {
-        opus:   process.env.NIM_MODEL_OPUS   ?? 'nvidia/llama-3.1-nemotron-ultra-253b-v1',
-        sonnet: process.env.NIM_MODEL_SONNET ?? 'nvidia/nemotron-3-super-120b-a12b',
-        haiku:  process.env.NIM_MODEL_HAIKU  ?? 'nvidia/nemotron-3-nano-30b-a3b',
+        opus:   process.env.NIM_MODEL_OPUS   ?? 'nvidia/nemotron-3-ultra-550b-a55b',
+        sonnet: process.env.NIM_MODEL_SONNET ?? 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+        haiku:  process.env.NIM_MODEL_HAIKU  ?? 'nvidia/nemotron-3.5-lightning-30b-a3b',
       },
     },
   },
