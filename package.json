@@ -27,7 +27,8 @@
     "native",
     "npm-shrinkwrap.json",
     "scripts",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public"

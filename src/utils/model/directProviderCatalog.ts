@@ -32,11 +32,18 @@ export interface DirectModelMeta {
 }
 type Catalog = Record<string, Record<string, DirectModelMeta>>
 const TTL = 24 * 60 * 60 * 1000
+// After a failed refresh: 5 min, 10, 20, 40, then hourly, as the other
+// models.dev catalogs wait. Every /models visit asks for a refresh, so a short
+// fixed delay would download the whole document again on each visit while
+// models.dev keeps failing.
+const RETRY_BASE_MS = 5 * 60_000
+const RETRY_CAP_MS = 60 * 60_000
 const SURFACES = ['deepseek', 'zhipuai', 'zai', 'zhipuai-coding-plan', 'zai-coding-plan', 'moonshotai', 'moonshotai-cn', 'minimax', 'minimax-cn', 'minimax-coding-plan', 'minimax-cn-coding-plan']
 let catalog: Catalog = seed
 let loadedPath = ''
 let fetchedAt = 0
 let retryAt = 0
+let refreshFailures = 0
 let pending: Promise<void> | undefined
 const activeSurfaces = new Map<DirectProvider, string>()
 
@@ -65,6 +72,7 @@ function load(): void {
   catalog = seed
   fetchedAt = 0
   retryAt = 0
+  refreshFailures = 0
   try {
     const saved = JSON.parse(readFileSync(path, 'utf8'))
     if (saved.version === 1 && Number.isFinite(saved.fetchedAt) && saved.catalog) {
@@ -138,6 +146,7 @@ export async function warmDirectProviderCatalog(): Promise<void> {
       if (!Object.keys(fresh).length) throw new Error('Empty model metadata')
       catalog = { ...catalog, ...fresh }
       fetchedAt = Date.now()
+      refreshFailures = 0
       const path = cachePath()
       try {
         mkdirSync(dirname(path), { recursive: true })
@@ -145,7 +154,10 @@ export async function warmDirectProviderCatalog(): Promise<void> {
         writeFileSync(temp, JSON.stringify({ version: 1, fetchedAt, catalog }))
         renameSync(temp, path)
       } catch { /* Persistence is best effort. */ }
-    } catch { retryAt = Date.now() + 60_000 }
+    } catch {
+      refreshFailures += 1
+      retryAt = Date.now() + Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (refreshFailures - 1))
+    }
   })().finally(() => { pending = undefined })
   return pending
 }

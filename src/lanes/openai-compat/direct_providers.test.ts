@@ -234,3 +234,49 @@ test('a first run with nothing saved still waits for models.dev before listing',
     process.env.TAU_DISABLE_DIRECT_MODEL_CATALOG = '1'
   }
 })
+
+test('a models.dev refresh that keeps failing waits 5 minutes, then 10, and a success resets the wait', async () => {
+  const original = globalThis.fetch
+  const realNow = Date.now
+  const store = process.env.TAU_DIRECT_MODEL_CATALOG_STORE
+  const start = Date.parse('2026-12-06T00:00:00Z')
+  let now = start
+  let downloads = 0
+  const at = async (minutes: number) => {
+    now = start + minutes * 60_000
+    await warmDirectProviderCatalog()
+    return downloads
+  }
+  // A whole document that describes none of these hosts: each try is a full download.
+  const describesNothing = (async () => { downloads += 1; return Response.json({}) }) as unknown as typeof fetch
+  try {
+    process.env.TAU_DIRECT_MODEL_CATALOG_STORE = join(temp, 'backoff-models.json')
+    delete process.env.TAU_DISABLE_DIRECT_MODEL_CATALOG
+    Date.now = () => now
+    globalThis.fetch = describesNothing
+    expect(await at(0)).toBe(1)
+    expect(await at(1)).toBe(1)
+    expect(await at(4.99)).toBe(1)
+    expect(await at(5)).toBe(2)
+    expect(await at(14.99)).toBe(2)
+    expect(await at(15)).toBe(3)
+    globalThis.fetch = (async () => {
+      downloads += 1
+      return Response.json({ deepseek: { models: { 'deepseek-v5': {
+        name: 'DeepSeek V5', limit: { context: 2_000_000, output: 64_000 }, modalities: { input: ['text'], output: ['text'] },
+      } } } })
+    }) as unknown as typeof fetch
+    expect(await at(35)).toBe(4)
+    // A day later the next failure waits 5 minutes again.
+    globalThis.fetch = describesNothing
+    const dayLater = 35 + 24 * 60 + 1
+    expect(await at(dayLater)).toBe(5)
+    expect(await at(dayLater + 4.99)).toBe(5)
+    expect(await at(dayLater + 5)).toBe(6)
+  } finally {
+    Date.now = realNow
+    globalThis.fetch = original
+    process.env.TAU_DIRECT_MODEL_CATALOG_STORE = store
+    process.env.TAU_DISABLE_DIRECT_MODEL_CATALOG = '1'
+  }
+})
