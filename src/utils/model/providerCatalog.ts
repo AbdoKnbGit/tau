@@ -349,8 +349,6 @@ export interface SectionedModelInfo extends ModelInfo {
   variants?: readonly ModelVariantInfo[]
   /** Optional provider-owned default variant id for picker initialization. */
   defaultVariantId?: string
-  /** True when the model requires an extra pull/auth step before use. */
-  needsPull?: boolean
 }
 
 export interface ModelVariantInfo extends ModelInfo {
@@ -371,8 +369,8 @@ export type ModelTag =
   /** Needs a paid Google AI Pro or Ultra plan (Antigravity). */
   | 'pro-ultra'
   | 'fast'
-  | 'pulled'
-  | 'missing'
+  /** Takes images (Ollama Cloud rows). */
+  | 'vision'
 
 type AnthropicModelInfo = {
   id: string
@@ -867,15 +865,15 @@ function toSectionedModel(model: OllamaModelInfo): SectionedModelInfo {
   tags.push(model.category === 'cloud' ? 'cloud' : 'local')
   tags.push(model.supportsTools ? 'tools' : 'no-tools')
   if (model.supportsThinking) tags.push('thinking')
-  if (model.category === 'cloud') {
-    tags.push(model.pulled ? 'pulled' : 'missing')
-  }
+  // A cloud row also shows whether it reads images and its window; nothing
+  // is pulled for it, so it carries no pull state.
+  if (model.category === 'cloud' && model.vision) tags.push('vision')
 
   return {
     id: model.id,
     name: model.name,
     tags,
-    needsPull: model.category === 'cloud' && !model.pulled,
+    ...(model.category === 'cloud' && model.contextWindow !== undefined && { contextWindow: model.contextWindow }),
   }
 }
 
@@ -1024,8 +1022,8 @@ const KNOWN_MODEL_TAGS = new Set<ModelTag>([
   'pro',
   'pro-ultra',
   'fast',
-  'pulled',
-  'missing',
+  // Not 'vision': other providers' lists carry it on every row, and their
+  // pickers have never shown it. Ollama Cloud rows set it themselves.
 ])
 
 function isModelTag(tag: string): tag is ModelTag {

@@ -579,7 +579,7 @@ async function runPostinstall(packageRoot) {
   return new Promise((resolveResult, reject) => {
     const child = spawn(process.execPath, [join(packageRoot, 'scripts/postinstall.mjs')], {
       cwd: packageRoot, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, TAU_REPAIR: '1', TAU_SKIP_OLLAMA_PREPULL: '1', TAU_SKIP_NATIVE_TOOLS_POSTINSTALL: '1' },
+      env: { ...process.env, TAU_REPAIR: '1', TAU_SKIP_NATIVE_TOOLS_POSTINSTALL: '1' },
     })
     let stdout = '', stderr = ''
     const timeout = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('fixture postinstall timed out')) }, 10_000)

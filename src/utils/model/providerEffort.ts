@@ -18,6 +18,8 @@ import { getXaiModelMeta } from './xaiCatalog.js'
 import { clearMetaEffort, getMetaEffort, hasExplicitMetaEffort, metaEffortLevelsFor, setMetaEffort } from './metaThinking.js'
 import { getMetaModelMeta, isMuseModelId } from './metaCatalog.js'
 import { nimModelReasons } from './nim_catalog.js'
+import { isOllamaCloudModel } from './localModelContext.js'
+import { ollamaCloudDefaultEffort, ollamaCloudModelReasons } from './ollamaCloudCatalog.js'
 
 export type ProviderEffortState = {
   supported: boolean
@@ -90,9 +92,13 @@ function getControl(
 ): ProviderEffortControl | undefined {
   const compatibleLevels = compatEffortLevels(provider, model)
   if (compatibleLevels.length > 0) {
+    // Default sends no level: an Ollama Cloud model then thinks at the level
+    // Ollama lists as its own, which the label names.
+    const builtIn = provider === 'ollama' ? ollamaCloudDefaultEffort(model) : undefined
     return control(['default', ...compatibleLevels], () => getCompatEffort(provider, model, fallback) ?? 'default',
       value => setCompatEffort(provider, model, value), () => clearCompatEffort(provider, model),
-      hasExplicitCompatEffort(provider, model), fallback)
+      hasExplicitCompatEffort(provider, model), fallback,
+      value => value === 'default' && builtIn ? `provider default (${effortLabel(builtIn).replace(/^thinking /, '')})` : effortLabel(value))
   }
   if (isDirectThinkingProvider(provider)) {
     const levels = directEffortLevels(provider, model)
@@ -187,6 +193,7 @@ export function getProviderEffort(
           || (provider === 'xai' && getXaiModelMeta(model)?.reasoning)
           || (provider === 'meta' && (getMetaModelMeta(model)?.reasoning ?? isMuseModelId(model)))
           || (provider === 'nim' && nimModelReasons(model))
+          || (provider === 'ollama' && isOllamaCloudModel(model) && ollamaCloudModelReasons(model))
         ? 'thinking always on' : 'provider/model default',
     explicit: false,
     source: 'unavailable',

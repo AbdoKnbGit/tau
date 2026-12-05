@@ -55,8 +55,38 @@ In Tau, open `/models` and pick it under **Ollama → Local models**; models
 without tool support are listed apart. Tau sets the context on every request
 itself (see the settings below), so there is nothing to size. `/login` →
 Ollama asks for an ollama.com API key, which models on your machine don't
-need. For an Ollama on another address, set `OLLAMA_HOST` or use `/provider` →
-Ollama → Set URL; Test there checks that Tau reaches it.
+need; Ollama Cloud models use it (below). For an Ollama on another address, set
+`OLLAMA_HOST` or use `/provider` → Ollama → Set URL, which every later session
+keeps until you reset it there; Test there checks that Tau reaches it.
+
+### Ollama Cloud
+
+Ollama also runs large models on ollama.com. `/models` → **Ollama → Cloud
+models** lists the ones ollama.com serves today that chat and call tools, with
+each model's window and whether it reads images, as Ollama states them.
+Nothing is pulled at install or launch: pick a model and Tau sends it the
+request. Only an Ollama app that runs a cloud model once it is pulled gets
+that one model pulled, the first time you use it.
+
+Tau reaches them one of two ways:
+
+- **With an API key** (`/login` → Ollama, a key from
+  https://ollama.com/settings/keys, or `OLLAMA_API_KEY`), Tau calls ollama.com
+  directly. The Ollama app doesn't need to be signed in, or even running.
+  `OLLAMA_CLOUD_DIRECT=0` sends cloud models through the Ollama app instead.
+- **Without a key**, through the Ollama app, which needs `ollama signin` once.
+
+A cloud model runs at its full window: Tau sends it no context size, and plans
+auto-compact for the window Ollama states (1M on GLM 5.4 and Kimi K3, 131K on
+gpt-oss). Its thinking shows as it streams, and the picker's ←/→ or `/effort`
+sets the level from the values Ollama lists for the model, such as `low`,
+`high` and `max` on GLM 5.4, or just off and on for Kimi K2.6. Default sends no
+level, so the model thinks at its own (`max` on GLM 5.4). A model that reads
+images gets them. Ollama Cloud bills per token, so `/cost` and the status bar price each
+turn at the rates ollama.com/pricing publishes, off-peak rates where it has
+them, with prompt tokens read from Ollama's cache at the cached rate. With
+Ollama's cloud turned off (`OLLAMA_NO_CLOUD=1`, or `disable_ollama_cloud` in
+`~/.ollama/server.json`), Tau lists no cloud models and asks ollama.com nothing.
 
 ### LM Studio
 

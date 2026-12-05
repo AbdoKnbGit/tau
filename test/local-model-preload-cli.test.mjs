@@ -87,8 +87,9 @@ async function session(pty, { model, env: extra = {} }, script) {
   Object.assign(env, { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_PLUGIN_CACHE_DIR: join(root, 'cache'), TAU_SKIP_PREFLIGHT: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1', DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1', DISABLE_AUTOUPDATER: '1', NO_PROXY: '127.0.0.1,localhost',
-    // Every Ollama address is the stub's: nothing depends on an Ollama installed on the machine.
-    OLLAMA_HOST: ollama.url, OLLAMA_BASE_URL: `${ollama.url}/v1`, PWD: project, ...extra })
+    // Every Ollama address is the stub's: nothing depends on an Ollama installed on the machine,
+    // and an ollama.com key saved there never sends a cloud model to ollama.com instead.
+    OLLAMA_HOST: ollama.url, OLLAMA_BASE_URL: `${ollama.url}/v1`, OLLAMA_CLOUD_DIRECT: '0', PWD: project, ...extra })
   let term
   try {
     let raw = '', handled = 0, exited = false, declinedBash = false, trusted = false

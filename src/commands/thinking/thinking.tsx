@@ -12,6 +12,8 @@ import {
 } from '../../utils/model/providers.js'
 import { openRouterModelReasons } from '../../utils/model/openrouterReasoningCatalog.js'
 import { nimModelReasons } from '../../utils/model/nim_catalog.js'
+import { isOllamaCloudModel } from '../../utils/model/localModelContext.js'
+import { ollamaCloudModelReasons } from '../../utils/model/ollamaCloudCatalog.js'
 
 /**
  * Static whitelist of third-party models known to support a
@@ -43,6 +45,8 @@ function currentModelSupportsThinking(model: string): boolean {
   if (provider === 'openrouter' && openRouterModelReasons(model)) return true
   // NIM: what its catalog checked on NIM (its thinking levels are in /models).
   if (provider === 'nim') return nimModelReasons(model)
+  // Ollama Cloud: what Ollama states for the model (its levels are in /models).
+  if (provider === 'ollama' && isOllamaCloudModel(model)) return ollamaCloudModelReasons(model)
   const models = THIRD_PARTY_THINKING_MODELS[provider]
   if (!models) return false
   return models.some(m => model.includes(m))

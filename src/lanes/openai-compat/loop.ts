@@ -206,6 +206,13 @@ import {
   isAbortError,
   throwRetryableProviderHttpError,
 } from '../../services/api/transport_error.js'
+import { getCompatEffort } from '../../utils/model/compatEffort.js'
+import {
+  OLLAMA_CLOUD_ORIGIN,
+  ollamaCloudModelName,
+  ollamaCloudThink,
+  warmOllamaCloudModel,
+} from '../../utils/model/ollamaCloudCatalog.js'
 
 // ─── Provider Detection ──────────────────────────────────────────
 
@@ -828,10 +835,11 @@ export class OpenAICompatLane implements Lane {
         max_tokens: isLocalRequest
           ? capLocalOutputTokens(clampMaxTokens(provider, max_tokens))
           : clampMaxTokens(provider, max_tokens),
-        // A local model keeps its own sampling unless the user set one.
+        // A local model keeps its own sampling unless the user set one, and
+        // so does an Ollama Cloud model (Ollama applies the model's own).
         ...(isLocalRequest
           ? resolveLocalSampling(temperature)
-          : { temperature: temperature ?? (isLocalModelServer ? 0.7 : undefined) }),
+          : { temperature: temperature ?? (isLocalModelServer && provider !== 'ollama' ? 0.7 : undefined) }),
         stop: stop_sequences?.length ? stop_sequences : undefined,
       },
       provider,
@@ -863,7 +871,7 @@ export class OpenAICompatLane implements Lane {
     // unchanged.
     if (provider === 'ollama') {
       const ollamaUsage = yield* streamOllamaNative(
-        cfg, body, model, signal, isLocalRequest, !!thinking && thinking.type !== 'disabled', preload,
+        cfg, body, model, signal, isLocalRequest, !!thinking && thinking.type !== 'disabled', preload, params.effortValue,
       )
       return ollamaUsage
     }
@@ -3726,6 +3734,81 @@ function toOllamaMessage(m: OpenAIChatMessage): Record<string, unknown> {
   return out
 }
 
+// ─── Ollama Cloud routes ─────────────────────────────────────────
+
+/** A base URL on ollama.com itself: Ollama Cloud's own API. */
+function isOllamaCloudOrigin(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase()
+    return host === 'ollama.com' || host.endsWith('.ollama.com')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Where an Ollama Cloud model's request goes. With an ollama.com API key
+ * saved (/login, or OLLAMA_API_KEY), straight to ollama.com under the name it
+ * serves the model as: the Ollama app need not be signed in, or even running.
+ * Without a key, through the Ollama app, which needs `ollama signin`.
+ * OLLAMA_CLOUD_DIRECT=0 keeps cloud models on the Ollama app, and so does an
+ * Ollama on another machine, whose key belongs to that server.
+ */
+function ollamaCloudRoute(
+  cfg: { apiKey: string; baseUrl: string },
+  model: string,
+): { root: string; model: string; direct: boolean } {
+  const direct = isOllamaCloudOrigin(cfg.baseUrl)
+    || (cfg.apiKey !== '' && isLocalBaseUrl(cfg.baseUrl) && process.env.OLLAMA_CLOUD_DIRECT?.trim() !== '0')
+  return direct
+    ? { root: OLLAMA_CLOUD_ORIGIN, model: ollamaCloudModelName(model), direct: true }
+    : { root: normalizeBaseUrl(cfg.baseUrl).replace(/\/v1$/i, ''), model, direct: false }
+}
+
+/** An Ollama app that runs a model only once it has been pulled. */
+function isOllamaPullFirstError(status: number, text: string): boolean {
+  return status === 404 && /not found/i.test(text) && /pull/i.test(text)
+}
+
+/** Pull one cloud model into the Ollama app: its manifest, no weights. */
+async function pullOllamaCloudAlias(
+  root: string,
+  model: string,
+  headers: Record<string, string>,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  const timeout = AbortSignal.timeout(120_000)
+  try {
+    const response = await fetch(`${root}/api/pull`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, stream: false }),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    await response.text().catch(() => '')
+    return response.ok
+  } catch (err) {
+    if (isAbortError(err, signal)) throw err
+    return false
+  }
+}
+
+/** What to do about an Ollama Cloud refusal, after Ollama's own words. */
+function ollamaCloudErrorAdvice(status: number, text: string, model: string, direct: boolean): string {
+  if (status === 401) {
+    return direct
+      ? 'Ollama Cloud did not accept the saved API key: check it at https://ollama.com/settings/keys and save it again with /login.'
+      : 'Ollama Cloud needs a sign-in: run `ollama signin`, or save an API key from https://ollama.com/settings/keys with /login and Tau calls Ollama Cloud with it.'
+  }
+  if (status === 403) {
+    return `Ollama Cloud refused ${model} for this account; some models need a paid plan (https://ollama.com/pricing).`
+  }
+  if (status === 404 || /not found/i.test(text)) {
+    return `${model} is not one of Ollama's cloud models now: pick a current one with /models.`
+  }
+  return ''
+}
+
 async function* streamOllamaNative(
   cfg: { apiKey: string; baseUrl: string },
   body: OpenAIChatRequest,
@@ -3736,14 +3819,26 @@ async function* streamOllamaNative(
   thinkingOn = false,
   /** A preload of a model on this machine (utils/model/localModelPreload.ts). */
   preload = false,
+  /** The session's effort, which an Ollama Cloud model inherits when it has that level. */
+  effortValue?: LaneProviderCallParams['effortValue'],
 ): AsyncGenerator<AnthropicStreamEvent, NormalizedUsage> {
-  const root = normalizeBaseUrl(cfg.baseUrl).replace(/\/v1$/i, '')
+  // An Ollama Cloud model goes to ollama.com with the saved API key, or
+  // through the signed-in Ollama app when there is none (ollamaCloudRoute).
+  const cloud = local ? undefined : ollamaCloudRoute(cfg, body.model)
+  const root = cloud?.root ?? normalizeBaseUrl(cfg.baseUrl).replace(/\/v1$/i, '')
   const url = `${root}/api/chat`
   const messages = body.messages.map(toOllamaMessage)
+  // Its `think` values are Ollama's own: a model the checked list does not
+  // name is asked about before its first request, so the level it is sent
+  // stays the same for the whole conversation (cache-safe).
+  if (cloud) await warmOllamaCloudModel(body.model)
+  const cloudThink = cloud
+    ? ollamaCloudThink(body.model, getCompatEffort('ollama', body.model, effortValue))
+    : undefined
 
   // A model on this machine gets a context that fits the request and an
-  // answer limit that fits the context (local_model_settings.ts). A `:cloud`
-  // model keeps the request Tau has always sent it.
+  // answer limit that fits the context (local_model_settings.ts). An Ollama
+  // Cloud model is sent no context: ollama.com runs it at its full window.
   const legacyNumCtx = parseInt(process.env.OLLAMA_NUM_CTX ?? '16384', 10)
   const contextSetting = local ? ollamaContextSetting() : undefined
   const contextKey = ollamaContextKey(root, body.model)
@@ -3796,14 +3891,17 @@ async function* streamOllamaNative(
 
   const buildOllamaBody = (contextTokens: number, answerTokens: number | undefined): Record<string, unknown> => {
     const ollamaBody: Record<string, unknown> = {
-      model: body.model,
+      model: cloud?.model ?? body.model,
       messages,
       stream: true,
       keep_alive: ollamaKeepAlive(),
       ...(local && ollamaTruncateFields()),
       ...(sendThink !== undefined && { think: sendThink }),
+      ...(cloudThink !== undefined && { think: cloudThink }),
       options: {
-        num_ctx: contextTokens,
+        // A cloud model runs at the full window Ollama states for it: no
+        // context is sent, so ollama.com applies its own (the maximum).
+        ...(local && { num_ctx: contextTokens }),
         // A preload is planned like any request, so Ollama keeps the same
         // context, and only reads the prompt: one token of answer.
         ...(answerTokens != null && { num_predict: preload ? 1 : answerTokens }),
@@ -3824,6 +3922,8 @@ async function* streamOllamaNative(
   let messageStartEmitted = false
   let inputTokens = 0
   let outputTokens = 0
+  // Prompt tokens Ollama Cloud read from its cache, billed at its cached rate.
+  let cachedTokens = 0
   let currentBlockIndex = 0
   let inTextBlock = false
   let inThinkingBlock = false
@@ -3871,6 +3971,15 @@ async function* streamOllamaNative(
 
   let response = await send(buildOllamaBody(numCtx, numPredict))
   let errText = response.ok ? '' : await response.text().catch(() => '')
+
+  // An Ollama app that runs a cloud model only once it is pulled: pull the
+  // model being used, once, and send again. Nothing else is ever pulled.
+  if (!response.ok && cloud && !cloud.direct && isOllamaPullFirstError(response.status, errText)) {
+    if (await pullOllamaCloudAlias(root, body.model, headers, signal)) {
+      response = await send(buildOllamaBody(numCtx, numPredict))
+      errText = response.ok ? '' : await response.text().catch(() => '')
+    }
+  }
 
   // A server that will not take `think` for this model: resend without it,
   // and leave it out for the model from now on.
@@ -3920,7 +4029,8 @@ async function* streamOllamaNative(
     const detail = stillTooLong && contextSetting
       ? ollamaOverflowAdvice(stillTooLong, contextSetting, modelMax)
       : errText.slice(0, 500)
-    yield* emitErrorText(`${headline}: ${detail}`)
+    const advice = cloud ? ollamaCloudErrorAdvice(response.status, errText, body.model, cloud.direct) : ''
+    yield* emitErrorText(`${headline}: ${detail}${advice ? `\n${advice}` : ''}`)
     yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } }
     yield { type: 'message_stop' }
     return blankUsage(0, 0, 0, 0)
@@ -3957,12 +4067,16 @@ async function* streamOllamaNative(
 
         if (typeof chunk.prompt_eval_count === 'number') inputTokens = chunk.prompt_eval_count
         if (typeof chunk.eval_count === 'number') outputTokens = chunk.eval_count
+        // The part of the prompt Ollama Cloud read from its cache, within
+        // prompt_eval_count (Ollama's chat API).
+        if (cloud && typeof chunk.prompt_eval_cached_count === 'number') cachedTokens = chunk.prompt_eval_cached_count
 
         const hasContent = typeof message.content === 'string' && message.content.length > 0
         const hasToolCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
-        // A thinking model on this machine streams its reasoning apart from
-        // the answer; it is shown as thinking and never sent back to Ollama.
-        const hasThinking = local && typeof message.thinking === 'string' && message.thinking.length > 0
+        // A thinking model, on this machine or Ollama Cloud, streams its
+        // reasoning apart from the answer; it is shown as thinking and never
+        // sent back to Ollama (the history conversion skips thinking).
+        const hasThinking = typeof message.thinking === 'string' && message.thinking.length > 0
 
         if (!messageStartEmitted && (hasContent || hasToolCalls || hasThinking)) {
           const mst = emitMessageStart()
@@ -4089,17 +4203,23 @@ async function* streamOllamaNative(
   if (local && inputTokens > 0) noteLocalTokenCount(body.model, rawEstimate, inputTokens)
   // Loaded at a new context: tell the user once if part of it runs on the CPU.
   if (local) void checkOllamaGpuFit(root, body.model, cfg.apiKey, servedNumCtx)
+  // Ollama counts the whole prompt; the part read from Ollama Cloud's cache
+  // goes in its own bucket, as on the other providers, so the context bar
+  // still shows the whole prompt and the cost prices each part at its rate.
+  const cachedRead = Math.min(cachedTokens, inputTokens)
   yield {
     type: 'message_delta',
     delta: { stop_reason: stopReason },
-    usage: { output_tokens: outputTokens, input_tokens: inputTokens },
+    usage: cachedRead > 0
+      ? { output_tokens: outputTokens, input_tokens: inputTokens - cachedRead, cache_read_input_tokens: cachedRead }
+      : { output_tokens: outputTokens, input_tokens: inputTokens },
   }
   yield { type: 'message_stop' }
 
   return {
     input_tokens: inputTokens,
     output_tokens: outputTokens,
-    cache_read_tokens: 0,
+    cache_read_tokens: cachedRead,
     cache_write_tokens: 0,
     thinking_tokens: 0,
   }

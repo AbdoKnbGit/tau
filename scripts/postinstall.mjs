@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 /**
- * Tau postinstall — downloads the platform-correct ripgrep binary
- * and pre-pulls the approved Ollama cloud model aliases.
+ * Tau postinstall — downloads the platform-correct ripgrep binary.
  *
  * Runs automatically when the reviewed Tau installer invokes npm.
  * Optional network/tool setup failures stay non-fatal, while dependency or
  * completion-marker failures fail closed so an incomplete install is never
  * reported as healthy.
- * The CLI falls back to a system `rg` if the vendored binary is absent,
- * and first-launch code will retry any missed Ollama pulls.
+ * The CLI falls back to a system `rg` if the vendored binary is absent.
+ * Nothing is pulled into Ollama: its cloud models run when picked.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, createWriteStream, createReadStream, readdirSync, readFileSync, renameSync, rmSync, copyFileSync, realpathSync } from 'fs';
@@ -24,25 +23,6 @@ import {
   getRipgrepVersion,
   resolveWindowsSystemExecutable,
 } from './platform-support.mjs';
-
-// KEEP IN SYNC with src/utils/model/ollamaCatalog.ts (CLOUD_MODELS_LIST).
-const OLLAMA_CLOUD_MODELS = [
-  'glm-5.1:cloud',
-  'glm-5:cloud',
-  'glm-4.7:cloud',
-  'glm-4.6:cloud',
-  'kimi-k2.5:cloud',
-  'kimi-k2-thinking:cloud',
-  'qwen3.5:cloud',
-  'qwen3-coder-next:cloud',
-  'minimax-m2.7:cloud',
-  'minimax-m2.5:cloud',
-  'minimax-m2.1:cloud',
-  'minimax-m2:cloud',
-  'nemotron-3-super:cloud',
-  'deepseek-v3.2:cloud',
-  'gemini-3-flash-preview:cloud',
-];
 
 // Pinned to the latest stable upstream release reviewed on 2026-09-12.
 // Digests below are the release asset SHA-256 values published by GitHub:
@@ -308,32 +288,6 @@ function findBinary(root, name) {
 }
 
 /**
- * Pre-pull the approved Ollama cloud aliases so the /models picker shows
- * them as ready to use. Cloud aliases resolve instantly (just register a
- * client-side reference), so the cost is a handful of fast round-trips.
- * Any failure — Ollama not installed, daemon not running, network hiccup,
- * model missing — is swallowed; first-launch code retries what's missing.
- */
-function primeOllamaCloudModels() {
-  if (process.env.TAU_SKIP_OLLAMA_PREPULL === '1') return;
-  // Detect ollama CLI first so we skip silently on machines without it.
-  const probe = spawnSync('ollama', ['--version'], { stdio: 'ignore', timeout: 5000 });
-  if (probe.status !== 0) return;
-
-  console.log(`[tau] Pre-pulling ${OLLAMA_CLOUD_MODELS.length} Ollama cloud aliases...`);
-  let ok = 0;
-  let fail = 0;
-  for (const model of OLLAMA_CLOUD_MODELS) {
-    const res = spawnSync('ollama', ['pull', model], {
-      stdio: 'ignore',
-      timeout: 60_000,
-    });
-    if (res.status === 0) ok += 1; else fail += 1;
-  }
-  console.log(`[tau] Ollama pre-pull: ${ok} ok, ${fail} skipped/failed (first launch will retry).`);
-}
-
-/**
  * Verify every runtime dependency landed in node_modules, with a progress
  * bar, and repair the tree if an interrupted/locked install left holes.
  * Skipped when this postinstall was itself triggered by a repair run
@@ -413,7 +367,6 @@ async function runPostinstall() {
   const voiceHelper = join(packageRoot, 'scripts', 'native-voice.mjs');
   if (existsSync(voiceHelper)) await verifyBundledVoice();
   try { buildOptionalNativeTools(); } catch { /* native accelerators are optional */ }
-  try { primeOllamaCloudModels(); } catch { /* first launch retries */ }
 
   // This is the final mandatory operation. A missing marker lets the verifier
   // distinguish npm 12's exit-0/script-blocked install from a completed one.

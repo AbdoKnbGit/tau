@@ -5,12 +5,17 @@
  * server on this machine, and DeepSeek as the hosted control that local
  * settings must never reach.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { initOpenAICompatLane, openaiCompatLane } from './index.js'
 import { ollamaCpuShareNotice, resetLocalModelSettingsForTests } from './local_model_settings.js'
 import { localCompactionProfile, localModelContext, localTokenEstimate } from '../../utils/model/localModelContext.js'
 import { onLocalModelNotice, resetLocalModelNoticesForTests } from '../../utils/model/localModelNotices.js'
+import { resetOllamaCloudCatalogForTests } from '../../utils/model/ollamaCloudCatalog.js'
+import { clearCompatEffort, setCompatEffort } from '../../utils/model/compatEffort.js'
 import type { AnthropicStreamEvent } from '../../services/api/providers/base_provider.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const OLLAMA = 'http://127.0.0.1:11434/v1'
 const LMSTUDIO = 'http://127.0.0.1:1234/v1'
@@ -29,8 +34,13 @@ const ENV_KEYS = [
   'TAU_LOCAL_TOP_K',
   'TAU_LOCAL_THINKING',
   'TAU_LOCAL_THINKING_BUDGET',
+  'OLLAMA_CLOUD_DIRECT',
+  'OLLAMA_NO_CLOUD',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+  'TAU_COMPAT_THINKING_STORE',
 ]
 const saved = new Map<string, string | undefined>()
+const effortDir = mkdtempSync(join(tmpdir(), 'tau-ollama-cloud-effort-'))
 
 type Sent = { url: string; method: string; body: any }
 
@@ -68,6 +78,12 @@ type Server = {
   thinks?: string
   /** Ollama /api/chat refuses any request with a `think` field. */
   refusesThink?: boolean
+  /** An Ollama app that runs a model only once /api/pull has fetched it. */
+  pullFirst?: boolean
+  /** Ollama /api/chat refuses every request with this status and error. */
+  chatError?: { status: number; error: string }
+  /** Ollama /api/chat reports this much of the prompt as read from its cache. */
+  cachedTokens?: number
   /**
    * Another server behind the LM Studio provider, such as llama.cpp or vLLM:
    * LM Studio's list answers 404, and these are the server's own answers.
@@ -123,10 +139,14 @@ async function run(input: {
   thinking?: { type: 'enabled' } | { type: 'disabled' }
   /** Who asks: the main conversation unless a test says otherwise. */
   querySource?: string
+  /** An ollama.com API key saved for Ollama. */
+  ollamaApiKey?: string
+  /** The session's effort. */
+  effortValue?: string
   server?: Server
-}): Promise<{ sent: Sent[]; text: string; thinking: string; blocks: string[] }> {
+}): Promise<{ sent: Sent[]; text: string; thinking: string; blocks: string[]; usage: Record<string, unknown> | undefined }> {
   initOpenAICompatLane({
-    ollama: { baseUrl: OLLAMA },
+    ollama: { baseUrl: OLLAMA, ...(input.ollamaApiKey && { apiKey: input.ollamaApiKey }) },
     lmstudio: { baseUrl: LMSTUDIO },
     deepseek: { apiKey: 'sk-test-key-0123456789', baseUrl: DEEPSEEK },
   })
@@ -140,6 +160,7 @@ async function run(input: {
   const limit = Object.entries((show.model_info ?? {}) as Record<string, unknown>)
     .find(([name, value]) => name.endsWith('.context_length') && typeof value === 'number')?.[1] as number | undefined
   const clamp = (numCtx: number) => Math.min(numCtx, limit ?? Number.POSITIVE_INFINITY)
+  let pulled = false
   const oldFetch = globalThis.fetch
   globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const href = String(url)
@@ -160,7 +181,15 @@ async function run(input: {
       loadedAt = server.ownDefault === undefined ? undefined : clamp(server.ownDefault)
       return Response.json({ model: body.model, done: true, done_reason: 'load' })
     }
+    if (href.endsWith('/api/pull')) {
+      pulled = true
+      return Response.json({ status: 'success' })
+    }
     if (href.endsWith('/api/chat')) {
+      if (server.pullFirst && !pulled) {
+        return Response.json({ error: `model '${body.model}' not found, try pulling it first` }, { status: 404 })
+      }
+      if (server.chatError) return Response.json({ error: server.chatError.error }, { status: server.chatError.status })
       loadedAt = clamp(body.options.num_ctx)
       const refuse = server.refuseBelow
       if (refuse && body?.truncate === false && loadedAt < refuse.numCtx) {
@@ -174,7 +203,10 @@ async function run(input: {
       return ndjson([
         ...(server.thinks ? [{ model: body.model, message: { role: 'assistant', content: '', thinking: server.thinks }, done: false }] : []),
         { model: body.model, message: { role: 'assistant', content: 'ok' }, done: false },
-        { model: body.model, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 30, eval_count: 1 },
+        {
+          model: body.model, message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', prompt_eval_count: 30, eval_count: 1,
+          ...(server.cachedTokens !== undefined && { prompt_eval_cached_count: server.cachedTokens }),
+        },
       ])
     }
     const other = server.otherServer
@@ -248,6 +280,7 @@ async function run(input: {
       max_tokens: input.maxTokens ?? 32_000,
       ...(input.temperature !== undefined && { temperature: input.temperature }),
       ...(input.thinking !== undefined && { thinking: input.thinking }),
+      ...(input.effortValue !== undefined && { effortValue: input.effortValue as never }),
       querySource: input.querySource ?? 'repl_main_thread',
       signal: new AbortController().signal,
       providerHint: input.providerHint,
@@ -264,7 +297,9 @@ async function run(input: {
     // The kinds of content blocks, in order.
     const blocks = events.flatMap(event =>
       event.type === 'content_block_start' ? [String((event.content_block as { type?: unknown }).type)] : [])
-    return { sent, text: deltas('text_delta'), thinking: deltas('thinking_delta'), blocks }
+    const usage = events.flatMap(event =>
+      event.type === 'message_delta' ? [(event as { usage?: Record<string, unknown> }).usage] : []).at(-1)
+    return { sent, text: deltas('text_delta'), thinking: deltas('thinking_delta'), blocks, usage }
   } finally {
     globalThis.fetch = oldFetch
   }
@@ -283,6 +318,9 @@ beforeEach(() => {
   }
   resetLocalModelSettingsForTests()
   resetLocalModelNoticesForTests()
+  resetOllamaCloudCatalogForTests()
+  // Levels picked in a test stay in a throwaway file, never the user's.
+  process.env.TAU_COMPAT_THINKING_STORE = join(effortDir, 'compat-thinking.json')
 })
 
 afterEach(() => {
@@ -291,6 +329,10 @@ afterEach(() => {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
+})
+
+afterAll(() => {
+  rmSync(effortDir, { recursive: true, force: true })
 })
 
 describe('Ollama, a model on this machine', () => {
@@ -516,33 +558,123 @@ describe('Ollama thinking', () => {
   })
 })
 
-describe("Ollama's cloud models keep the request Tau has always sent", () => {
-  test('no think field and no thinking shown, even with /thinking on', async () => {
-    const show = { capabilities: ['completion', 'tools', 'thinking'] }
+describe("Ollama's cloud models", () => {
+  // Ollama's own /api/show for the model, as ollama.com answers it.
+  const glmShow = {
+    capabilities: ['completion', 'tools', 'thinking', 'vision'],
+    model_info: { 'glm.context_length': 1_048_576 },
+    thinking: { values: ['low', 'high', 'max'], default: 'max' },
+  }
+  const think = (sent: Sent[]) => chats(sent)[0]!.body.think
+
+  test('thinking is shown as it streams; no think field without a picked level, even with /thinking on', async () => {
     const { sent, thinking, blocks } = await run({
       providerHint: 'ollama',
-      model: 'glm-5.1:cloud',
+      model: 'glm-5.4:cloud',
       thinking: { type: 'enabled' },
-      server: { show, thinks: 'cloud reasoning' },
+      server: { show: glmShow, thinks: 'cloud reasoning' },
     })
     expect('think' in chats(sent)[0]!.body).toBe(false)
-    expect(thinking).toBe('')
-    expect(blocks).toEqual(['text'])
+    expect(thinking).toBe('cloud reasoning')
+    expect(blocks).toEqual(['thinking', 'text'])
   })
 
   test('TAU_LOCAL_THINKING does not reach a cloud model', async () => {
     process.env.TAU_LOCAL_THINKING = 'off'
-    const { sent } = await run({ providerHint: 'ollama', model: 'glm-5.1:cloud', server: { show: { capabilities: ['thinking'] } } })
+    const { sent } = await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', server: { show: glmShow } })
     expect('think' in chats(sent)[0]!.body).toBe(false)
   })
 
-  test('16K context, the full answer limit, Tau temperature, no truncate field, no /api/show, no GPU check', async () => {
-    const server = { loadedAt: 16_384, gpuShare: { size: 4_000_000_000, sizeVram: 1_000_000_000 } }
-    const { sent } = await run({ providerHint: 'ollama', model: 'glm-5.1:cloud', system: 'x '.repeat(40_000), server })
+  test("no context is sent (ollama.com runs the full window), the full answer limit, the model's own sampling, no truncate field, nothing asked of this machine", async () => {
+    const server = { show: glmShow, loadedAt: 16_384, gpuShare: { size: 4_000_000_000, sizeVram: 1_000_000_000 } }
+    const { sent } = await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', system: 'x '.repeat(40_000), server })
     const [chat] = chats(sent)
     expect(Object.keys(chat!.body)).toEqual(['model', 'messages', 'stream', 'keep_alive', 'options'])
-    expect(chat!.body.options).toEqual({ num_ctx: 16_384, num_predict: 32_000, temperature: 0.7 })
-    expect(sent.filter(entry => !entry.url.endsWith('/api/chat'))).toEqual([])
+    expect(chat!.body.options).toEqual({ num_predict: 32_000 })
+    expect(chat!.url).toBe(`${OLLAMA.replace(/\/v1$/, '')}/api/chat`)
+    // Ollama's facts about the model, asked of ollama.com once; no /api/ps,
+    // no load and no GPU check on the Ollama app.
+    expect(sent.filter(entry => !entry.url.endsWith('/api/chat')).map(entry => `${entry.method} ${entry.url}`))
+      .toEqual(['POST https://ollama.com/api/show'])
+  })
+
+  test('a temperature the caller sets still goes', async () => {
+    const { sent } = await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', temperature: 0.2, server: { show: glmShow } })
+    expect(chats(sent)[0]!.body.options).toEqual({ num_predict: 32_000, temperature: 0.2 })
+  })
+
+  test('a picked level goes out as think: a level as named, None as false, On as true', async () => {
+    const kimiShow = { capabilities: ['completion', 'tools', 'thinking'], thinking: { values: [false, 'low', 'high', 'max'], default: 'max' } }
+    const onOff = { capabilities: ['completion', 'tools', 'thinking'], thinking: { values: [false, true], default: false } }
+    setCompatEffort('ollama', 'glm-5.4:cloud', 'low')
+    setCompatEffort('ollama', 'kimi-k3:cloud', 'none')
+    setCompatEffort('ollama', 'gemma4:31b-cloud', 'on')
+    try {
+      expect(think((await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', server: { show: glmShow } })).sent)).toBe('low')
+      expect(think((await run({ providerHint: 'ollama', model: 'kimi-k3:cloud', server: { show: kimiShow } })).sent)).toBe(false)
+      expect(think((await run({ providerHint: 'ollama', model: 'gemma4:31b-cloud', server: { show: onOff } })).sent)).toBe(true)
+    } finally {
+      for (const model of ['glm-5.4:cloud', 'kimi-k3:cloud', 'gemma4:31b-cloud']) clearCompatEffort('ollama', model)
+    }
+  })
+
+  test("a session effort reaches a cloud model only when the model lists that level", async () => {
+    const gptShow = { capabilities: ['completion', 'tools', 'thinking'], thinking: { values: ['low', 'medium', 'high'], default: 'medium' } }
+    expect(think((await run({ providerHint: 'ollama', model: 'gpt-oss:120b-cloud', effortValue: 'high', server: { show: gptShow } })).sent)).toBe('high')
+    expect(think((await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', effortValue: 'medium', server: { show: glmShow } })).sent)).toBeUndefined()
+  })
+
+  test('a model on this machine keeps /thinking and never gets a cloud level', async () => {
+    setCompatEffort('ollama', 'qwen3:4b', 'low')
+    const { sent } = await run({ providerHint: 'ollama', model: 'qwen3:4b', effortValue: 'high', server: { show: { capabilities: ['completion', 'tools', 'thinking'] } } })
+    expect('think' in chats(sent)[0]!.body).toBe(false)
+    expect(sent.some(entry => entry.url.startsWith('https://ollama.com'))).toBe(false)
+  })
+
+  test("with an API key saved, a cloud model goes straight to ollama.com, under the name ollama.com serves it as", async () => {
+    const { sent, text } = await run({ providerHint: 'ollama', model: 'gpt-oss:120b-cloud', ollamaApiKey: 'fixture-api-key', server: { show: glmShow } })
+    expect(text).toBe('ok')
+    expect(chats(sent).map(entry => `${entry.url} ${entry.body.model}`)).toEqual(['https://ollama.com/api/chat gpt-oss:120b'])
+    // The key never sends a model on this machine to ollama.com.
+    const local = await run({ providerHint: 'ollama', model: 'qwen3:4b', ollamaApiKey: 'fixture-api-key' })
+    expect(chats(local.sent).map(entry => entry.url)).toEqual([`${OLLAMA.replace(/\/v1$/, '')}/api/chat`])
+  })
+
+  test('OLLAMA_CLOUD_DIRECT=0 keeps a cloud model on the Ollama app, key or not', async () => {
+    process.env.OLLAMA_CLOUD_DIRECT = '0'
+    const { sent } = await run({ providerHint: 'ollama', model: 'gpt-oss:120b-cloud', ollamaApiKey: 'fixture-api-key', server: { show: glmShow } })
+    expect(chats(sent).map(entry => `${entry.url} ${entry.body.model}`)).toEqual([`${OLLAMA.replace(/\/v1$/, '')}/api/chat gpt-oss:120b-cloud`])
+  })
+
+  test('an Ollama app that runs a cloud model only once pulled: the model in use is pulled, once, then sent again', async () => {
+    const { sent, text } = await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', server: { show: glmShow, pullFirst: true } })
+    expect(text).toBe('ok')
+    expect(sent.filter(entry => entry.url.endsWith('/api/pull')).map(entry => entry.body)).toEqual([{ model: 'glm-5.4:cloud', stream: false }])
+    expect(chats(sent)).toHaveLength(2)
+  })
+
+  test('a model Ollama no longer serves is explained, and nothing is pulled for it', async () => {
+    const chatError = { status: 404, error: "model 'glm-5.1:cloud' not found" }
+    const { text, sent } = await run({ providerHint: 'ollama', model: 'glm-5.1:cloud', server: { show: 404, chatError } })
+    expect(text).toContain('ollama API error 404')
+    expect(text).toContain("glm-5.1:cloud is not one of Ollama's cloud models now: pick a current one with /models.")
+    expect(sent.some(entry => entry.url.endsWith('/api/pull'))).toBe(false)
+  })
+
+  test('a refused sign-in says how to sign in, on either route', async () => {
+    const chatError = { status: 401, error: 'unauthorized' }
+    const viaApp = await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', server: { show: glmShow, chatError } })
+    expect(viaApp.text).toContain('run `ollama signin`')
+    const direct = await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', ollamaApiKey: 'fixture-api-key', server: { show: glmShow, chatError } })
+    expect(direct.text).toContain('did not accept the saved API key')
+  })
+
+  test("the part of the prompt read from Ollama Cloud's cache is its own bucket; the total stays the prompt", async () => {
+    const { usage } = await run({ providerHint: 'ollama', model: 'glm-5.4:cloud', server: { show: glmShow, cachedTokens: 24 } })
+    expect(usage).toEqual({ output_tokens: 1, input_tokens: 6, cache_read_input_tokens: 24 })
+    // A model on this machine reports what it always did.
+    const local = await run({ providerHint: 'ollama', model: 'qwen3:4b', server: { cachedTokens: 24 } })
+    expect(local.usage).toEqual({ output_tokens: 1, input_tokens: 30 })
   })
 })
 

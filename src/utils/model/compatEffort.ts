@@ -5,6 +5,8 @@ import { selectInheritedEffort, type EffortFallback } from './effortInheritance.
 import { getAllReasoningLevels, modelSupportsReasoning, openAIModelReasoningLevels } from './openaiReasoning.js'
 import { FIREWORKS_AUTO_MODEL, qualifyFireworksId } from './fireworksCatalog.js'
 import { nimEffortLevels } from './nim_catalog.js'
+import { isOllamaCloudModel } from './localModelContext.js'
+import { ollamaCloudEffortLevels } from './ollamaCloudCatalog.js'
 import { lookupCatalogEffortsOnce } from '../modelPricingCatalog.js'
 
 const LEVELS = ['low', 'medium', 'high'] as const
@@ -28,6 +30,9 @@ export function compatEffortLevels(provider: string, model: string): readonly Co
     case 'fireworks': return fireworksEffortLevels(m)
     // Only the levels checked on NIM (nim_catalog.ts), sent as `reasoning_effort`.
     case 'nim': return nimEffortLevels(m)
+    // An Ollama Cloud model's own `think` values (ollamaCloudCatalog.ts); a
+    // model on the user's machine keeps /thinking and TAU_LOCAL_THINKING.
+    case 'ollama': return isOllamaCloudModel(m) ? ollamaCloudEffortLevels(m) : []
     case 'kilocode': return withStatedGatewayEfforts('kilocode', [m],
       /^(?:openai\/)?(?:gpt-|o[1-9])/.test(m) ? gatewayOpenAIEfforts(m)
         : /claude-(?:sonnet|opus)-4|gemini-(?:2\.5|3)|deepseek-(?:reasoner|r1)|thinking/.test(m) ? LEVELS : [])

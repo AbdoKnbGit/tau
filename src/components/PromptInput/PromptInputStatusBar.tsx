@@ -50,6 +50,7 @@ import {
   isFlatFeeProvider,
   isLocalProvider,
 } from '../../utils/modelPricingCatalog.js'
+import { isOllamaCloudModel } from '../../utils/model/localModelContext.js'
 
 /**
  * Both Anthropic and OpenAI meter their rolling session over five hours, so a
@@ -136,8 +137,10 @@ function resolveQuota(
   //    shows nothing.
   //    Local providers are skipped: this is the session total across every
   //    model used, so showing it beside a local model would attribute money
-  //    to inference that was free.
-  const spend = isLocalProvider(provider) ? 0 : getTotalCost()
+  //    to inference that was free. An Ollama Cloud model bills per token.
+  const spend = isLocalProvider(provider) && !(provider === 'ollama' && isOllamaCloudModel(activeModel))
+    ? 0
+    : getTotalCost()
   if (spend > 0) {
     return { state: 'spend', usd: spend, estimated: isFlatFeeProvider(provider) }
   }

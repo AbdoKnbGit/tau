@@ -73,8 +73,7 @@ const TAG_STYLE: Record<ModelTag, { label: string; color: string }> = {
   pro:       { label: 'PRO PLAN',  color: 'magenta' },
   'pro-ultra': { label: 'PRO/ULTRA', color: 'magenta' },
   fast:      { label: 'fast',      color: 'cyan' },
-  pulled:    { label: 'ready',     color: 'green' },
-  missing:   { label: 'pull',      color: 'yellow' },
+  vision:    { label: 'images',    color: 'cyan' },
 }
 
 const SECTION_ACCENT: Record<NonNullable<ProviderModelSection['accent']>, string> = {
@@ -693,7 +692,8 @@ export function ProviderModelPicker({
                     {isSelected ? '> ' : '  '}
                     {label}
                   </Text>
-                  {(isDirectProvider(selectedProvider) || isDirectThinkingProvider(selectedProvider)) && (
+                  {(isDirectProvider(selectedProvider) || isDirectThinkingProvider(selectedProvider)
+                    || (selectedProvider === 'ollama' && model.tags?.includes('cloud'))) && (
                     <Text dimColor>{' '}[{model.contextWindow?.toLocaleString('en-US') ?? 'unknown'} context]</Text>
                   )}
                   {isStarred && (

@@ -43,6 +43,7 @@ import {
   loadProviderKey,
   saveProviderKey,
 } from '../../services/api/auth/api_key_manager.js'
+import { OLLAMA_BASE_URL_KEY, ollamaServerRoot } from '../../utils/model/ollamaBaseUrl.js'
 import TextInput from '../../components/TextInput.js'
 import {
   getClaudeAIOAuthTokens,
@@ -128,8 +129,8 @@ const MANAGEABLE_PROVIDER_ROWS = [
 
 type ManageableProvider = (typeof MANAGEABLE_PROVIDER_ROWS)[number]
 
-/** Storage key for the user-supplied Ollama base URL (persisted in provider-keys.json). */
-const OLLAMA_BASE_URL_KEY = 'ollama_base_url'
+// The user-supplied Ollama base URL is persisted in provider-keys.json under
+// OLLAMA_BASE_URL_KEY, which every reader of the address shares.
 const OLLAMA_DEFAULT_BASE = 'http://localhost:11434'
 const LMSTUDIO_BASE_URL_KEY = 'lmstudio_base_url'
 const LMSTUDIO_DEFAULT_BASE = 'http://localhost:1234/v1'
@@ -222,9 +223,7 @@ function getOllamaBaseUrl(): string {
   // lives under the root, not under the OpenAI-compat path.
   const envHost = process.env.OLLAMA_HOST ?? process.env.OLLAMA_BASE_URL
   const stored = loadProviderKey(OLLAMA_BASE_URL_KEY)
-  const raw = envHost ?? stored ?? OLLAMA_DEFAULT_BASE
-  const withScheme = /^https?:/i.test(raw) ? raw : `http://${raw}`
-  return withScheme.replace(/\/+$/, '').replace(/\/v1$/i, '')
+  return ollamaServerRoot(envHost ?? stored ?? OLLAMA_DEFAULT_BASE)
 }
 
 async function probeOllama(baseUrl: string, signal?: AbortSignal): Promise<boolean> {
@@ -682,7 +681,10 @@ function ProviderManager({
 
     const normalised = withScheme.replace(/\/+$/, '').replace(/\/v1$/i, '')
     saveProviderKey(OLLAMA_BASE_URL_KEY, normalised)
-    process.env.OLLAMA_BASE_URL = normalised
+    // This session's requests go there at once, in the form a new session
+    // reads the saved address in (getProviderBaseUrl).
+    process.env.OLLAMA_BASE_URL = `${normalised}/v1`
+    reloadOllamaInRuntime()
 
     setOllamaUrlInput('')
     setOllamaUrlCursorOffset(0)
@@ -701,6 +703,7 @@ function ProviderManager({
     // Clear the env override too, so we fall back to the default.
     delete process.env.OLLAMA_BASE_URL
     delete process.env.OLLAMA_HOST
+    reloadOllamaInRuntime()
     setOllamaStatus('unknown')
     refresh()
     setView({
@@ -709,6 +712,15 @@ function ProviderManager({
       tone: 'success',
       message: `Ollama base URL reset to ${OLLAMA_DEFAULT_BASE}.`,
     })
+  }
+
+  // Requests already running keep their address; the next one uses the new one.
+  function reloadOllamaInRuntime() {
+    void import('../../services/api/providers/providerShim.js')
+      .then(({ reloadOpenAICompatProviderAuth }) =>
+        reloadOpenAICompatProviderAuth('ollama'),
+      )
+      .catch(() => {})
   }
 
   function reloadLmStudioInRuntime() {

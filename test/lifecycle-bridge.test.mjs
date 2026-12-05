@@ -305,7 +305,6 @@ test('postinstall writes the marker only after its final successful step', () =>
       cwd: packageRoot,
       env: {
         ...process.env,
-        TAU_SKIP_OLLAMA_PREPULL: '1',
         TAU_SKIP_NATIVE_TOOLS_POSTINSTALL: '1',
         TAU_REPAIR: '',
       },
@@ -329,7 +328,6 @@ test('postinstall failure leaves the completion marker absent', () => {
       cwd: packageRoot,
       env: {
         ...process.env,
-        TAU_SKIP_OLLAMA_PREPULL: '1',
         TAU_SKIP_NATIVE_TOOLS_POSTINSTALL: '',
         TAU_REQUIRE_NATIVE_SHELL_PARSER: '1',
         TAU_REPAIR: '',

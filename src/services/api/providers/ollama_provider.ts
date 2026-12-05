@@ -14,24 +14,12 @@
 
 import { OpenAIProvider } from './openai_provider.js'
 import {
-  buildProviderStreamResult,
   type ProviderConfig,
   type ProviderRequestParams,
   type ProviderStreamResult,
   type AnthropicMessage,
   type ModelInfo,
 } from './base_provider.js'
-import {
-  anthropicMessagesToOpenAI,
-  anthropicToolsToOpenAI,
-} from '../adapters/anthropic_to_openai.js'
-import {
-  openAIStreamToAnthropicEvents,
-} from '../adapters/openai_to_anthropic.js'
-import {
-  getOllamaThinkingEnabled,
-  modelSupportsThinkingToggle,
-} from '../../../utils/model/ollamaCatalog.js'
 
 // Ollama-specific latency-optimised defaults. Smaller local models (7B/14B)
 // spend significant prefill time processing a 6 KB Claude-style system prompt
@@ -92,16 +80,9 @@ export class OllamaProvider extends OpenAIProvider {
    *     an actionable error message when the daemon isn't running,
    *     instead of hanging on a dead socket for minutes.
    *   - Some models don't support max_tokens → retry without
-   *   - Cloud thinking models get an `enable_thinking` parameter when the
-   *     user's thinking toggle is on (otherwise we omit the field entirely,
-   *     since non-thinking models 400 on unknown params).
    */
   async stream(params: ProviderRequestParams): Promise<ProviderStreamResult> {
     await this._assertDaemonReachable()
-
-    if (modelSupportsThinkingToggle(params.model)) {
-      return this._streamWithThinkingToggle(params)
-    }
 
     try {
       return await super.stream(params)
@@ -158,73 +139,6 @@ export class OllamaProvider extends OpenAIProvider {
     } finally {
       clearTimeout(timer)
     }
-  }
-
-  /**
-   * Build the chat-completions request manually so we can inject the
-   * `enable_thinking` flag for Ollama Cloud thinking models. The flag is
-   * read from the shared bridge in ollamaCatalog so React AppState is the
-   * single source of truth.
-   */
-  private async _streamWithThinkingToggle(
-    params: ProviderRequestParams,
-  ): Promise<ProviderStreamResult> {
-    const optimized = this.optimizeParams(params)
-    const model = this.resolveModel(optimized.model)
-    const messages = anthropicMessagesToOpenAI(optimized.messages, optimized.system)
-    const tools = optimized.tools ? anthropicToolsToOpenAI(optimized.tools) : undefined
-
-    // Per-request thinking toggle — prefer the explicit params.thinking
-    // field (set by claude.ts from AppState.thinkingEnabled). Fall back to
-    // the shared bridge for legacy call sites that don't pass it.
-    const thinkingFromParams =
-      optimized.thinking === undefined
-        ? undefined
-        : optimized.thinking.type !== 'disabled'
-    const enableThinking =
-      thinkingFromParams ?? getOllamaThinkingEnabled()
-
-    const body: Record<string, unknown> = {
-      model,
-      messages,
-      max_tokens: optimized.max_tokens,
-      stream: true,
-      stream_options: { include_usage: true },
-      // Ollama cloud thinking models honour this field; we only send it
-      // for models in the allowlist so non-thinking providers never break.
-      enable_thinking: enableThinking,
-    }
-    if (tools && tools.length > 0) {
-      body.tools = tools
-      body.tool_choice = 'auto'
-    }
-    if (optimized.temperature !== undefined) body.temperature = optimized.temperature
-    if (optimized.stop_sequences) body.stop = optimized.stop_sequences
-
-    const ac = new AbortController()
-    const response = await fetch(`${this.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: this._headers(),
-      body: JSON.stringify(body),
-      signal: ac.signal,
-    })
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '')
-      // Retry with max_tokens stripped if that's what blew up
-      if (errText.includes('max_tokens')) {
-        return super.stream({ ...params, max_tokens: -1 })
-      }
-      throw new Error(`Ollama API error ${response.status}: ${errText}`)
-    }
-
-    if (!response.body) {
-      throw new Error('Ollama returned no response body for streaming request')
-    }
-
-    const sseStream = this._parseSSE(response.body)
-    const anthropicEvents = openAIStreamToAnthropicEvents(sseStream)
-    return buildProviderStreamResult(anthropicEvents, ac)
   }
 
   async create(params: ProviderRequestParams): Promise<AnthropicMessage> {

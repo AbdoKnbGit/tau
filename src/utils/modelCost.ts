@@ -39,6 +39,8 @@ import { FIREWORKS_AUTO_MODEL, FIREWORKS_MODEL_PREFIX } from './model/fireworksC
 import { getXaiCatalogPrice } from './model/xaiCatalog.js'
 import { getMetaCatalogPrice } from './model/metaCatalog.js'
 import { lookupGatewayListPrice } from './model/gatewayListPrices.js'
+import { isOllamaCloudModel } from './model/localModelContext.js'
+import { ollamaCloudCosts } from './model/ollamaCloudCatalog.js'
 
 // @see https://platform.claude.com/docs/en/about-claude/pricing
 export type ModelCosts = {
@@ -197,6 +199,12 @@ const HOST_ROW_FIRST_PROVIDERS: ReadonlySet<string> = new Set([
 function getHostPublishedCosts(model: string, usage: Usage): ModelCosts | null {
   const provider = getAPIProvider()
   const promptTokens = promptTokensOf(usage)
+  // Ollama Cloud bills per token at the rates ollama.com publishes; a model
+  // on the user's machine stays unpriced.
+  if (provider === 'ollama' && isOllamaCloudModel(model)) {
+    const cloud = ollamaCloudCosts(model, promptTokens)
+    if (cloud) return cloud
+  }
   return lookupGatewayListPrice(provider, model, promptTokens)
     ?? (HOST_ROW_FIRST_PROVIDERS.has(provider)
       ? lookupCatalogPrice(provider, model, promptTokens)

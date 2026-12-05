@@ -25,6 +25,8 @@ import { commandCodeRegistryContextWindow } from './commandCodeRegistry.js'
 import { getFireworksModelMeta, qualifyFireworksId } from './fireworksCatalog.js'
 import { getXaiContextWindow } from './xaiCatalog.js'
 import { getMetaContextWindow } from './metaCatalog.js'
+import { isOllamaCloudModel } from './localModelContext.js'
+import { ollamaCloudContextWindow } from './ollamaCloudCatalog.js'
 
 type ContextWindowMap = Record<string, number>
 
@@ -403,6 +405,13 @@ export function getProviderCatalogContextWindow(
   const candidates = getModelLookupCandidates(model)
   if (candidates.length === 0) {
     return undefined
+  }
+
+  // An Ollama Cloud model has the window Ollama states for it, then the one
+  // models.dev states for Ollama Cloud. Name tables never answer: they read
+  // `mistral-large-4:cloud` as a local Mistral 7B build (32K).
+  if (provider === 'ollama' && isOllamaCloudModel(model)) {
+    return ollamaCloudContextWindow(model)
   }
 
   if (provider) {

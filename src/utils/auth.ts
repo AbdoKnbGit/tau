@@ -21,6 +21,7 @@ import {
 } from '../services/mockRateLimits.js'
 import { loadProviderKey } from '../services/api/auth/api_key_manager.js'
 import { alibabaBaseUrl } from './model/alibabaCatalog.js'
+import { savedOllamaApiBaseUrl } from './model/ollamaBaseUrl.js'
 import { metaApiKeyFromEnv, metaBaseUrlFromEnv } from '../services/api/metaAccount.js'
 import {
   isOAuthTokenExpired,
@@ -2036,7 +2037,8 @@ export function getProviderBaseUrl(provider: APIProvider): string {
     // https://us.api.x.ai/v1 keeps inference in the US (1.1x rates).
     case 'xai':         return process.env.XAI_BASE_URL ?? 'https://api.x.ai/v1'
     case 'meta':        return metaBaseUrlFromEnv()
-    case 'ollama':      return process.env.OLLAMA_BASE_URL ?? 'http://localhost:11434/v1'
+    // The address /provider -> Ollama -> Set URL saved reaches every session.
+    case 'ollama':      return process.env.OLLAMA_BASE_URL ?? savedOllamaApiBaseUrl() ?? 'http://localhost:11434/v1'
     case 'lmstudio':    return normalizeLmStudioBaseUrl(process.env.LMSTUDIO_BASE_URL ?? process.env.LM_STUDIO_BASE_URL ?? _loadStoredKey('lmstudio_base_url') ?? 'http://localhost:1234/v1')
     case 'cline':       return process.env.CLINE_BASE_URL ?? 'https://api.cline.bot/v1'
     case 'clinepass':   return process.env.CLINE_PASS_BASE_URL ?? process.env.CLINE_BASE_URL ?? 'https://api.cline.bot/v1'

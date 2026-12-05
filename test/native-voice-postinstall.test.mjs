@@ -28,7 +28,7 @@ test('real voice postinstall verifies bundled audio without Rust, external execu
   cpSync(addon, join(bin, file))
   const data = readFileSync(addon)
   writeFileSync(join(bin, 'manifest.json'), JSON.stringify({ version: 1, voiceAbiVersion: 1, napiVersion: 8, artifacts: { [file]: { size: data.length, sha256: createHash('sha256').update(data).digest('hex') } } }))
-  const env = { ...process.env, TAU_REPAIR: '1', TAU_SKIP_NATIVE_TOOLS_POSTINSTALL: '1', TAU_SKIP_OLLAMA_PREPULL: '1' }
+  const env = { ...process.env, TAU_REPAIR: '1', TAU_SKIP_NATIVE_TOOLS_POSTINSTALL: '1' }
   for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]
   env.PATH = ''
   const run = () => spawnSync(process.execPath, [join(root, 'scripts/postinstall.mjs')], { cwd: root, env, encoding: 'utf8', timeout: 15_000, windowsHide: true })

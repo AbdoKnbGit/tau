@@ -18,6 +18,8 @@ import { getLxdModelMeta } from './lxdCatalog.js'
 import { getMetaModelMeta } from './metaCatalog.js'
 import { getMimoModelMeta } from './mimoCatalog.js'
 import { nimCatalogImageInput } from './nim_catalog.js'
+import { isOllamaCloudModel } from './localModelContext.js'
+import { ollamaCloudImageInput } from './ollamaCloudCatalog.js'
 import { getOpencodeModelMeta } from './opencodeModelsDevCatalog.js'
 import { openAICatalogImageInput } from './openaiGptModels.js'
 import { getXaiModelMeta } from './xaiCatalog.js'
@@ -60,6 +62,10 @@ function providerCatalogImageInput(provider: string, model: string): boolean | u
     // NVIDIA serves some models with less than their other hosts.
     case 'nim':
       return nimCatalogImageInput(model)
+    // What Ollama states for a cloud model, under the name ollama.com serves
+    // it as; a model on the user's machine keeps the lookups below.
+    case 'ollama':
+      return isOllamaCloudModel(model) ? ollamaCloudImageInput(model) : undefined
     case 'openai':
       return openAICatalogImageInput(model)
     case 'opencode':

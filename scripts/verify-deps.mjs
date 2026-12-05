@@ -727,7 +727,6 @@ export function repairDeps(packageRoot = defaultPackageRoot, opts = {}) {
     // The install re-triggers our own postinstall; keep it from recursing
     // into another verify/repair cycle or slow optional steps.
     TAU_REPAIR: '1',
-    TAU_SKIP_OLLAMA_PREPULL: '1',
     TAU_SKIP_NATIVE_TOOLS_POSTINSTALL: '1',
   });
   const spawnSyncImpl = opts.spawnSyncImpl ?? spawnSync;

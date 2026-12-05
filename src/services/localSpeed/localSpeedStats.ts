@@ -11,8 +11,11 @@
  * the extra /statistics text, which is added at the end of the conversation
  * like the rest of that command's output, so no cached prefix changes.
  *
- * The file has no app imports, so bun runs its tests directly.
+ * The file imports only localModelContext.ts, which imports nothing, so bun
+ * runs its tests directly.
  */
+
+import { isOllamaCloudModel } from '../../utils/model/localModelContext.js'
 
 export type LocalSpeedProvider = 'ollama' | 'lmstudio'
 
@@ -176,6 +179,8 @@ function usableServerTimings(
 /** Turns one request into a sample, or returns null when it should not count. */
 export function toLocalSpeedSample(input: LocalSpeedSampleInput): LocalSpeedSample | null {
   if (!isLocalSpeedProvider(input.provider)) return null
+  // An Ollama Cloud model runs on ollama.com: not a local model's speed.
+  if (input.provider === 'ollama' && typeof input.model === 'string' && isOllamaCloudModel(input.model)) return null
   if (!isTimedQuerySource(input.querySource)) return null
   if (input.nonStreaming) return null
   if (typeof input.model !== 'string' || input.model.length === 0) return null
