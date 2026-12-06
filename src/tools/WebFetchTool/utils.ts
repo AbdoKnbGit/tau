@@ -17,6 +17,7 @@ import { getSettings_DEPRECATED } from '../../utils/settings/settings.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { surrogateSafeEnd } from '../../utils/wellFormedText.js'
 import { selectContentForSideQuery } from './excerpt.js'
+import { createHtmlToMarkdown } from './htmlToMarkdown.js'
 import { isPreapprovedHost } from './preapproved.js'
 import { makeSecondaryModelPrompt } from './prompt.js'
 
@@ -93,16 +94,16 @@ export function clearWebFetchCache(): void {
 }
 
 // Lazy singleton — defers the turndown → @mixmark-io/domino import (~1.4MB
-// retained heap) until the first HTML fetch, and reuses one instance across
+// retained heap) until the first HTML fetch, and reuses one converter across
 // calls (construction builds 15 rule objects; .turndown() is stateless).
 // @types/turndown ships only `export =` (no .d.mts), so TS types the import
 // as the class itself while Bun wraps CJS in { default } — hence the cast.
 type TurndownCtor = typeof import('turndown')
-let turndownServicePromise: Promise<InstanceType<TurndownCtor>> | undefined
-function getTurndownService(): Promise<InstanceType<TurndownCtor>> {
-  return (turndownServicePromise ??= import('turndown').then(m => {
+let htmlToMarkdownPromise: Promise<(html: string) => string> | undefined
+function getHtmlToMarkdown(): Promise<(html: string) => string> {
+  return (htmlToMarkdownPromise ??= import('turndown').then(m => {
     const Turndown = (m as unknown as { default: TurndownCtor }).default
-    return new Turndown()
+    return createHtmlToMarkdown(() => new Turndown())
   }))
 }
 
@@ -491,7 +492,7 @@ export async function getURLMarkdownContent(
   let markdownContent: string
   let contentBytes: number
   if (contentType.includes('text/html')) {
-    markdownContent = (await getTurndownService()).turndown(htmlContent)
+    markdownContent = (await getHtmlToMarkdown())(htmlContent)
     contentBytes = Buffer.byteLength(markdownContent)
   } else {
     // It's not HTML - just use it raw. The decoded string's UTF-8 byte
