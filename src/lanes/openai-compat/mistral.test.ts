@@ -291,3 +291,43 @@ test('same-type Mistral workers keep distinct wire prompts, with stable resume a
     expect(nextMain.tools).toEqual(main.tools)
   } finally { release() }
 })
+
+// Mistral Large 4 called the offered `Bash` as `bash` 24 times in one session;
+// each call failed with "No such tool available: bash".
+test('a wrong-case call to an offered tool takes its name; exact, ambiguous and unknown names stay as written', () => {
+  const offered = ['Bash', 'Read', 'mcp__x__Search', 'mcp__x__search']
+  const resolve = (name: string) => mistralTransformer.resolveToolCallName!(name, offered)
+  expect(resolve('Bash')).toBe('Bash')
+  expect(resolve('bash')).toBe('Bash')
+  expect(resolve('READ')).toBe('Read')
+  expect(resolve('mcp__x__search')).toBe('mcp__x__search')
+  expect(resolve('MCP__X__SEARCH')).toBe('MCP__X__SEARCH')
+  expect(resolve('PowerShell')).toBe('PowerShell')
+  expect(resolve('')).toBe('')
+})
+
+test('only the Mistral lane renames a wrong-case tool call, and only to a tool that request offered', async () => {
+  const lane = new OpenAICompatLane()
+  lane.registerProvider('mistral', 'fixture', 'https://api.mistral.ai/v1')
+  lane.registerProvider('deepseek', 'fixture', 'https://api.deepseek.com/v1')
+  let reply = ''
+  globalThis.fetch = (async () => new Response(reply, { headers: { 'content-type': 'text/event-stream' } })) as unknown as typeof fetch
+  let session = 0
+  const emitted = async (providerHint: 'mistral' | 'deepseek', model: string, name: string, tools: ProviderTool[]) => {
+    reply = [
+      { choices: [{ delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'abcdefghi', type: 'function', function: { name, arguments: '{"command":"echo hi","description":"Say hi"}' } }] } }] },
+      { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+    ].map(c => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n'
+    const names: string[] = []
+    for await (const event of lane.streamAsProvider({ model, providerHint, messages: [user], system: 'Rules', tools,
+      max_tokens: 100, sessionId: `case-${++session}`, signal: new AbortController().signal })) {
+      if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') names.push((event.content_block as { name: string }).name)
+    }
+    return names
+  }
+  const offered = [makeTool('Bash'), makeTool('Read')]
+  expect(await emitted('mistral', 'mistral-large-4', 'bash', offered)).toEqual(['Bash'])
+  expect(await emitted('mistral', 'mistral-large-4', 'Bash', offered)).toEqual(['Bash'])
+  expect(await emitted('mistral', 'mistral-large-4', 'bash', [makeTool('Read')])).toEqual(['bash'])
+  expect(await emitted('deepseek', 'deepseek-chat', 'bash', offered)).toEqual(['bash'])
+})

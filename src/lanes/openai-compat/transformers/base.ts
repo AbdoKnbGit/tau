@@ -285,4 +285,14 @@ export interface Transformer {
       psEdition: 'desktop' | 'core' | null
     },
   ): string | undefined
+
+  /**
+   * Optional: correct the name of a tool call the model just wrote, before
+   * the lane emits it as a tool_use block. `offeredNames` are the function
+   * names this request sent. The returned name is the call's name from then
+   * on: permissions, hooks, the transcript and the history later requests
+   * replay. Renaming before the reply is stored keeps those requests
+   * byte-stable. Absent: the name stays as the model wrote it.
+   */
+  resolveToolCallName?(name: string, offeredNames: readonly string[]): string
 }

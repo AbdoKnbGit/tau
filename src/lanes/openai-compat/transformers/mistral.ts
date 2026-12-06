@@ -14,6 +14,8 @@
  *   `cache_control` markers stay stripped by the shared compat loop.
  * - Reasoning is model-specific; Mistral replays it as ThinkChunk content,
  *   never to a model the catalog lists as non-reasoning.
+ * - A tool call naming an offered tool in the wrong case (`bash` for `Bash`)
+ *   is renamed to that tool before the lane emits it.
  */
 
 import type { Transformer, TransformContext } from './base.js'
@@ -95,6 +97,17 @@ export const mistralTransformer: Transformer = {
     }
     delta.content = text.join('')
     if (thinking.length) delta.reasoning_content = thinking.join('')
+  },
+
+  // Mistral Large 4 sometimes calls the offered `Bash` as `bash`, the shell
+  // tool's name in Mistral's own CLI. A name that matches no offered tool but
+  // exactly one ignoring case is that tool. An exact name, two matches or
+  // none stay as written, so an unknown tool still fails as before.
+  resolveToolCallName(name: string, offeredNames: readonly string[]): string {
+    if (offeredNames.includes(name)) return name
+    const lower = name.toLowerCase()
+    const matches = offeredNames.filter(offered => offered.toLowerCase() === lower)
+    return matches.length === 1 ? matches[0]! : name
   },
 
   schemaDropList(): Set<string> {

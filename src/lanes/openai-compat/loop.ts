@@ -153,6 +153,7 @@ import {
   applyGeminiOpenRouterCacheAnchor,
   isGeminiOnOpenRouter,
 } from './or_gemini_cache.js'
+import { logForDebugging } from '../../utils/debug.js'
 import { getPlatform } from '../../utils/platform.js'
 import { getPowerShellEdition } from '../../utils/shell/powershellDetection.js'
 import {
@@ -1223,6 +1224,13 @@ export class OpenAICompatLane implements Lane {
           input_schema: tool.function.parameters,
         })), filteredTools, openRouterRecovery)
       : undefined
+    // Only Mistral's transformer has this hook (see resolveToolCallName): a
+    // call to an offered tool in the wrong case takes the offered name here,
+    // before the reply is stored, so later requests replay that name.
+    const toolCallNamer = getTransformer(provider as ProviderId)
+    const offeredToolNames = toolCallNamer.resolveToolCallName
+      ? (body.tools ?? []).map(tool => tool.function.name)
+      : []
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
@@ -1471,7 +1479,9 @@ export class OpenAICompatLane implements Lane {
 
             // Emit final tool_use blocks with the accumulated arguments.
             for (const buf of toolCallBuffers.values()) {
-              const implId = normalizeToolName(buf.name)
+              const writtenName = normalizeToolName(buf.name)
+              const implId = toolCallNamer.resolveToolCallName?.(writtenName, offeredToolNames) ?? writtenName
+              if (implId !== writtenName) logForDebugging(`[${provider}] tool call "${writtenName}" runs as the offered "${implId}"`)
               const decoded = decodeToolArguments(buf.args)
               if (buf.decodeStatus) decoded.status = buf.decodeStatus
               const repaired = decoded.status
