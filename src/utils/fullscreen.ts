@@ -5,6 +5,7 @@ import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import { execFileNoThrow } from './execFileNoThrow.js'
 
 let loggedTmuxCcDisable = false
+let loggedWindowsSshDisable = false
 let checkedTmuxMouseHint = false
 
 /**
@@ -129,6 +130,17 @@ export function isFullscreenEnvEnabled(): boolean {
     }
     return false
   }
+  // Windows OpenSSH terminal sessions (SSH_TTY=windows-pty) cut parts of the
+  // fullscreen view (#59); the inline view shows everything there.
+  if (process.platform === 'win32' && process.env.SSH_TTY === 'windows-pty') {
+    if (!loggedWindowsSshDisable) {
+      loggedWindowsSshDisable = true
+      logForDebugging(
+        'fullscreen disabled: Windows OpenSSH session (SSH_TTY=windows-pty) · set CLAUDE_CODE_NO_FLICKER=1 to override',
+      )
+    }
+    return false
+  }
   return true
 }
 
@@ -202,5 +214,6 @@ export async function maybeGetTmuxMouseHint(): Promise<string | null> {
 /** Test-only: reset module-level once-per-session flags. */
 export function _resetForTesting(): void {
   loggedTmuxCcDisable = false
+  loggedWindowsSshDisable = false
   checkedTmuxMouseHint = false
 }
