@@ -6,7 +6,7 @@
  */
 
 import * as React from 'react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Box, Text, useInput } from '../ink.js'
 import type { APIProvider } from '../utils/model/providers.js'
 import { PROVIDER_DISPLAY_NAMES } from '../utils/model/providers.js'
@@ -29,6 +29,10 @@ import {
   initiateKiroSocialOAuth, completeKiroSocialOAuth,
 } from '../services/api/auth/oauth_services.js'
 import { openBrowser } from '../utils/browser.js'
+import {
+  describeGoogleAccountNotice,
+  type GoogleAccountNotice,
+} from '../lanes/gemini/account_notice.js'
 import TextInput from './TextInput.js'
 import { alibabaBaseUrl } from '../utils/model/alibabaCatalog.js'
 import {
@@ -506,9 +510,77 @@ async function reloadSavedGoogleOAuthInRuntime(
   }
 }
 
+/**
+ * After an Antigravity sign-in: does Google want the account verified first,
+ * or has it banned it? One account check, so the link shows now and not as
+ * the first message's error. Any other failure is left to the first request.
+ */
+async function antigravityAccountNoticeAfterLogin(
+  accessToken: string,
+): Promise<GoogleAccountNotice | null> {
+  try {
+    const { checkCodeAssistAccountAccess } = await import(
+      '../services/api/providers/gemini_code_assist.js'
+    )
+    return await checkCodeAssistAccountAccess(accessToken, 'antigravity')
+  } catch {
+    return null
+  }
+}
+
+/** Google's verification or ban notice, shown once the sign-in itself has succeeded. */
+function AccountNoticeAfterLogin({
+  notice,
+  name,
+}: {
+  notice: GoogleAccountNotice
+  name: string
+}): React.ReactNode {
+  const text = describeGoogleAccountNotice(notice, {
+    product: name,
+    atLogin: true,
+    suggestApiKeys: true,
+  })
+  return (
+    <Box flexDirection="column">
+      <Text color="success">Signed in to {name}.</Text>
+      <Box marginTop={1} flexDirection="column">
+        <Text color="warning">{text.headline}</Text>
+        {text.googleSaid ? <Text dimColor>Google said: {text.googleSaid}</Text> : null}
+      </Box>
+      {text.link ? (
+        <Box marginTop={1} flexDirection="column">
+          <Text>{text.linkIntro}</Text>
+          <Box marginLeft={2}>
+            <Text color="suggestion">{text.link}</Text>
+          </Box>
+        </Box>
+      ) : null}
+      {text.next.length > 0 ? (
+        <Box marginTop={1} flexDirection="column">
+          {text.next.map(line => <Text key={line}>{line}</Text>)}
+        </Box>
+      ) : null}
+      {text.learnMoreUrl ? <Text dimColor>Learn more: {text.learnMoreUrl}</Text> : null}
+      <Box marginTop={1}>
+        <Text dimColor>
+          {text.link ? 'O to open the link in your browser · Enter to continue' : 'Press Enter to continue'}
+        </Text>
+      </Box>
+    </Box>
+  )
+}
+
 type Props = {
   provider: APIProvider
   onDone: (success: boolean) => void
+  /**
+   * Told when a text box appears or goes away. A surrounding Dialog turns
+   * its own cancel keys off meanwhile (isCancelActive), so a typed "n"
+   * reaches the box instead of cancelling the login. Esc still cancels:
+   * this flow handles it itself.
+   */
+  onTextEntryChange?: (typing: boolean) => void
 }
 
 type FlowState =
@@ -523,9 +595,20 @@ type FlowState =
   | { step: 'kiro_social_callback'; providerLabel: string; authUrl: string }
   | { step: 'validating' }
   | { step: 'success' }
+  | { step: 'account_notice'; notice: GoogleAccountNotice }
   | { step: 'error'; message: string }
 
-export function ProviderLoginFlow({ provider, onDone }: Props) {
+/** The steps that show a text box. */
+const TEXT_ENTRY_STEPS: ReadonlySet<FlowState['step']> = new Set<FlowState['step']>([
+  'api_key_input',
+  'cloudflare_account_id_input',
+  'cloudflare_api_token_input',
+  'xai_management_key_input',
+  'antigravity_callback',
+  'kiro_social_callback',
+])
+
+export function ProviderLoginFlow({ provider, onDone, onTextEntryChange }: Props) {
   const meta = PROVIDER_META[provider]
   const name = PROVIDER_DISPLAY_NAMES[provider]
   const supportsOAuth = meta?.supportsOAuth ?? false
@@ -590,6 +673,11 @@ export function ProviderLoginFlow({ provider, onDone }: Props) {
   } | null>(null)
   const [selectedMethod, setSelectedMethod] = useState<number>(0)
   const inputColumns = Math.max(20, (process.stdout.columns ?? 80) - 12)
+
+  const typing = TEXT_ENTRY_STEPS.has(state.step)
+  useEffect(() => {
+    onTextEntryChange?.(typing)
+  }, [typing, onTextEntryChange])
 
   function runOAuthFlow(method: AuthMethod) {
     // Cline, GitHub Copilot, and Kiro use device-code flows that need the user_code
@@ -744,9 +832,16 @@ export function ProviderLoginFlow({ provider, onDone }: Props) {
 
     setState({ step: 'validating' })
     completeAntigravityOAuthFlow(antigravityOAuth, callbackInput)
-      .then(async () => {
+      .then(async ({ accessToken }) => {
         deleteProviderKey('antigravity')
         await reloadSavedGoogleOAuthInRuntime('antigravity', 'oauth_antigravity')
+        // Signed in either way; a verification or a ban waits for Enter so
+        // its link can be read and opened.
+        const notice = await antigravityAccountNoticeAfterLogin(accessToken)
+        if (notice) {
+          setState({ step: 'account_notice', notice })
+          return
+        }
         setState({ step: 'success' })
         setTimeout(() => onDone(true), 1000)
       })
@@ -817,6 +912,14 @@ export function ProviderLoginFlow({ provider, onDone }: Props) {
 
     if (state.step === 'success') {
       onDone(true)
+    }
+    if (state.step === 'account_notice' && key.return) {
+      onDone(true)
+    }
+    if (state.step === 'account_notice' && input.toLowerCase() === 'o') {
+      // Only https links on Google hosts ever reach a notice.
+      const link = state.notice.kind === 'validation-required' ? state.notice.link : state.notice.appealUrl
+      if (link) void openBrowser(link).catch(() => {})
     }
     if (state.step === 'error' && key.return) {
       onDone(false)
@@ -1253,6 +1356,10 @@ export function ProviderLoginFlow({ provider, onDone }: Props) {
 
       {state.step === 'success' && (
         <Text color="success">Successfully logged in to {name}!</Text>
+      )}
+
+      {state.step === 'account_notice' && (
+        <AccountNoticeAfterLogin notice={state.notice} name={name} />
       )}
 
       {state.step === 'error' && (

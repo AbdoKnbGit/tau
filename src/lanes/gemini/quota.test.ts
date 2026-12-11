@@ -15,6 +15,7 @@ import {
   isReonboardCase,
   isRotationCase,
   isBackoffRetryCase,
+  safeGoogleLink,
 } from './quota.js'
 
 let passed = 0
@@ -366,6 +367,164 @@ function main(): void {
     ]))
     assert(cls.kind === 'retryable-quota', `got ${cls.kind}`)
     assert(cls.retryAfterMs === undefined, `got ${cls.retryAfterMs}`)
+  })
+
+  // ── Account refusals: verification first, bans, suspensions ─────
+  // Body shapes from CLIProxyAPI (issue 7814), Antigravity-Manager and
+  // AntigravityManager fixtures of Google's Code Assist 403s.
+  const errorInfoDetail = (reason: string, metadata?: Record<string, string>, domain = 'cloudcode-pa.googleapis.com') => ({
+    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+    reason,
+    domain,
+    ...(metadata && { metadata }),
+  })
+  const forbidden = (message: string, details: unknown[] = []) => JSON.stringify({
+    error: { code: 403, message, status: 'PERMISSION_DENIED', details },
+  }, null, 2)
+
+  test('VALIDATION_REQUIRED with metadata.validation_url → validation-required with the link', () => {
+    const cls = classifyGeminiError(403, forbidden('Verify your account to continue.', [
+      errorInfoDetail('VALIDATION_REQUIRED', {
+        validation_url: 'https://accounts.google.com/v3/signin/continue?plt=abc&flowName=x',
+        validation_url_link_text: 'Verify your account',
+      }),
+    ]))
+    assert(cls.kind === 'validation-required', `got ${cls.kind}`)
+    assert(cls.details.validationLink === 'https://accounts.google.com/v3/signin/continue?plt=abc&flowName=x', `link=${cls.details.validationLink}`)
+    assert(cls.details.validationDescription === 'Verify your account', `text=${cls.details.validationDescription}`)
+    assert(!isBackoffRetryCase(cls) && !isRotationCase(cls) && !isReonboardCase(cls), 'must stop, not retry')
+  })
+
+  test('VALIDATION_REQUIRED on the cloudaicompanion domain is not mistaken for a stale project', () => {
+    const cls = classifyGeminiError(403, forbidden('Verify your account', [
+      errorInfoDetail('VALIDATION_REQUIRED', undefined, 'cloudaicompanion.googleapis.com'),
+    ]))
+    assert(cls.kind === 'validation-required', `got ${cls.kind}`)
+    assert(cls.details.validationLink === undefined, `link=${cls.details.validationLink}`)
+    assert(!isReonboardCase(cls), 'a verification must not trigger re-onboarding')
+  })
+
+  test('VALIDATION_REQUIRED reads gemini-cli shapes: validation_link, then the Help link that is not "Learn more"', () => {
+    const fromMetadata = parseGoogleErrorDetails(forbidden('Verify', [
+      errorInfoDetail('VALIDATION_REQUIRED', { validation_link: 'https://accounts.google.com/verify' }),
+    ]))
+    assert(fromMetadata.validationLink === 'https://accounts.google.com/verify', `link=${fromMetadata.validationLink}`)
+
+    const fromHelp = parseGoogleErrorDetails(forbidden('Verify', [
+      errorInfoDetail('VALIDATION_REQUIRED'),
+      {
+        '@type': 'type.googleapis.com/google.rpc.Help',
+        links: [
+          { description: 'Learn more', url: 'https://support.google.com/gemini?p=verify' },
+          { description: 'Complete the account check', url: 'https://accounts.google.com/check' },
+        ],
+      },
+    ]))
+    assert(fromHelp.validationLink === 'https://accounts.google.com/check', `link=${fromHelp.validationLink}`)
+    assert(fromHelp.learnMoreUrl === 'https://support.google.com/gemini?p=verify', `learn=${fromHelp.learnMoreUrl}`)
+  })
+
+  test('a link that is not https on a Google host is never shown', () => {
+    const cls = classifyGeminiError(403, forbidden('Verify your account to continue.', [
+      errorInfoDetail('VALIDATION_REQUIRED', { validation_url: 'https://accounts.google.com.evil.example/verify' }),
+    ]))
+    assert(cls.kind === 'validation-required', `got ${cls.kind}`)
+    assert(cls.details.validationLink === undefined, `link=${cls.details.validationLink}`)
+
+    const helpOnly = classifyGeminiError(403, forbidden('Please verify', [{
+      '@type': 'type.googleapis.com/google.rpc.Help',
+      links: [{ description: 'Verify your account', url: 'http://accounts.google.com/verify' }],
+    }]))
+    assert(helpOnly.kind !== 'validation-required', 'an http link alone made a verification notice')
+    assert(helpOnly.details.validationLink === undefined, `link=${helpOnly.details.validationLink}`)
+  })
+
+  test('TOS_VIOLATION → account-blocked with the appeal form', () => {
+    const cls = classifyGeminiError(403, forbidden(
+      'This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.',
+      [errorInfoDetail('TOS_VIOLATION', {
+        uiMessage: 'true',
+        appeal_url: 'https://forms.gle/hGzM9MEUv2azZsrb9',
+        appeal_url_link_text: 'Submit Appeal',
+      })],
+    ))
+    assert(cls.kind === 'account-blocked', `got ${cls.kind}`)
+    assert(cls.details.accountBlockReason === 'TOS_VIOLATION', `reason=${cls.details.accountBlockReason}`)
+    assert(cls.details.appealUrl === 'https://forms.gle/hGzM9MEUv2azZsrb9', `appeal=${cls.details.appealUrl}`)
+    assert(cls.details.appealLinkText === 'Submit Appeal', `text=${cls.details.appealLinkText}`)
+    assert(!isBackoffRetryCase(cls) && !isRotationCase(cls) && !isReonboardCase(cls), 'a ban must not be retried')
+  })
+
+  test('a ban outranks a verification link in the same body', () => {
+    const cls = classifyGeminiError(403, forbidden(
+      'This account has been suspended for Terms of Service violations. Verify your account to continue.',
+      [errorInfoDetail('TOS_VIOLATION', { validation_url: 'https://accounts.google.com/v3/signin/continue?plt=abc' })],
+    ))
+    assert(cls.kind === 'account-blocked', `got ${cls.kind}`)
+  })
+
+  test('a ban message without ErrorInfo is still a ban on 403, and only on 403', () => {
+    const text = JSON.stringify({ error: { code: 403, message: 'This service has been disabled in this account for violation of Terms of Service.' } })
+    assert(classifyGeminiError(403, text).kind === 'account-blocked', 'ban text on 403')
+    assert(classifyGeminiError(400, text).kind !== 'account-blocked', 'ban text on 400 must not count')
+  })
+
+  test('suspensions are account-blocked; enforcement metadata names SERVICE_SUSPENDED', () => {
+    const suspended = classifyGeminiError(403, forbidden('Suspended', [errorInfoDetail('ACCOUNT_SUSPENDED')]))
+    assert(suspended.kind === 'account-blocked', `got ${suspended.kind}`)
+    const enforced = classifyGeminiError(403, forbidden('Disabled', [
+      errorInfoDetail('PERMISSION_DENIED', { service_suspended_enforcement_id: 'enf-1' }),
+    ]))
+    assert(enforced.kind === 'account-blocked', `got ${enforced.kind}`)
+    assert(enforced.details.accountBlockReason === 'SERVICE_SUSPENDED', `reason=${enforced.details.accountBlockReason}`)
+  })
+
+  test('an untyped detail counts for an account refusal only', () => {
+    const banned = classifyGeminiError(403, forbidden('Disabled', [
+      { reason: 'TOS_VIOLATION', metadata: { appeal_url: 'https://forms.gle/abc' } },
+    ]))
+    assert(banned.kind === 'account-blocked', `got ${banned.kind}`)
+    assert(banned.details.appealUrl === 'https://forms.gle/abc', `appeal=${banned.details.appealUrl}`)
+    const quota = classifyGeminiError(429, quotaError([{ reason: 'DAILY_LIMIT_EXCEEDED' }]))
+    assert(quota.kind === 'retryable-quota', `untyped quota detail changed the class: ${quota.kind}`)
+  })
+
+  test('a project-level SERVICE_DISABLED 403 is not an account refusal', () => {
+    const cls = classifyGeminiError(403, forbidden(
+      'Cloud Code API has not been used in project 123456 before or it is disabled.',
+      [
+        {
+          '@type': 'type.googleapis.com/google.rpc.Help',
+          links: [{ description: 'Google developers console API activation', url: 'https://console.developers.google.com/apis/api/cloudaistudio.googleapis.com/overview?project=123456' }],
+        },
+        errorInfoDetail('SERVICE_DISABLED', { consumer: 'projects/123456' }, 'googleapis.com'),
+      ],
+    ))
+    assert(cls.kind !== 'account-blocked' && cls.kind !== 'validation-required', `got ${cls.kind}`)
+    assert(cls.details.reasons?.[0] === 'SERVICE_DISABLED', `reasons=${cls.details.reasons}`)
+    assert(cls.details.learnMoreUrl?.startsWith('https://console.developers.google.com/'), `link=${cls.details.learnMoreUrl}`)
+  })
+
+  test('safeGoogleLink keeps https Google links and drops everything else', () => {
+    for (const ok of [
+      'https://accounts.google.com/v3/signin/continue?plt=abc',
+      'https://forms.gle/hGzM9MEUv2azZsrb9',
+      'https://support.google.com/gemini',
+      'https://antigravity.google/docs',
+      'https://goo.gle/x',
+    ]) assert(safeGoogleLink(ok) === ok, `dropped ${ok}`)
+    for (const bad of [
+      'http://accounts.google.com/verify',
+      'https://accounts.google.com.evil.example/verify',
+      'https://evilgoogle.com/verify',
+      'https://user:pw@accounts.google.com/verify',
+      'https://accounts.google.com/a b',
+      'javascript:alert(1)',
+      'accounts.google.com/verify',
+      42,
+      undefined,
+    ]) assert(safeGoogleLink(bad) === undefined, `kept ${String(bad)}`)
+    assert(safeGoogleLink(`https://accounts.google.com/${String.fromCharCode(0x202e)}x`) === undefined, 'kept a bidi control')
   })
 
   console.log(`\n${passed} passed, ${failed} failed`)

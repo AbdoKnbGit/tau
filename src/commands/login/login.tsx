@@ -732,12 +732,17 @@ function ThirdPartyLogin({
   onDone: (success: boolean) => void
 }) {
   const name = PROVIDER_DISPLAY_NAMES[provider]
+  // While the flow shows a text box (API key, sign-in code, callback URL),
+  // the Dialog's own cancel keys stay off: its "n" would cancel the login at
+  // the first typed "n". Esc still cancels, handled by ProviderLoginFlow.
+  const [typing, setTyping] = useState(false)
 
   return (
     <Dialog
       title={`Login - ${name}`}
       onCancel={() => onDone(false)}
       color="permission"
+      isCancelActive={!typing}
       inputGuide={(exitState: { pending: boolean; keyName: string }) =>
         exitState.pending ? (
           <Text>Press {exitState.keyName} again to exit</Text>
@@ -751,7 +756,7 @@ function ThirdPartyLogin({
         )
       }
     >
-      <ProviderLoginFlow provider={provider} onDone={onDone} />
+      <ProviderLoginFlow provider={provider} onDone={onDone} onTextEntryChange={setTyping} />
     </Dialog>
   )
 }

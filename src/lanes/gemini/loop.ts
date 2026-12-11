@@ -38,6 +38,12 @@ import type {
 } from '../../services/api/providers/base_provider.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isAntigravityRetryHandled } from './antigravity_retry.js'
+import {
+  formatGoogleAccountNotice,
+  googleAccountNoticeContextFor,
+  googleAccountNoticeOf,
+  summarizeGoogleError,
+} from './account_notice.js'
 import type {
   Lane,
   LaneRunContext,
@@ -904,15 +910,24 @@ export class GeminiLane implements Lane {
       const isQuotaOrCapacity = errKind === 'retryable-quota'
         || errKind === 'terminal-quota'
         || err?.status === 429
+      // Google refused the account, not this request: it wants the account
+      // verified first, or it has banned or suspended it. Say which, with
+      // Google's own link, instead of a cut-off body and sign-in advice.
+      const accountNotice = isPTL ? null : googleAccountNoticeOf(err)
       const errText = isPTL
         ? (err?.message ?? String(err))
-        : isRequestRejected
-          ? buildRequestRejectedMessage(err, model, laneTools)
-          : isTerminalAuth
-            ? buildAuthErrorMessage(err, model)
-            : isQuotaOrCapacity
-              ? buildQuotaErrorMessage(err, model)
-              : `\n\nGemini API error (model: ${model}): ${err?.message ?? String(err)}`
+        : accountNotice
+          ? `\n\n${formatGoogleAccountNotice(
+            accountNotice,
+            googleAccountNoticeContextFor(isAntigravityRequest ? 'antigravity' : undefined),
+          )}`
+          : isRequestRejected
+            ? buildRequestRejectedMessage(err, model, laneTools)
+            : isTerminalAuth
+              ? buildAuthErrorMessage(err, model)
+              : isQuotaOrCapacity
+                ? buildQuotaErrorMessage(err, model)
+                : `\n\nGemini API error (model: ${model}): ${err?.message ?? String(err)}`
       yield* providerFailureEvents(blockIndex, errText)
       yield {
         type: 'message_delta',
@@ -1968,9 +1983,12 @@ const ANTIGRAVITY_ONLY_MODEL_IDS = ANTIGRAVITY_MODEL_IDS
 function buildAuthErrorMessage(err: any, model?: string): string {
   const status = err?.status
   const statusPrefix = status ? `Gemini ${status} ` : 'Gemini '
-  const detail = (err?.body && typeof err.body === 'string')
-    ? err.body.slice(0, 180).replace(/\s+/g, ' ').trim()
-    : (err?.message ?? String(err))
+  // Google's own message, reason and link say more than the start of the
+  // raw JSON body, whose first 180 characters are mostly field names.
+  const detail = summarizeGoogleError(err?.classification?.details)
+    ?? ((err?.body && typeof err.body === 'string')
+      ? err.body.slice(0, 180).replace(/\s+/g, ' ').trim()
+      : (err?.message ?? String(err)))
   const normalizedModel = model?.toLowerCase()
   const isAntigravityOnly = !!normalizedModel && ANTIGRAVITY_ONLY_MODEL_IDS.has(normalizedModel)
   const wireModel = isAntigravityOnly && model ? resolveAntigravityWireModel(model) : null
@@ -2058,9 +2076,6 @@ function buildAuthErrorMessage(err: any, model?: string): string {
       '  1. Run `/provider` to refresh your Gemini OAuth token, or',
       '  2. Run `/login` and re-authorize the Google account, or',
       '  3. Open https://antigravity.google.com/ to confirm the account still has access.',
-      '',
-      'If you have multiple Google accounts enrolled, the lane will',
-      'automatically rotate to the next healthy account on the next request.',
     )
   }
 

@@ -16,6 +16,8 @@
  *   - auth-stale         — refresh auth / re-onboard; retry once
  *   - prompt-too-long    — do NOT retry; surface to query.ts reactive compact
  *   - validation-required — user must click a link; surface banner
+ *   - account-blocked    — Google refused the account itself (a ban or a
+ *                          suspension); never retry, signing in again won't help
  *   - non-retryable      — real error, surface to user
  *
  * Reference: reference/gemini-cli-main/packages/core/src/utils/googleQuotaErrors.ts
@@ -28,6 +30,7 @@ export type GeminiErrorKind =
   | 'auth-stale'
   | 'prompt-too-long'
   | 'validation-required'
+  | 'account-blocked'
   | 'non-retryable'
 
 export interface GoogleErrorDetails {
@@ -45,9 +48,18 @@ export interface GoogleErrorDetails {
     quotaDimensions?: Record<string, string>
   }>
   retryDelaySeconds?: number
+  /** ErrorInfo reasons, in the order Google listed them. */
+  reasons?: string[]
+  /** An ErrorInfo reason of VALIDATION_REQUIRED, with or without a link. */
+  validationRequired?: boolean
   validationLink?: string
   validationDescription?: string
   learnMoreUrl?: string
+  /** Why Google refused the account itself: a ban or a suspension. */
+  accountBlockReason?: string
+  /** Google's appeal form for that refusal, and its label for it. */
+  appealUrl?: string
+  appealLinkText?: string
   insufficientCredits?: boolean
   terminalQuota?: boolean
 }
@@ -98,6 +110,60 @@ function hasExplicitCapMessage(message: string): boolean {
 function stringFields(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+}
+
+/**
+ * ErrorInfo reasons for an account Google has refused outright: banned for a
+ * Terms of Service violation, blocked by its organization, or suspended.
+ * Retrying or signing in again cannot change any of them.
+ */
+const ACCOUNT_BLOCK_REASONS = new Set([
+  'TOS_VIOLATION',
+  'TOS_VIOLATION_CONTACT_SUPPORT',
+  'WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT',
+  'ORG_RESTRICTION_VIOLATION',
+  'ACCOUNT_SUSPENDED',
+  'SERVICE_SUSPENDED',
+  'USER_SUSPENDED',
+  'ACCOUNT_DISABLED',
+  'USER_DISABLED',
+])
+
+/** Google's ban message, for a body whose ErrorInfo did not survive. */
+const TOS_BAN_MESSAGE = /violation of (?:the )?terms of service|service has been disabled in this account/i
+
+const GOOGLE_LINK_HOSTS = ['google.com', 'forms.gle', 'goo.gle', 'g.co']
+
+/**
+ * The link as given when it is https on a Google host, else undefined. These
+ * links are printed for the user to open, so an error body cannot put any
+ * other address in front of them.
+ */
+export function safeGoogleLink(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const link = value.trim()
+  if (!link || link.length > 2048) return undefined
+  for (let i = 0; i < link.length; i++) {
+    const code = link.charCodeAt(i)
+    if (code <= 0x20 || code >= 0x7f) return undefined
+  }
+  let url: URL
+  try {
+    url = new URL(link)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return undefined
+  const host = url.hostname.toLowerCase()
+  const isGoogle = host.endsWith('.google')
+    || GOOGLE_LINK_HOSTS.some(base => host === base || host.endsWith(`.${base}`))
+  return isGoogle ? link : undefined
+}
+
+function linkText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim().replace(/\s+/g, ' ').slice(0, 100)
+  return text || undefined
 }
 
 /** RetryInfo uses protobuf seconds; Antigravity metadata also uses Go durations. */
@@ -155,12 +221,39 @@ export function parseGoogleErrorDetails(body: string): GoogleErrorDetails {
     out.reason ??= status
   }
 
-  if (!Array.isArray(details)) return out
+  let infoValidationLink: string | undefined
+  let infoValidationText: string | undefined
+  const helpLinks: Array<{ url: string; description: string }> = []
+  let helpAppeal: { url: string; description: string } | undefined
 
-  for (const d of details) {
+  // VALIDATION_REQUIRED, a ban or a suspension. Google's Antigravity bodies
+  // carry the link in the same ErrorInfo: metadata.validation_url (gemini-cli
+  // reads validation_link) and metadata.appeal_url.
+  const noteAccountReason = (reason: unknown, metadata?: Record<string, string>): void => {
+    const id = typeof reason === 'string' ? reason.trim().toUpperCase() : ''
+    if (id === 'VALIDATION_REQUIRED') {
+      out.validationRequired = true
+      infoValidationLink ??= safeGoogleLink(metadata?.validation_url) ?? safeGoogleLink(metadata?.validation_link)
+      infoValidationText ??= linkText(metadata?.validation_url_link_text)
+    }
+    const blockReason = ACCOUNT_BLOCK_REASONS.has(id)
+      ? id
+      : metadata?.service_suspended_enforcement_id?.trim() ? 'SERVICE_SUSPENDED' : undefined
+    if (blockReason) {
+      out.accountBlockReason ??= blockReason
+      out.appealUrl ??= safeGoogleLink(metadata?.appeal_url)
+      out.appealLinkText ??= linkText(metadata?.appeal_url_link_text)
+    }
+  }
+
+  for (const d of Array.isArray(details) ? details : []) {
     if (!d || typeof d !== 'object') continue
     const type = (d as { '@type'?: unknown })['@type']
-    if (typeof type !== 'string') continue
+    if (typeof type !== 'string') {
+      // An untyped detail is trusted for an account-level refusal only.
+      noteAccountReason((d as { reason?: unknown }).reason, stringFields((d as { metadata?: unknown }).metadata))
+      continue
+    }
 
     if (type.endsWith('ErrorInfo')) {
       const info = d as {
@@ -170,6 +263,7 @@ export function parseGoogleErrorDetails(body: string): GoogleErrorDetails {
       }
       if (typeof info.reason === 'string') {
         out.reason = info.reason
+        ;(out.reasons ??= []).push(info.reason)
         if (TERMINAL_QUOTA_REASONS.has(quotaIdentifier(info.reason))) out.terminalQuota = true
       }
       if (typeof info.domain === 'string') out.domain = info.domain
@@ -183,6 +277,7 @@ export function parseGoogleErrorDetails(body: string): GoogleErrorDetails {
       if (typeof info.reason === 'string' && quotaIdentifier(info.reason) === 'INSUFFICIENT_G1_CREDITS_BALANCE') {
         out.insufficientCredits = true
       }
+      noteAccountReason(info.reason, metadata)
     } else if (type.endsWith('QuotaFailure')) {
       const qf = d as {
         violations?: unknown[]
@@ -216,17 +311,41 @@ export function parseGoogleErrorDetails(body: string): GoogleErrorDetails {
       if (Array.isArray(help.links)) {
         for (const link of help.links) {
           if (!link || typeof link.url !== 'string') continue
-          const desc = typeof link.description === 'string' ? link.description.toLowerCase() : ''
+          const url = safeGoogleLink(link.url)
+          if (!url) continue
+          const description = typeof link.description === 'string' ? link.description : ''
+          const desc = description.toLowerCase()
+          helpLinks.push({ url, description })
           if (desc.includes('validat') || desc.includes('verify')) {
-            out.validationLink = link.url
-            out.validationDescription = link.description ?? undefined
+            out.validationLink = url
+            out.validationDescription = description || undefined
+          } else if (desc.includes('appeal')) {
+            helpAppeal ??= { url, description }
           } else if (desc.includes('learn more') || !out.learnMoreUrl) {
-            out.learnMoreUrl = link.url
+            out.learnMoreUrl = url
           }
         }
       }
     }
   }
+
+  if (out.validationRequired) {
+    // The VALIDATION_REQUIRED detail's own link first, then a Help link
+    // labelled as a verification, then the first other Help link (where
+    // gemini-cli reads it); a "Learn more" page is never the link to open.
+    const isLearnMore = (link: { url: string; description: string }): boolean =>
+      link.description.toLowerCase().includes('learn more')
+      || new URL(link.url).hostname.toLowerCase() === 'support.google.com'
+    const firstOther = helpLinks.find(link =>
+      !isLearnMore(link) && !link.description.toLowerCase().includes('appeal'))
+    out.validationLink = infoValidationLink ?? out.validationLink ?? firstOther?.url
+    out.validationDescription = infoValidationText ?? out.validationDescription
+    if (out.learnMoreUrl && out.learnMoreUrl === out.validationLink) {
+      out.learnMoreUrl = helpLinks.find(isLearnMore)?.url
+    }
+  }
+  out.appealUrl ??= helpAppeal?.url
+  if (helpAppeal && out.appealUrl === helpAppeal.url) out.appealLinkText ??= linkText(helpAppeal.description)
 
   return out
 }
@@ -263,9 +382,26 @@ export function classifyGeminiError(
     return { kind: 'prompt-too-long', details }
   }
 
-  // Validation-required: Google wants the user to click a link before
-  // quota flows. Can come on 403 or 400.
-  if (details.validationLink) {
+  // Google refused the account itself: a ban, an organization block or a
+  // suspension. It outranks a verification link in the same body, and it
+  // is checked before the 403 re-onboard case so that no retry, token
+  // refresh or onboarding is spent on it.
+  if (
+    !details.accountBlockReason
+    && status === 403
+    && !details.reasons?.length
+    && details.message
+    && TOS_BAN_MESSAGE.test(details.message)
+  ) {
+    details.accountBlockReason = 'TOS_VIOLATION'
+  }
+  if (details.accountBlockReason) {
+    return { kind: 'account-blocked', details }
+  }
+
+  // Validation-required: Google wants the user to verify the account (a
+  // link, often a phone check) before quota flows. Can come on 403 or 400.
+  if (details.validationRequired || details.validationLink) {
     return { kind: 'validation-required', details }
   }
 

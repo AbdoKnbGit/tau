@@ -61,6 +61,13 @@ import {
   type GeminiErrorKind,
 } from './quota.js'
 import {
+  formatGoogleAccountNotice,
+  googleAccountNoticeContextFor,
+  googleAccountNoticeFromDetails,
+  summarizeGoogleError,
+  type GoogleAccountNoticeContext,
+} from './account_notice.js'
+import {
   getAntigravityRotation,
   familyForAntigravityModel,
 } from './rotation.js'
@@ -759,6 +766,7 @@ class GeminiApiClient {
                 } else if (
                   cls.kind === 'non-retryable'
                   || cls.kind === 'validation-required'
+                  || cls.kind === 'account-blocked'
                   || cls.kind === 'auth-stale'
                 ) {
                   // Auth-stale counts as a hard failure so subsequent
@@ -826,7 +834,7 @@ class GeminiApiClient {
               })
             }
 
-            throw new GeminiApiError(resp.status, errText, retryAfterMs, cls)
+            throw new GeminiApiError(resp.status, errText, retryAfterMs, cls, googleAccountNoticeContextFor(executor))
           }
           if (!resp.body) {
             dispatch?.end('failed', { error: 'no response body' })
@@ -1138,6 +1146,7 @@ class GeminiApiClient {
                 } else if (
                   cls.kind === 'non-retryable'
                   || cls.kind === 'validation-required'
+                  || cls.kind === 'account-blocked'
                   || cls.kind === 'auth-stale'
                 ) {
                   // Auth-stale counts as a hard failure so subsequent
@@ -1189,7 +1198,7 @@ class GeminiApiClient {
                 retryAfterMs: 0,
               })
             }
-            throw new GeminiApiError(resp.status, errText, retryAfterMs, cls)
+            throw new GeminiApiError(resp.status, errText, retryAfterMs, cls, googleAccountNoticeContextFor(executor))
           }
 
           if (accountEmail && executor === 'antigravity') {
@@ -1352,6 +1361,7 @@ export class GeminiApiError extends Error {
     public readonly body: string,
     public readonly retryAfterMs?: number,
     classified?: ClassifiedGeminiError,
+    noticeContext?: GoogleAccountNoticeContext,
   ) {
     // Prompt-too-long errors must expose the Claude-Code signal prefix so
     // query.ts reactive compact fires — the downstream check text-matches
@@ -1361,7 +1371,16 @@ export class GeminiApiError extends Error {
     const head = cls.kind === 'prompt-too-long'
       ? `${PROMPT_TOO_LONG_ERROR_MESSAGE} (Gemini ${status})`
       : `Gemini API error ${status}`
-    super(`${head}: ${body.slice(0, 200)}`)
+    // When Google refuses the account itself (a verification it wants first,
+    // a ban, a suspension), the message is the notice with Google's link:
+    // Antigravity failures reach the user as "API Error: <this message>",
+    // and the first 200 characters of the body never held the link.
+    // Any other 401 or 403 shows Google's message, reason and link.
+    const notice = googleAccountNoticeFromDetails(cls.kind, cls.details)
+    const summary = status === 401 || status === 403 ? summarizeGoogleError(cls.details) : null
+    super(notice
+      ? formatGoogleAccountNotice(notice, noticeContext ?? googleAccountNoticeContextFor(undefined))
+      : `${head}: ${summary ?? body.slice(0, 200)}`)
     this.name = 'GeminiApiError'
     this._classified = cls
   }
@@ -1403,6 +1422,7 @@ export class GeminiApiError extends Error {
         return true
       case 'prompt-too-long':
       case 'validation-required':
+      case 'account-blocked':
       case 'terminal-quota':
       case 'non-retryable':
         return false

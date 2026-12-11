@@ -11,8 +11,11 @@ import {
   antigravityLoadCodeAssistHeaders,
   antigravityOnboardUserBody,
   antigravityOnboardUserHeaders,
+  checkCodeAssistAccountAccess,
   codeAssistAntigravityOnboardTierId,
   codeAssistEligibilityErrorMessage,
+  codeAssistOwnTierIds,
+  codeAssistValidationNotice,
   codeAssistGenerationBases,
   codeAssistHasEligibleTier,
   antigravityGenerationHostCount,
@@ -590,6 +593,89 @@ async function main(): Promise<void> {
     assert(!codeAssistHasEligibleTier({
       ineligibleTiers: [{ reasonCode: 'UNSUPPORTED_CLIENT' }],
     }), 'ineligible-only response was treated as usable')
+  })
+
+  await test('VALIDATION_REQUIRED counts only for the tier this account uses', () => {
+    const verify = 'https://accounts.google.com/v3/signin/continue?plt=abc'
+    const load = {
+      currentTier: { id: 'free-tier' },
+      allowedTiers: [{ id: 'free-tier', isDefault: true }],
+      ineligibleTiers: [{
+        tierId: 'free-tier',
+        reasonCode: 'VALIDATION_REQUIRED',
+        reasonMessage: 'Verify your account to continue.',
+        validationUrl: verify,
+        validationLearnMoreUrl: 'https://support.google.com/gemini',
+      }],
+    }
+    const own = codeAssistOwnTierIds(load)
+    assert(own.length === 1 && own[0] === 'free-tier', `own=${own}`)
+    const notice = codeAssistValidationNotice(load, own)
+    assert(notice?.kind === 'validation-required' && notice.link === verify, `notice=${JSON.stringify(notice)}`)
+    assert(notice?.kind === 'validation-required' && notice.learnMoreUrl === 'https://support.google.com/gemini', 'learn more')
+
+    const otherTier = { ...load, ineligibleTiers: [{ ...load.ineligibleTiers[0]!, tierId: 'standard-tier' }] }
+    assert(codeAssistValidationNotice(otherTier, codeAssistOwnTierIds(otherTier)) === null, 'another tier blocked this one')
+    assert(codeAssistValidationNotice(otherTier, 'any')?.kind === 'validation-required', 'no usable tier: any entry counts')
+
+    const unnamed = { ...load, ineligibleTiers: [{ reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'https://evil.example/verify' }] }
+    const unnamedNotice = codeAssistValidationNotice(unnamed, codeAssistOwnTierIds(unnamed))
+    assert(unnamedNotice?.kind === 'validation-required', 'an entry naming no tier is this account\'s')
+    assert(unnamedNotice?.kind === 'validation-required' && unnamedNotice.link === undefined, 'a non-Google link was kept')
+
+    const malformed = { ineligibleTiers: [null, 7, { reasonCode: 42 }, { tierId: 3, reasonCode: 'UNSUPPORTED_CLIENT' }] } as never
+    assert(codeAssistValidationNotice(malformed, 'any') === null, 'malformed entries made a notice')
+  })
+
+  await test('the login check reads Google\'s refusal from loadCodeAssist and onboards nothing', async () => {
+    const realFetch = globalThis.fetch
+    const urls: string[] = []
+    let reply: () => Response = () => new Response('{}')
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      urls.push(String(input instanceof Request ? input.url : input))
+      return reply()
+    }) as typeof fetch
+    const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })
+    try {
+      reply = json({
+        error: {
+          code: 403,
+          message: 'This service has been disabled in this account for violation of Terms of Service.',
+          status: 'PERMISSION_DENIED',
+          details: [{
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason: 'TOS_VIOLATION',
+            metadata: { appeal_url: 'https://forms.gle/abc', appeal_url_link_text: 'Submit Appeal' },
+          }],
+        },
+      }, 403)
+      const banned = await checkCodeAssistAccountAccess('fake-token', 'antigravity')
+      assert(banned?.kind === 'account-blocked' && banned.appealUrl === 'https://forms.gle/abc', `banned=${JSON.stringify(banned)}`)
+
+      reply = json({
+        cloudaicompanionProject: 'project-1',
+        currentTier: { id: 'free-tier' },
+        ineligibleTiers: [{ tierId: 'free-tier', reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'https://accounts.google.com/verify' }],
+      })
+      const verify = await checkCodeAssistAccountAccess('fake-token', 'antigravity')
+      assert(verify?.kind === 'validation-required' && verify.link === 'https://accounts.google.com/verify', `verify=${JSON.stringify(verify)}`)
+
+      reply = json({ cloudaicompanionProject: 'project-1', currentTier: { id: 'free-tier' } })
+      assert(await checkCodeAssistAccountAccess('fake-token', 'antigravity') === null, 'a usable account got a notice')
+
+      reply = json({ error: { code: 404, message: 'Not found' } }, 404)
+      assert(await checkCodeAssistAccountAccess('fake-token', 'antigravity') === null, 'an unrelated failure got a notice')
+
+      reply = () => { throw new TypeError('fetch failed') }
+      assert(await checkCodeAssistAccountAccess('fake-token', 'antigravity', 2_000) === null, 'a network failure got a notice')
+
+      assert(urls.length > 0 && urls.every(url => url.endsWith(':loadCodeAssist')), `urls=${urls.join(', ')}`)
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 
   console.log(`\n${passed} passed, ${failed} failed`)

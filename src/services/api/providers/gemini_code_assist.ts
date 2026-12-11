@@ -50,6 +50,13 @@ import {
   ANTIGRAVITY_HUB_USER_AGENT,
 } from '../../../constants/antigravity.js'
 import { parseAntigravityClaudeTier } from '../../../utils/model/antigravityClaudeTiers.js'
+import {
+  GoogleAccountActionError,
+  googleAccountNoticeContextFor,
+  googleAccountNoticeFromBody,
+  type GoogleAccountNotice,
+} from '../../../lanes/gemini/account_notice.js'
+import { safeGoogleLink } from '../../../lanes/gemini/quota.js'
 
 export const CODE_ASSIST_BASE = `${ANTIGRAVITY_ENDPOINT_PROD}/v1internal`
 export const ANTIGRAVITY_GENERATION_BASE = `${ANTIGRAVITY_ENDPOINT_DAILY}/v1internal`
@@ -61,8 +68,11 @@ export const ANTIGRAVITY_GENERATION_BASE = `${ANTIGRAVITY_ENDPOINT_DAILY}/v1inte
 export type GeminiExecutor = 'cli' | 'antigravity'
 
 export interface CodeAssistIneligibleTier {
+  /** The tier this entry refuses; another tier's refusal leaves this account usable. */
+  tierId?: string
   reasonCode?: string
   reasonMessage?: string
+  validationErrorMessage?: string
   validationUrl?: string
   validationLearnMoreUrl?: string
 }
@@ -720,6 +730,7 @@ async function _fetchWithTransientRetry(
 async function _loadCodeAssist(
   accessToken: string,
   executor: GeminiExecutor,
+  signal?: AbortSignal,
 ): Promise<CodeAssistLoadData> {
   const isAntigravity = executor === 'antigravity'
   const headers = isAntigravity
@@ -739,9 +750,12 @@ async function _loadCodeAssist(
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    ...(signal && { signal }),
   })
   if (!response.ok) {
     const errorText = await response.text().catch(() => '')
+    const refused = _accountActionError(executor, response.status, errorText)
+    if (refused) throw refused
     const eligibilityError = codeAssistEligibilityErrorMessage(
       executor,
       undefined,
@@ -915,6 +929,16 @@ async function _ensureCodeAssistReady(
   // account may be ineligible for a paid tier). Treat it as fatal only when
   // loadCodeAssist did not advertise any tier the account can actually use.
   const hasEligibleTier = codeAssistHasEligibleTier(loadData)
+  // Google wants the account verified before it serves the tier Tau would
+  // onboard (any tier, when none is usable): show Google's link rather than
+  // onboard an account it has not verified.
+  if (executor === 'antigravity') {
+    const validation = codeAssistValidationNotice(
+      loadData,
+      hasEligibleTier ? codeAssistOwnTierIds(loadData) : 'any',
+    )
+    if (validation) throw new GoogleAccountActionError(validation, googleAccountNoticeContextFor(executor))
+  }
   if (!hasEligibleTier) {
     const eligibilityError = codeAssistEligibilityErrorMessage(
       executor,
@@ -1077,6 +1101,82 @@ export function codeAssistAntigravityOnboardTierId(
   return _normalizeTier(allowedTier?.id)
     ?? _normalizeTier(loadData.currentTier?.id)
     ?? GEMINI_TIER_FREE
+}
+
+/** The tiers that are this Antigravity account's own: current, paid, and the one Tau would onboard. */
+export function codeAssistOwnTierIds(loadData: CodeAssistLoadData): string[] {
+  const ids = [
+    _nonEmptyText(loadData.currentTier?.id),
+    _nonEmptyText(loadData.paidTier?.id),
+    codeAssistAntigravityOnboardTierId(loadData),
+  ]
+  return [...new Set(ids.filter((id): id is string => !!id))]
+}
+
+/**
+ * Google's VALIDATION_REQUIRED from loadCodeAssist's `ineligibleTiers`, for
+ * one of `ownTierIds` ('any': every tier, used when no tier is usable). An
+ * entry for another tier, such as a paid tier this account may not buy,
+ * leaves the account usable and is ignored. An entry naming no tier is taken
+ * as this account's.
+ */
+export function codeAssistValidationNotice(
+  loadData: CodeAssistLoadData,
+  ownTierIds: readonly string[] | 'any',
+): GoogleAccountNotice | null {
+  const tiers = Array.isArray(loadData.ineligibleTiers) ? loadData.ineligibleTiers : []
+  const entry = tiers.find(tier => {
+    if (!tier || typeof tier !== 'object') return false
+    if (_nonEmptyText(tier.reasonCode)?.toUpperCase() !== 'VALIDATION_REQUIRED') return false
+    const tierId = _nonEmptyText(tier.tierId)
+    return ownTierIds === 'any' || !tierId || ownTierIds.includes(tierId)
+  })
+  if (!entry) return null
+  return {
+    kind: 'validation-required',
+    link: safeGoogleLink(entry.validationUrl),
+    learnMoreUrl: safeGoogleLink(entry.validationLearnMoreUrl),
+    message: _nonEmptyText(entry.reasonMessage) ?? _nonEmptyText(entry.validationErrorMessage),
+  }
+}
+
+function _nonEmptyText(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+/** A setup error body in which Google refuses the account itself, as an error to throw. */
+function _accountActionError(
+  executor: GeminiExecutor,
+  status: number,
+  body: string,
+): GoogleAccountActionError | null {
+  const notice = googleAccountNoticeFromBody(status, body)
+  return notice ? new GoogleAccountActionError(notice, googleAccountNoticeContextFor(executor)) : null
+}
+
+/**
+ * The login check: does Google refuse this account before any request is
+ * made? One loadCodeAssist call, so `/login antigravity` can show Google's
+ * verification or appeal link right away. It onboards nothing and caches
+ * nothing. Any other failure returns null, leaving it to the first request,
+ * as before.
+ */
+export async function checkCodeAssistAccountAccess(
+  accessToken: string,
+  executor: GeminiExecutor = 'antigravity',
+  timeoutMs = 15_000,
+): Promise<GoogleAccountNotice | null> {
+  let loadData: CodeAssistLoadData
+  try {
+    loadData = await _loadCodeAssist(accessToken, executor, AbortSignal.timeout(timeoutMs))
+  } catch (error) {
+    return error instanceof GoogleAccountActionError ? error.googleAccountNotice : null
+  }
+  if (!loadData || typeof loadData !== 'object') return null
+  return codeAssistValidationNotice(
+    loadData,
+    codeAssistHasEligibleTier(loadData) ? codeAssistOwnTierIds(loadData) : 'any',
+  )
 }
 
 export function codeAssistOnboardingDecision(
@@ -1265,6 +1365,8 @@ async function _onboardUser(
     const text = await res.text().catch(() => '')
 
     if (!res.ok) {
+      const refused = _accountActionError(executor, res.status, text)
+      if (refused) throw refused
       const preview = text.trim().slice(0, 200)
       throw new Error(
         `Gemini Code Assist onboardUser failed (${res.status}): ${preview}`,
