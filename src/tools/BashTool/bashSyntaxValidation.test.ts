@@ -87,6 +87,34 @@ async function main(): Promise<void> {
     )
   })
 
+  // Over 8 KB: bash builds for Windows cut a longer -c argument, so the
+  // check judged a cut copy (see utils/shell/longCommand.ts).
+  const longBody = Array.from(
+    { length: 300 },
+    (_, i) => `echo 'line ${i} with "quotes" and $HOME'`,
+  ).join('\n')
+
+  await test('checks a long valid command whole', async () => {
+    const result = await validateBashSyntax(longBody)
+
+    assert(
+      result.ok,
+      `expected the long valid command to pass; got ${result.ok ? 'ok' : result.message}`,
+    )
+  })
+
+  await test('reports an error at the end of a long command where it is', async () => {
+    const result = await validateBashSyntax(`${longBody}\nif true; then echo never`)
+
+    assert(!result.ok, 'expected the long malformed command to fail validation')
+    const diagnostic = result.ok ? '' : result.diagnostic
+    // bash names the line; zsh's wording carries no line number.
+    assert(
+      !/\bline \d+/.test(diagnostic) || /\bline 30[12]\b/.test(diagnostic),
+      `expected the error at line 301-302; got ${diagnostic}`,
+    )
+  })
+
   console.log(`\n${passed} passed, ${failed} failed`)
   if (failed > 0) process.exit(1)
 }

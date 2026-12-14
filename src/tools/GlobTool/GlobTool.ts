@@ -8,13 +8,18 @@ import {
   suggestPathUnderCwd,
 } from '../../utils/file.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
-import { formatIgnoredNote, glob } from '../../utils/glob.js'
+import {
+  formatIgnoredNote,
+  glob,
+  type UnsortedMatches,
+} from '../../utils/glob.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { expandPath, toRelativePath } from '../../utils/path.js'
 import { checkReadPermissionForTool } from '../../utils/permissions/filesystem.js'
 import type { PermissionDecision } from '../../utils/permissions/PermissionResult.js'
 import { matchWildcardPattern } from '../../utils/permissions/shellRuleMatching.js'
 import { semanticBoolean } from '../../utils/semanticBoolean.js'
+import { plural } from '../../utils/stringUtils.js'
 import { DESCRIPTION, GLOB_TOOL_NAME } from './prompt.js'
 import {
   getToolUseSummary,
@@ -74,6 +79,12 @@ const outputSchema = lazySchema(() =>
       .describe(
         'Matches left out because ignore files exclude them, and where they are',
       ),
+    unsorted: z
+      .object({ afterSeconds: z.number(), complete: z.boolean() })
+      .optional()
+      .describe(
+        'Set when sorting by modification time ran past the time limit and the files are matches in the order found; complete when they are every match',
+      ),
   }),
 )
 type OutputSchema = ReturnType<typeof outputSchema>
@@ -121,6 +132,30 @@ export function formatGlobTruncationNotice(output: {
     )
   }
   return `(${shown}. Consider using a more specific path or pattern.)`
+}
+
+/**
+ * Header for files listed in the order found because sorting them by
+ * modification time ran past the time limit (see UnsortedMatches): whether
+ * they are every match, and if not, whether more are known to exist.
+ */
+export function formatUnsortedGlobNotice(output: {
+  numFiles: number
+  truncated: boolean
+  unsorted: UnsortedMatches
+}): string {
+  const { numFiles, truncated, unsorted } = output
+  const matches = plural(numFiles, 'match', 'matches')
+  const late = `sorting by modification time did not finish within ${unsorted.afterSeconds} seconds`
+  if (unsorted.complete) {
+    return `(Showing all ${numFiles} ${matches} in the order found: ${late}.)`
+  }
+  const narrow =
+    'Pass `path` to search one folder, or use a more specific pattern.'
+  if (truncated) {
+    return `(Showing the first ${numFiles} ${matches} found, in no particular order: ${late}, and more files match. ${narrow})`
+  }
+  return `(Showing the ${numFiles} ${matches} found before the search ran out of time, in no particular order: ${late}, so more files may match. ${narrow})`
 }
 
 export const GlobTool = buildTool({
@@ -224,15 +259,25 @@ export const GlobTool = buildTool({
     const start = Date.now()
     const appState = getAppState()
     const limit = globLimits?.maxResults ?? 100
-    const { files, truncated, total, shownEntries, totalEntries, ignored } =
-      await glob(
-        input.pattern,
-        GlobTool.getPath(input),
-        { limit, offset: 0 },
-        abortController.signal,
-        appState.toolPermissionContext,
-        { includeIgnored: input.include_ignored === true },
-      )
+    const {
+      files,
+      truncated,
+      total,
+      shownEntries,
+      totalEntries,
+      ignored,
+      unsorted,
+    } = await glob(
+      input.pattern,
+      GlobTool.getPath(input),
+      { limit, offset: 0 },
+      abortController.signal,
+      appState.toolPermissionContext,
+      {
+        includeIgnored: input.include_ignored === true,
+        firstMatchesOnTimeout: true,
+      },
+    )
     // Relativize paths under cwd to save tokens (same as GrepTool)
     const filenames = files.map(toRelativePath)
     const output: Output = {
@@ -252,14 +297,18 @@ export const GlobTool = buildTool({
           })),
         },
       }),
+      ...(unsorted && { unsorted }),
     }
     return {
       data: output,
     }
   },
   mapToolResultToToolResultBlockParam(output, toolUseID) {
-    // First line, so it survives when a large result is cut to a preview.
+    // First lines, so they survive when a large result is cut to a preview.
     const ignoredNote = formatIgnoredNote(output.ignored)
+    const unsortedNote = output.unsorted
+      ? formatUnsortedGlobNotice({ ...output, unsorted: output.unsorted })
+      : null
     if (output.filenames.length === 0) {
       return {
         tool_use_id: toolUseID,
@@ -274,8 +323,11 @@ export const GlobTool = buildTool({
       type: 'tool_result',
       content: [
         ...(ignoredNote ? [ignoredNote] : []),
+        ...(unsortedNote ? [unsortedNote] : []),
         ...output.filenames,
-        ...(output.truncated ? [formatGlobTruncationNotice(output)] : []),
+        ...(output.truncated && !unsortedNote
+          ? [formatGlobTruncationNotice(output)]
+          : []),
       ].join('\n'),
     }
   },

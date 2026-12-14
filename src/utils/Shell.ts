@@ -361,6 +361,9 @@ export async function exec(
   const shellArgs = isSandboxedPowerShell
     ? ['-c', commandString]
     : provider.getSpawnArgs(commandString)
+  const spawnEnv = isSandboxedPowerShell
+    ? undefined
+    : provider.getSpawnEnv?.(commandString)
   const envOverrides = await provider.getEnvironmentOverrides(command)
 
   // When onStdout is provided, use pipe mode: stdout flows through
@@ -422,6 +425,8 @@ export async function exec(
               CLAUDE_CODE_SESSION_ID: getSessionId(),
             }
           : {}),
+        // Last: the command itself when it travels in the environment.
+        ...spawnEnv,
       }, { sessionId: getSessionId(), agentModel: agentModelEnv }),
       cwd,
       stdio: usePipeMode

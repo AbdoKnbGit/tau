@@ -114,6 +114,30 @@ shellTest('a simple leading cd still persists its target', async () => {
   assertCwd(source)
 })
 
+// Over 8 KB: bash builds for Windows cut a longer command-line argument (see
+// src/utils/shell/longCommand.ts). Builtins only, so any bash or zsh runs it.
+const longScript = [
+  ': > long-output.txt',
+  ...Array.from({ length: 140 }, (_, i) =>
+    `printf '%s\\n' 'line ${i}: it'"'"'s "quoted", $HOME stays as written' >> long-output.txt`),
+  "while IFS= read -r line; do printf '%s\\n' \"$line\"; done > heredoc.txt <<'EOF'",
+  ...Array.from({ length: 40 }, (_, i) => `heredoc ${i}: 'single' "double" $not_expanded`),
+  'EOF',
+  'count() { n=0; while IFS= read -r line; do n=$((n + 1)); done < "$1"; printf %s "$n"; }',
+  'printf "lines=%s heredoc=%s carried=%s\\n" "$(count long-output.txt)" "$(count heredoc.txt)" "${TAU_SHELL_COMMAND-unset}"',
+].join('\n')
+
+shellTest('a command longer than one command-line argument passes the syntax check and runs whole', async () => {
+  assert.ok(longScript.length > 9_000, `the script is only ${longScript.length} characters`)
+  const ctx = context()
+  ctx.getAppState().toolPermissionContext.mode = 'bypassPermissions'
+  const result = await pipelineCall(`cd src && ${longScript}`, ctx)
+  assert.ok(!result.is_error, JSON.stringify(result).slice(0, 2_000))
+  assert.match(result.content, /lines=140 heredoc=40 carried=unset/)
+  // The final-directory capture that follows the command ran too.
+  assertCwd(source)
+})
+
 for (const mode of ['default', 'bypassPermissions']) {
   shellTest(`the full permission pipeline preserves an absolute cd (${mode})`, async () => {
     const ctx = context()

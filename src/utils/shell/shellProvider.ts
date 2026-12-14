@@ -28,6 +28,13 @@ export type ShellProvider = {
   getSpawnArgs(commandString: string): string[]
 
   /**
+   * Environment the spawn adds so the shell receives `commandString` along
+   * with getSpawnArgs, when that does not pass it as an argument (bash: a
+   * command too long for one, see longCommand.ts). Absent: nothing to add.
+   */
+  getSpawnEnv?(commandString: string): Record<string, string>
+
+  /**
    * Extra env vars for this shell type.
    * May perform async initialization (e.g., tmux socket setup for bash).
    */

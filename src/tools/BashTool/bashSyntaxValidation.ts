@@ -2,6 +2,7 @@ import { execFile, execFileSync } from 'child_process'
 import { accessSync, constants as fsConstants } from 'fs'
 import { errorMessage } from '../../utils/errors.js'
 import { getPlatform } from '../../utils/platform.js'
+import { MAX_SHELL_ARGUMENT_LENGTH } from '../../utils/shell/longCommand.js'
 import { which } from '../../utils/which.js'
 import { findGitBashPath } from '../../utils/windowsPaths.js'
 import { analyzeNativeShellCommand, type NativeShellAnalysis } from './nativeShellParser.js'
@@ -193,10 +194,14 @@ async function runNoExecSyntaxCheck(
   shellPath: string,
   command: string,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
+  // A command too long for one command-line argument (see longCommand.ts)
+  // is read as a script on stdin. Execution passes it in the environment
+  // instead, but -n only parses, so the eval that reads it there never runs.
+  const fromStdin = command.length > MAX_SHELL_ARGUMENT_LENGTH
   return new Promise(resolve => {
-    execFile(
+    const child = execFile(
       shellPath,
-      ['-n', '-c', command],
+      fromStdin ? ['-n'] : ['-n', '-c', command],
       {
         timeout: SYNTAX_CHECK_TIMEOUT_MS,
         windowsHide: true,
@@ -217,6 +222,12 @@ async function runNoExecSyntaxCheck(
         })
       },
     )
+    if (fromStdin) {
+      // The shell stops reading at the first syntax error; its verdict
+      // arrives through the callback either way.
+      child.stdin?.on('error', () => {})
+      child.stdin?.end(command)
+    }
   })
 }
 

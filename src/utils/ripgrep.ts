@@ -133,6 +133,18 @@ export class RipgrepTimeoutError extends Error {
   }
 }
 
+/**
+ * How long one buffered ripgrep run may take: CLAUDE_CODE_GLOB_TIMEOUT_SECONDS
+ * (whole seconds), else 20 seconds, or 60 under WSL, where file reads are
+ * 3-5x slower.
+ */
+export function getRipgrepTimeoutMs(): number {
+  const parsedSeconds =
+    parseInt(process.env.CLAUDE_CODE_GLOB_TIMEOUT_SECONDS || '', 10) || 0
+  if (parsedSeconds > 0) return parsedSeconds * 1000
+  return getPlatform() === 'wsl' ? 60_000 : 20_000
+}
+
 function ripGrepRaw(
   args: string[],
   target: string,
@@ -154,12 +166,7 @@ function ripGrepRaw(
   // Use single-threaded mode only if explicitly requested for this call's retry
   const threadArgs = singleThread ? ['-j', '1'] : []
   const fullArgs = [...rgArgs, ...threadArgs, ...args, target]
-  // Allow timeout to be configured via env var (in seconds), otherwise use platform defaults
-  // WSL has severe performance penalty for file reads (3-5x slower on WSL2)
-  const defaultTimeout = getPlatform() === 'wsl' ? 60_000 : 20_000
-  const parsedSeconds =
-    parseInt(process.env.CLAUDE_CODE_GLOB_TIMEOUT_SECONDS || '', 10) || 0
-  const timeout = parsedSeconds > 0 ? parsedSeconds * 1000 : defaultTimeout
+  const timeout = getRipgrepTimeoutMs()
 
   // For embedded ripgrep, use spawn with argv0 (execFile doesn't support argv0 properly)
   if (argv0) {
@@ -328,25 +335,38 @@ export async function ripGrepStream(
   target: string,
   abortSignal: AbortSignal,
   onLines: (lines: string[]) => void,
+  {
+    globsRelativeToTarget = false,
+  }: {
+    /** As for {@link ripGrep}: globs with a slash are anchored at `target`. */
+    globsRelativeToTarget?: boolean
+  } = {},
 ): Promise<void> {
   await ensureRipgrepReady(abortSignal)
+  const cwd = globsRelativeToTarget
+    ? await searchableDirectory(target)
+    : undefined
   const { rgPath, rgArgs, argv0 } = ripgrepCommand()
 
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(rgPath, [...rgArgs, ...args, target], {
+    const child = spawn(rgPath, [...rgArgs, ...args, cwd ? '.' : target], {
       argv0,
+      cwd,
       signal: abortSignal,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
     })
 
     const stripCR = (l: string) => (l.endsWith('\r') ? l.slice(0, -1) : l)
+    const toLine = cwd
+      ? (l: string) => rebaseDotPath(stripCR(l), cwd)
+      : stripCR
     let remainder = ''
     child.stdout?.on('data', (chunk: Buffer) => {
       const data = remainder + chunk.toString()
       const lines = data.split('\n')
       remainder = lines.pop() ?? ''
-      if (lines.length) onLines(lines.map(stripCR))
+      if (lines.length) onLines(lines.map(toLine))
     })
 
     // On Windows, both 'close' and 'error' can fire for the same process.
@@ -359,7 +379,7 @@ export async function ripGrepStream(
       if (abortSignal.aborted) return
       settled = true
       if (code === 0 || code === 1) {
-        if (remainder) onLines([stripCR(remainder)])
+        if (remainder) onLines([toLine(remainder)])
         resolve()
       } else {
         reject(new Error(`ripgrep exited with code ${code}`))
@@ -536,7 +556,7 @@ function ripGrepLines(
       if (isTimeout && lines.length === 0) {
         reject(
           new RipgrepTimeoutError(
-            `Ripgrep search timed out after ${getPlatform() === 'wsl' ? 60 : 20} seconds. The search may have matched files but did not complete in time. Try searching a more specific path or pattern.`,
+            `Ripgrep search timed out after ${getRipgrepTimeoutMs() / 1000} seconds. The search may have matched files but did not complete in time. Try searching a more specific path or pattern.`,
             lines,
           ),
         )

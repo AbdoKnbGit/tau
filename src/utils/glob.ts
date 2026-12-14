@@ -15,7 +15,13 @@ import { getFileReadIgnorePatterns } from './permissions/filesystem.js'
 import { readDenyExclusionGlobs } from './permissions/readDenyGlobs.js'
 import { getPlatform } from './platform.js'
 import { getGlobExclusionsForPluginCache } from './plugins/orphanedPluginFilter.js'
-import { getRipgrepMajorVersion, ripGrep } from './ripgrep.js'
+import {
+  getRipgrepMajorVersion,
+  getRipgrepTimeoutMs,
+  ripGrep,
+  RipgrepTimeoutError,
+  ripGrepStream,
+} from './ripgrep.js'
 import {
   fileNameFilterArgs,
   fileNameOnly,
@@ -116,23 +122,24 @@ const NAME_TYPE = 'taupattern'
  * pattern names is listed anyway. A file type is applied after the ignore
  * rules and never matches a directory, so it filters without overriding.
  * A pattern that only constrains the file name (`*.py`, `package.json`, or
- * either behind leading globstars) is exactly such a filter. Any other
- * pattern keeps its own --glob, and its results are kept only where a
- * type-filtered walk found the same file.
+ * either behind leading globstars) is exactly such a filter, and its one
+ * walk goes through `listSorted`. Any other pattern keeps its own --glob,
+ * and its results are kept only where a type-filtered walk found the same
+ * file.
  */
 async function listNotIgnored(
   pattern: string,
   walkArgs: string[],
   exclusions: string[],
   rg: (args: string[]) => Promise<string[]>,
+  listSorted: (args: string[]) => Promise<string[]>,
 ): Promise<string[]> {
   const name = fileNameOnly(pattern)
   if (name !== null) {
-    return rg([
+    return listSorted([
       ...walkArgs,
       ...fileNameFilterArgs(NAME_TYPE, [name]),
       ...exclusions,
-      '--sort=modified',
     ])
   }
   // Every match's name matches the pattern's last segment, so filtering on
@@ -222,24 +229,98 @@ export function formatIgnoredNote(
   return `(Left out ${ignored.count} ${single ? one : many} excluded by .gitignore/.ignore rules: ${where.join(', ')}. Pass include_ignored: true to include ${single ? 'it' : 'them'}.)`
 }
 
+/** A listing that ran past the search time limit before it could be sorted. */
+export type UnsortedMatches = {
+  /** The time limit, in seconds. */
+  afterSeconds: number
+  /** The walk reached the end of the tree, so the files are every match. */
+  complete: boolean
+}
+
+/**
+ * Up to `max` matches of a walk, in the order ripgrep finds them, for at most
+ * `budgetMs`. A sorted walk prints nothing until it has visited the whole
+ * tree; an unsorted one prints each match as it finds it, so on a tree too
+ * large to sort in time it still has matches to show. A failed walk keeps
+ * what it found; only an abort of `abortSignal` is thrown.
+ */
+async function firstMatches(
+  args: string[],
+  searchDir: string,
+  max: number,
+  budgetMs: number,
+  abortSignal: AbortSignal,
+): Promise<{ paths: string[]; complete: boolean }> {
+  const paths: string[] = []
+  const stop = new AbortController()
+  const halt = () => stop.abort()
+  abortSignal.addEventListener('abort', halt, { once: true })
+  const timer = setTimeout(halt, budgetMs)
+  // Settles on a stop even if rg exited before the stop reached it.
+  const stopped = new Promise<false>(resolve => {
+    stop.signal.addEventListener('abort', () => resolve(false), { once: true })
+  })
+  try {
+    const ended = await Promise.race([
+      ripGrepStream(
+        args,
+        searchDir,
+        stop.signal,
+        lines => {
+          for (const line of lines) {
+            if (stop.signal.aborted || paths.length === max) break
+            if (line) paths.push(line)
+          }
+          if (paths.length === max) halt()
+        },
+        { globsRelativeToTarget: true },
+      ).then(
+        () => true,
+        () => false,
+      ),
+      stopped,
+    ])
+    abortSignal.throwIfAborted()
+    return { paths, complete: ended && paths.length < max }
+  } finally {
+    clearTimeout(timer)
+    abortSignal.removeEventListener('abort', halt)
+  }
+}
+
 export async function glob(
   filePattern: string,
   cwd: string,
   { limit, offset }: { limit: number; offset: number },
   abortSignal: AbortSignal,
   toolPermissionContext: ToolPermissionContext,
-  { includeIgnored = false }: { includeIgnored?: boolean } = {},
+  {
+    includeIgnored = false,
+    firstMatchesOnTimeout = false,
+  }: {
+    includeIgnored?: boolean
+    /**
+     * When the sorted listing times out, answer with the first matches an
+     * unsorted walk finds (see {@link UnsortedMatches}) instead of throwing.
+     * Only a listing made by one walk can: a file-name pattern, or one that
+     * includes ignored files. A path pattern lists the files two walks
+     * share, which needs both whole, so it still throws.
+     */
+    firstMatchesOnTimeout?: boolean
+  } = {},
 ): Promise<{
   files: string[]
   truncated: boolean
-  /** Total matches before the page slice. */
-  total: number
+  /** Total matches before the page slice. Absent when a walk cut short cannot know it. */
+  total?: number
   /** Distinct top-level entries in the returned page. Set only when truncated. */
   shownEntries?: number
   /** Distinct top-level entries across every match. Set only when truncated. */
   totalEntries?: number
   /** Matches left out by ignore files. Absent when they are included. */
   ignored?: IgnoredMatches
+  /** Set when the files come from an unsorted walk after the sorted listing timed out. */
+  unsorted?: UnsortedMatches
 }> {
   let searchDir = cwd
   let searchPattern = filePattern
@@ -296,10 +377,43 @@ export async function glob(
   const rg = (args: string[]) =>
     ripGrep(args, searchDir, abortSignal, { globsRelativeToTarget: true })
 
+  // One walk's matches, oldest first; with firstMatchesOnTimeout, the first
+  // ones found when sorting them all runs past the time limit, noted in
+  // `listing.unsorted`.
+  const listing: { unsorted?: UnsortedMatches } = {}
+  const listSorted = async (args: string[]): Promise<string[]> => {
+    try {
+      return await rg([...args, '--sort=modified'])
+    } catch (error) {
+      if (
+        !firstMatchesOnTimeout ||
+        !(error instanceof RipgrepTimeoutError) ||
+        abortSignal.aborted
+      ) {
+        throw error
+      }
+      const timeoutMs = getRipgrepTimeoutMs()
+      // One past the page tells "more match" apart from "these are all".
+      const first = await firstMatches(
+        args,
+        searchDir,
+        offset + limit + 1,
+        timeoutMs / 4,
+        abortSignal,
+      )
+      if (first.paths.length === 0 && !first.complete) throw error
+      listing.unsorted = {
+        afterSeconds: timeoutMs / 1000,
+        complete: first.complete,
+      }
+      return first.paths
+    }
+  }
+
   let allPaths: string[]
   let ignored: IgnoredMatches | undefined
   if (includeIgnored || isEnvTruthy(process.env.CLAUDE_CODE_GLOB_NO_IGNORE)) {
-    allPaths = await rg([...everyMatch, '--sort=modified'])
+    allPaths = await listSorted(everyMatch)
   } else {
     // Counting what the ignore files leave out runs alongside the listing.
     // It is unsorted, so it costs less than the one sorted walk over every
@@ -318,16 +432,22 @@ export async function glob(
       [...base, ...ignoreArgs],
       exclusions,
       rg,
+      listSorted,
     )
-    const every = await counted
-    if ('paths' in every) {
-      ignored = summarizeIgnored(every.paths, allPaths, searchDir)
-    } else {
-      abortSignal.throwIfAborted()
-      logForDebugging(`Glob: counting ignored matches failed: ${every.error}`)
-      ignored = { count: null, places: [], morePlaces: 0 }
+    // A listing cut short has no whole set to compare the count with.
+    if (!listing.unsorted) {
+      const every = await counted
+      if ('paths' in every) {
+        ignored = summarizeIgnored(every.paths, allPaths, searchDir)
+      } else {
+        abortSignal.throwIfAborted()
+        logForDebugging(`Glob: counting ignored matches failed: ${every.error}`)
+        ignored = { count: null, places: [], morePlaces: 0 }
+      }
     }
   }
+
+  const { unsorted } = listing
 
   // ripgrep returns relative paths, convert to absolute
   const absolutePaths = allPaths.map(p =>
@@ -343,9 +463,10 @@ export async function glob(
   // and sorts to the front. Without the spread, a page drawn from one folder
   // reads as if it represented the whole result. One pass over an array that
   // is already materialized, so this adds no I/O and only runs when truncated.
+  // A walk cut short has no whole result to compare the page with.
   let shownEntries: number | undefined
   let totalEntries: number | undefined
-  if (truncated) {
+  if (truncated && !unsorted) {
     const all = new Set<string>()
     for (const p of absolutePaths) all.add(topLevelEntry(p, searchDir))
     const shown = new Set<string>()
@@ -357,9 +478,10 @@ export async function glob(
   return {
     files,
     truncated,
-    total: absolutePaths.length,
+    ...((!unsorted || unsorted.complete) && { total: absolutePaths.length }),
     ...(shownEntries !== undefined && { shownEntries }),
     ...(totalEntries !== undefined && { totalEntries }),
     ...(ignored && { ignored }),
+    ...(unsorted && { unsorted }),
   }
 }

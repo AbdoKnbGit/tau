@@ -58,7 +58,7 @@ async function loadSearchTools() {
         export { GrepTool } from './src/tools/GrepTool/GrepTool.ts';
         export { GlobTool } from './src/tools/GlobTool/GlobTool.ts';
         export { VisualDesignAuditTool } from './src/tools/VisualDesignAuditTool/VisualDesignAuditTool.ts';
-        export { ripGrep, ripgrepCommand, getRipgrepMajorVersion } from './src/utils/ripgrep.ts';
+        export { ripGrep, ripGrepStream, ripgrepCommand, getRipgrepMajorVersion } from './src/utils/ripgrep.ts';
         export { glob, formatIgnoredNote } from './src/utils/glob.ts';
         export { listProjectFiles, foldersWithProjectFiles } from './src/utils/projectFiles.ts';
         export { readDenyExclusionGlobs } from './src/utils/permissions/readDenyGlobs.ts';
@@ -614,6 +614,19 @@ describe('GrepTool with real ripgrep', () => {
     expect(names((await globIn(root, '././src/*.ts', { includeIgnored: true })).files)).toEqual(['src/a.ts'])
   })
 
+  test('a streamed walk anchors globs at the folder and prints paths like a buffered one', async () => {
+    await file('src/a.ts')
+    await file('src/sub/b.ts')
+    await file('pkg/src/c.ts')
+    const args = ['--files', '--glob', 'src/*.ts']
+    const options = { globsRelativeToTarget: true }
+    const buffered = await tools.ripGrep(args, root, new AbortController().signal, options)
+    const streamed: string[] = []
+    await tools.ripGrepStream(args, root, new AbortController().signal, (lines: string[]) => streamed.push(...lines), options)
+    expect(streamed.sort()).toEqual(buffered.sort())
+    expect(names(streamed)).toEqual(['src/a.ts'])
+  })
+
   test('the project walk honours ignore files, skips VCS metadata, and never names a folder', async () => {
     await file('.venv/.gitignore', '*\n')
     await file('.venv/Lib/site-packages/pkg/mod.py')
@@ -761,6 +774,22 @@ describe('GrepTool with real ripgrep', () => {
     expect(tools.formatIgnoredNote({ count: null, places: [], morePlaces: 0 }))
       .toBe('(Matches excluded by .gitignore/.ignore rules are left out, and counting them failed. Pass include_ignored: true to include them.)')
     expect(tools.GlobTool.inputSchema.parse({ pattern: '*.py', include_ignored: 'true' }).include_ignored).toBe(true)
+  })
+
+  test('a Glob listing cut short leads with how far it got and in what order', () => {
+    const content = (output: Record<string, unknown>) => tools.GlobTool.mapToolResultToToolResultBlockParam(
+      { durationMs: 1, numFiles: 2, filenames: ['a.ts', 'b.ts'], truncated: false, ...output }, 'id').content
+    const narrow = 'Pass `path` to search one folder, or use a more specific pattern.'
+    expect(content({ unsorted: { afterSeconds: 20, complete: true } })).toBe(
+      '(Showing all 2 matches in the order found: sorting by modification time did not finish within 20 seconds.)\na.ts\nb.ts')
+    expect(content({ truncated: true, unsorted: { afterSeconds: 20, complete: false } })).toBe(
+      `(Showing the first 2 matches found, in no particular order: sorting by modification time did not finish within 20 seconds, and more files match. ${narrow})\na.ts\nb.ts`)
+    expect(content({ unsorted: { afterSeconds: 60, complete: false } })).toBe(
+      `(Showing the 2 matches found before the search ran out of time, in no particular order: sorting by modification time did not finish within 60 seconds, so more files may match. ${narrow})\na.ts\nb.ts`)
+    expect(content({ numFiles: 1, filenames: ['a.ts'], unsorted: { afterSeconds: 20, complete: true } }))
+      .toBe('(Showing all 1 match in the order found: sorting by modification time did not finish within 20 seconds.)\na.ts')
+    // A sorted listing reads as before.
+    expect(content({ truncated: true, total: 3 })).toBe('a.ts\nb.ts\n(Showing 2 of 3 matches. Consider using a more specific path or pattern.)')
   })
 
   test('the Glob tool passes include_ignored through', async () => {

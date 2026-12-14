@@ -21,6 +21,7 @@ import {
   hasTmuxToolBeenUsed,
 } from '../tmuxSocket.js'
 import { windowsPathToPosixPath } from '../windowsPaths.js'
+import { shellCommandTransport } from './longCommand.js'
 import type { ShellProvider } from './shellProvider.js'
 
 /**
@@ -204,7 +205,11 @@ export async function createBashShellProvider(
       } else {
         logForDebugging('Spawning shell without login (-l flag skipped)')
       }
-      return ['-c', commandString]
+      return shellCommandTransport(commandString).args
+    },
+
+    getSpawnEnv(commandString: string): Record<string, string> {
+      return shellCommandTransport(commandString).env
     },
 
     async getEnvironmentOverrides(
