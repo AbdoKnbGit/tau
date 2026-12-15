@@ -1,15 +1,16 @@
 import type { AnthropicMessage } from './base_provider.js'
 
+/** Token counts a usage report states; a field it leaves out stays undefined. */
 type Counts = { input?: number; output?: number; read?: number; write?: number }
 type RecordValue = Record<string, unknown>
 
-/** Alpha emits per-step usage (including raw upstream fields), then totals
- * which may omit those fields. Keep both without counting a step twice. */
+/** A stream can report usage per step (including raw upstream fields), then
+ * totals which may omit those fields. Keep both without counting a step twice. */
 export class CommandCodeUsageAccumulator {
   private steps: Counts = {}
 
   addStep(usage: unknown): void {
-    const counts = readUsage(usage)
+    const counts = readCommandCodeUsage(usage)
     for (const key of ['input', 'output', 'read', 'write'] as const) {
       if (counts[key] !== undefined) {
         this.steps[key] = (this.steps[key] ?? 0) + counts[key]!
@@ -18,7 +19,7 @@ export class CommandCodeUsageAccumulator {
   }
 
   finish(...usage: unknown[]): AnthropicMessage['usage'] {
-    const sources = [...usage.map(readUsage), this.steps]
+    const sources = [...usage.map(readCommandCodeUsage), this.steps]
     const input = firstCount(...sources.map(value => value.input)) ?? 0
     const output = firstCount(...sources.map(value => value.output)) ?? 0
     // A normalized zero must not mask an explicit upstream cache count.
@@ -34,7 +35,12 @@ export class CommandCodeUsageAccumulator {
   }
 }
 
-function readUsage(value: unknown): Counts {
+/**
+ * One usage report in Tau's terms, whichever names the upstream used: `input`
+ * is the whole prompt (cached tokens included), `read` and `write` the cached
+ * part. Fields the report does not state are left undefined.
+ */
+export function readCommandCodeUsage(value: unknown): Counts {
   if (!isRecord(value)) return {}
   const raw = isRecord(value.raw) ? value.raw : undefined
   const sources = [value, raw, raw?.usage, value.usageMetadata].filter(isRecord)

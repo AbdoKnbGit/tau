@@ -10,7 +10,7 @@ Tau ships **30 selectable native provider adapters**. Each speaks the provider's
 | OpenRouter | Would use this full-time if the bills didn't care |
 | Vercel AI Gateway | OpenAI-compatible AI Gateway with saved API-key login, live model browsing, automatic cache controls, and usage checks |
 | Requesty | OpenAI-compatible router with saved API-key login, live model browsing, automatic cache controls, and organization usage checks |
-| Command Code | 1 euro plan with a solid model pool for budget work, including Kimi 2.6, Qwen 3.7, and MiniMax 3 |
+| Command Code | Command Code's Provider API: each model on the route Command Code lists for it (Claude on Messages, the rest on Responses or Chat Completions), with the session's prompt-cache key. Needs a plan that includes API access (GOAT, Pro, Max or Team) or pay-as-you-go credits; the $1 Go plan works only in Command Code's own apps |
 | AgentRouter | Multi-provider router with native adapter and saved login |
 | Model Router | Hidden compatibility provider for lxg2it Model Router. Backend support remains wired, but it is not shown in the default provider/model pickers |
 | Mistral AI | Direct Mistral and Devstral models with a generous free-trial API that is great for testing agent work |

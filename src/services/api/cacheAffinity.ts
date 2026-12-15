@@ -32,6 +32,9 @@ const STABLE_REQUEST_SESSION_PROVIDERS = new Set<string>([
   // Cline lane sends this id there so the gateway sees one task per session.
   'cline',
   'clinepass',
+  // Command Code's Responses route forwards this id as `prompt_cache_key`,
+  // which keeps each turn on the upstream cache that holds its prefix.
+  'commandcode',
   // xAI caches per server. This id is both `prompt_cache_key` and the
   // `x-grok-conv-id` header, which pin a conversation to the server holding
   // its cache, and it keys the lane's frozen environment block.

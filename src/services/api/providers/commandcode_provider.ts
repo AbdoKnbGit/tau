@@ -1,7 +1,24 @@
+/**
+ * Command Code through its documented Provider API
+ * (https://commandcode.ai/docs/provider). Each model goes to the route
+ * Command Code's model list names for it (`supported_endpoints`):
+ *
+ *   /messages          Claude, on the Anthropic Messages wire
+ *   /responses         OpenAI's models and most open models, on the OpenAI
+ *                      Responses wire, with `prompt_cache_key` set to the
+ *                      conversation: Command Code forwards that key to the
+ *                      upstream cache on this route and ignores it on chat
+ *   /chat/completions  every other model
+ *
+ * A request carries the key as `Authorization: Bearer`, plus Command Code's
+ * documented `x-cmd-zdr: 1` when the user opts in to zero data retention
+ * (CMD_ZDR=1). Nothing else: no Command Code CLI identity and no project
+ * envelope. `/alpha/generate` is the internal route of Command Code's own
+ * apps; since 2026-12-15 it refuses other clients with 403. An account whose
+ * plan has no API access (the Go plan) gets `403 upgrade_required` on every
+ * route here, and Tau says so instead of trying another route.
+ */
 import { randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
-import { arch, platform } from 'node:os'
 import {
   buildProviderStreamResult,
   type AnthropicContentBlock,
@@ -17,7 +34,11 @@ import {
   type SystemBlock,
 } from './base_provider.js'
 import { OpenAIProvider } from './openai_provider.js'
-import { CommandCodeUsageAccumulator } from './commandcode_usage.js'
+import type {
+  OpenAIChatCompletion,
+  OpenAIChatCompletionChunk,
+} from '../adapters/openai_to_anthropic.js'
+import { readCommandCodeUsage } from './commandcode_usage.js'
 import { getProviderModelSet } from '../../../utils/model/configs.js'
 import {
   commandCodeAnthropicBudgetForEffort,
@@ -26,26 +47,28 @@ import {
   inferCommandCodeUpstreamProvider,
   isCommandCodeClaudeModel,
   supportsCommandCodeEffortSelection,
+  type CommandCodeWireEffort,
 } from '../../../utils/model/commandCodeThinking.js'
 import { getCommandCodeCatalogContextWindow } from '../../../utils/model/commandCodeCatalog.js'
 import {
   commandCodeRegistryContextWindow,
+  commandCodeRegistryEndpoints,
   recordCommandCodeCatalog,
 } from '../../../utils/model/commandCodeRegistry.js'
 import { getSessionId } from '../../../bootstrap/state.js'
-import { foldersWithProjectFiles } from '../../../utils/projectFiles.js'
+import { toCodexToolParameters } from '../../../lanes/codex/tool_schema.js'
+import { OpenCodeResponsesStream } from '../../../lanes/openai-compat/opencode_responses.js'
+import { isOpenAIReasoningModel } from '../../../lanes/openai-compat/opencode_anthropic_route.js'
+import { readSseDataPayloads } from '../../../lanes/openai-compat/sse_payloads.js'
 import { isMediaBlock } from '../../../lanes/shared/media_blocks.js'
 import { prefetchMediaText, renderMediaForTextLane } from '../../../lanes/shared/media_extract.js'
 import { decideImageSupport, prepareImageSupport } from '../../../lanes/shared/vision_capability.js'
 import { ProviderHttpError } from '../transport_error.js'
 
-const COMMAND_CODE_API_BASE_URL = 'https://api.commandcode.ai'
-const COMMAND_CODE_PROVIDER_BASE_URL = `${COMMAND_CODE_API_BASE_URL}/provider/v1`
-const COMMAND_CODE_ALPHA_GENERATE_PATH = '/alpha/generate'
-const COMMAND_CODE_CLI_VERSION = process.env.COMMAND_CODE_CLI_VERSION ?? '0.32.2'
-const COMMAND_CODE_CACHE_CONTROL = { type: 'ephemeral' } as const
+const COMMAND_CODE_PROVIDER_BASE_URL = 'https://api.commandcode.ai/provider/v1'
 // Overflow wording relayed from the upstreams: the OpenRouter transformer's
-// markers (another router), plus the Kimi/MiniMax and Qwen phrasings.
+// markers (another router), the Kimi/MiniMax and Qwen phrasings, and OpenAI's
+// Responses wording.
 const COMMAND_CODE_CONTEXT_EXCEEDED_MARKERS = [
   'context length',
   'context_length_exceeded',
@@ -53,11 +76,19 @@ const COMMAND_CODE_CONTEXT_EXCEEDED_MARKERS = [
   'maximum context',
   'exceeded model token limit',
   'range of input length',
+  'exceeds the context window',
 ] as const
-const commandCodeEnvironmentContextBySession = new Map<string, Promise<Record<string, unknown>>>()
-let fallbackCommandCodeAlphaSessionId: string | null = null
 
-const COMMAND_CODE_NATIVE_MODEL_IDS = [
+const COMMAND_CODE_API_ACCESS_MESSAGE =
+  'Command Code API error 403 (upgrade_required): this account has no Provider API access.\n'
+  + "The Go plan works only in Command Code's own apps. Tau needs a plan that includes API access "
+  + '(GOAT, Pro, Max or Team) or pay-as-you-go credits. If you changed accounts, run /login again. '
+  + 'See https://commandcode.ai/docs/provider.'
+const COMMAND_CODE_MODEL_NOT_IN_PLAN_MESSAGE =
+  'Command Code API error 403 (MODEL_NOT_IN_PLAN): your plan does not include this model.\n'
+  + 'Pick another model with /model, or check which models your plan includes in Command Code.'
+
+const COMMAND_CODE_OPEN_MODEL_IDS = [
   'moonshotai/Kimi-K3',
   'moonshotai/Kimi-K2.6',
   'moonshotai/Kimi-K2.5',
@@ -74,7 +105,7 @@ const COMMAND_CODE_NATIVE_MODEL_IDS = [
 ] as const
 
 const COMMAND_CODE_FALLBACK_MODEL_IDS = [
-  ...COMMAND_CODE_NATIVE_MODEL_IDS,
+  ...COMMAND_CODE_OPEN_MODEL_IDS,
   'gpt-5.6-luna',
   'gpt-6-luna',
   'gpt-5.3-codex',
@@ -84,26 +115,44 @@ const COMMAND_CODE_FALLBACK_MODEL_IDS = [
   'claude-haiku-4-5',
 ] as const
 
+/**
+ * Per-model fixes for the Responses route, each one seen failing live there.
+ * GLM-5.3 rejects an input item without `type: "message"`; it and Mistral
+ * Large 4 reject `reasoning.effort: "none"`, so Off sends no reasoning setting.
+ */
+const COMMAND_CODE_RESPONSES_REPAIRS: Readonly<Record<string, { messageItemType?: true; dropNoneEffort?: true }>> = {
+  'zai-org/glm-5.3': { messageItemType: true, dropNoneEffort: true },
+  'mistral/mistral-large-4': { dropNoneEffort: true },
+}
+
 type RawCommandCodeModel = Record<string, unknown>
-type CommandCodeAlphaEvent = Record<string, unknown>
+type CommandCodeWire = 'messages' | 'responses' | 'chat'
+type ChatUsage = NonNullable<OpenAIChatCompletionChunk['usage']>
+
+let fallbackCommandCodeSessionId: string | null = null
+
+/**
+ * Each model's route, decided at its first request and kept for the process.
+ * A catalog that arrives mid-conversation must not move the conversation to a
+ * route whose request shape misses the cache the earlier turns built.
+ */
+const commandCodeWires = new Map<string, CommandCodeWire>()
 
 export class CommandCodeProvider extends OpenAIProvider {
   readonly name = 'commandcode'
-  private readonly alphaBaseUrl: string
 
   constructor(config: ProviderConfig) {
-    const providerBaseUrl = normalizeCommandCodeBaseUrl(config.baseUrl)
     super({
       ...config,
-      baseUrl: providerBaseUrl,
+      baseUrl: normalizeCommandCodeBaseUrl(config.baseUrl),
     })
-    this.preserveCacheControl = true
-    this.alphaBaseUrl = normalizeCommandCodeAlphaBaseUrl(
-      process.env.COMMANDCODE_API_URL
-      ?? process.env.COMMANDCODE_ALPHA_BASE_URL
-      ?? process.env.COMMAND_CODE_ALPHA_BASE_URL
-      ?? providerBaseUrl,
-    )
+    // The whole system prompt and tool list, as on the other open-model
+    // lanes. The base class trims both, which is meant for small local models.
+    this.optimizePayload = false
+  }
+
+  protected override _headers(model?: string): Record<string, string> {
+    return { ...super._headers(model), ...commandCodeZdrHeaders() }
   }
 
   protected override finalizeChatCompletionsBody(
@@ -114,45 +163,60 @@ export class CommandCodeProvider extends OpenAIProvider {
     else delete body.reasoning_effort
   }
 
+  protected override transformChatCompletionStream(
+    stream: AsyncIterable<OpenAIChatCompletionChunk>,
+    _params: ProviderRequestParams,
+  ): AsyncIterable<OpenAIChatCompletionChunk> {
+    return withCommandCodeChatUsage(stream)
+  }
+
+  protected override transformChatCompletionResponse(
+    response: OpenAIChatCompletion,
+    _params: ProviderRequestParams,
+  ): OpenAIChatCompletion {
+    return response.usage
+      ? { ...response, usage: commandCodeChatUsage(response.usage) as OpenAIChatCompletion['usage'] }
+      : response
+  }
+
   async stream(params: ProviderRequestParams): Promise<ProviderStreamResult> {
     const model = this.resolveModel(params.model)
-    if (isCommandCodeClaudeModel(model)) {
-      return this._streamAnthropicMessages(params, model)
-    }
-    if (isCommandCodeNativeAlphaModel(model)) {
-      return this._streamAlphaGenerate({ ...params, model }, model)
-    }
-    return super.stream(params)
+    const wire = commandCodeWireForModel(model)
+    if (wire === 'messages') return this._streamAnthropicMessages(params, model)
+    if (wire === 'responses') return this._streamCommandCodeResponses(params, model)
+    return super.stream(await this._chatParams(params, model))
   }
 
   async create(params: ProviderRequestParams): Promise<AnthropicMessage> {
     const model = this.resolveModel(params.model)
-    if (isCommandCodeClaudeModel(model)) {
-      return this._createAnthropicMessage(params, model)
-    }
-    if (isCommandCodeNativeAlphaModel(model)) {
-      return this._createAlphaGenerate({ ...params, model }, model)
-    }
-    return super.create(params)
+    const wire = commandCodeWireForModel(model)
+    if (wire === 'messages') return this._createAnthropicMessage(params, model)
+    if (wire === 'responses') return collectCommandCodeMessage(await this._streamCommandCodeResponses(params, model))
+    return super.create(await this._chatParams(params, model))
   }
 
   async listModels(): Promise<ModelInfo[]> {
     try {
       // The client view is the catalog Command Code's own CLI reads: the
       // /models rows plus hidden ones, each with its prices, image input and
-      // aliases. The picker keeps to the rows /models lists.
-      let response = await this._fetchModels('?view=client')
-      const isCatalog = response.ok
-      if (!response.ok) {
+      // aliases. Only the plain list names the routes each model answers on,
+      // so both are read and the routes joined onto the client rows. The
+      // picker keeps to the rows /models lists.
+      const [client, plain] = await Promise.all([
+        this._fetchModelRows('?view=client'),
         // A gateway in front of Command Code may serve only the plain list.
-        await response.body?.cancel()
-        response = await this._fetchModels('')
-      }
-      if (response.ok) {
-        const rawModels = extractModelRows(await response.json())
-        if (isCatalog) recordCommandCodeCatalog(rawModels)
-        const models = rawModels
+        this._fetchModelRows(''),
+      ])
+      if (client) {
+        const rows = withCommandCodeRoutes(client, plain)
+        recordCommandCodeCatalog(rows)
+        const models = rows
           .filter(raw => raw.hidden !== true)
+          .map(toCommandCodeModelInfo)
+          .filter((model): model is ModelInfo => model !== null)
+        if (models.length > 0) return mergeCommandCodeModels(models)
+      } else if (plain) {
+        const models = plain
           .map(toCommandCodeModelInfo)
           .filter((model): model is ModelInfo => model !== null)
         if (models.length > 0) return mergeCommandCodeModels(models)
@@ -164,11 +228,20 @@ export class CommandCodeProvider extends OpenAIProvider {
     return fallbackModels()
   }
 
-  private _fetchModels(query: string): Promise<Response> {
-    return fetch(`${this.baseUrl}/models${query}`, {
-      headers: this._headers(),
-      signal: AbortSignal.timeout(8_000),
-    })
+  private async _fetchModelRows(query: string): Promise<RawCommandCodeModel[] | null> {
+    try {
+      const response = await fetch(`${this.baseUrl}/models${query}`, {
+        headers: this._headers(),
+        signal: AbortSignal.timeout(8_000),
+      })
+      if (!response.ok) {
+        await response.body?.cancel()
+        return null
+      }
+      return extractModelRows(await response.json())
+    } catch {
+      return null
+    }
   }
 
   resolveModel(model: string): string {
@@ -190,34 +263,65 @@ export class CommandCodeProvider extends OpenAIProvider {
   protected formatAPIError(status: number, body: string, headers?: Headers): Error {
     const detail = extractErrorDetail(body)
     if (status === 403 && /upgrade_required|pro plan|pro or higher/i.test(detail)) {
-      return new Error(
-        'Command Code API error: this endpoint requires a higher Command Code plan.\n'
-        + `${detail || 'Switch to a Go-plan model from /models, or upgrade your Command Code plan.'}`,
-      )
+      return new ProviderHttpError(this.name, status, body, headers, COMMAND_CODE_API_ACCESS_MESSAGE)
+    }
+    if (status === 403 && /MODEL_NOT_IN_PLAN/.test(detail)) {
+      return new ProviderHttpError(this.name, status, body, headers, COMMAND_CODE_MODEL_NOT_IN_PLAN_MESSAGE)
+    }
+    if (/insufficient credits/i.test(detail)) {
+      return new ProviderHttpError(this.name, status, body, headers,
+        `Command Code API error ${status}: the account has no credits for this request.\n`
+        + 'Add credits, or a plan that includes API access (GOAT, Pro, Max or Team), in Command Code Studio, then retry.')
     }
     if (isCommandCodeContextOverflow(detail)) {
       return new ProviderHttpError(this.name, status, body, headers,
         `Prompt is too long (commandcode ${status}): ${detail}`)
     }
     if (status === 400 && /wrong endpoint|\/messages|chat\/completions|unsupported_model/i.test(detail)) {
-      return new Error(
+      return new ProviderHttpError(this.name, status, body, headers,
         'Command Code API error: the selected model must use the matching Command Code endpoint.\n'
-        + `${detail || 'Claude models use /provider/v1/messages; GPT models use /provider/v1/chat/completions; Command Code pool models use /alpha/generate.'}`,
-      )
+        + `${detail || 'Claude models use /provider/v1/messages; other models use /provider/v1/responses or /provider/v1/chat/completions, as /provider/v1/models lists for each.'}`)
     }
     return super.formatAPIError(status, body, headers)
   }
 
-  private async _streamAlphaGenerate(
+  /**
+   * Fetch the text that stands in for each attachment the model will not get
+   * as it is (a document's OCR, an image's description for a model that cannot
+   * see), and say whether this model gets images as image parts. Asked only
+   * once an image is present, then frozen like every lane's answer.
+   */
+  private async _imageSupport(params: ProviderRequestParams, model: string): Promise<boolean> {
+    if (!params.messages.some(carriesMedia)) return false
+    let imageSupport: boolean | undefined
+    const canSeeImages = (): boolean => (imageSupport ??= decideImageSupport(this.name, model))
+    await prepareImageSupport(this.name, model, params.messages, params.signal)
+    await prefetchMediaText(params.messages, {
+      includeImages: () => !canSeeImages(),
+      signal: params.signal,
+    })
+    return params.messages.some(carriesImage) && canSeeImages()
+  }
+
+  private async _chatParams(
+    params: ProviderRequestParams,
+    model: string,
+  ): Promise<ProviderRequestParams> {
+    const canSeeImages = await this._imageSupport(params, model)
+    const messages = commandCodeChatMedia(params.messages, canSeeImages)
+    return messages === params.messages ? params : { ...params, messages }
+  }
+
+  private async _streamCommandCodeResponses(
     params: ProviderRequestParams,
     model: string,
   ): Promise<ProviderStreamResult> {
+    const body = await this._commandCodeResponsesBody(params, model)
     const ac = new AbortController()
-    const alphaSessionId = commandCodeAlphaSessionId()
-    const response = await fetch(this._alphaGenerateUrl(), {
+    const response = await fetch(`${this.baseUrl}/responses`, {
       method: 'POST',
-      headers: this._alphaHeaders(alphaSessionId),
-      body: JSON.stringify(await this._alphaBody(params, model, alphaSessionId)),
+      headers: this._headers(model),
+      body: JSON.stringify(body),
       signal: ac.signal,
     })
 
@@ -227,250 +331,58 @@ export class CommandCodeProvider extends OpenAIProvider {
     }
 
     if (!response.body) {
-      throw new Error('Command Code returned no response body for alpha streaming request')
+      throw new Error('Command Code returned no response body for streaming request')
     }
 
     this._extractRateLimits(response.headers)
-    return buildProviderStreamResult(this._parseAlphaGenerateStream(response.body, model), ac)
+    return buildProviderStreamResult(parseCommandCodeResponsesStream(response.body, model), ac)
   }
 
-  private async _createAlphaGenerate(
+  /**
+   * The Responses body, the way a client known to work on every model of this
+   * route sends it: the system prompt as the first input item with role
+   * `system`, `store: false`, and the conversation's session as
+   * `prompt_cache_key`, which keeps every turn on the upstream cache that
+   * holds its prefix. Reasoning is not replayed, so the input prefix stays
+   * the same from turn to turn.
+   */
+  private async _commandCodeResponsesBody(
     params: ProviderRequestParams,
     model: string,
-  ): Promise<AnthropicMessage> {
-    const alphaSessionId = commandCodeAlphaSessionId()
-    const response = await fetch(this._alphaGenerateUrl(), {
-      method: 'POST',
-      headers: this._alphaHeaders(alphaSessionId),
-      body: JSON.stringify(await this._alphaBody(params, model, alphaSessionId)),
-    })
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '')
-      throw this.formatAPIError(response.status, errText, response.headers)
-    }
-
-    if (!response.body) {
-      throw new Error('Command Code returned no response body for alpha request')
-    }
-
-    this._extractRateLimits(response.headers)
-    return collectAlphaMessage(this._parseAlphaGenerateStream(response.body, model), model)
-  }
-
-  private _alphaGenerateUrl(): string {
-    return `${this.alphaBaseUrl}${COMMAND_CODE_ALPHA_GENERATE_PATH}`
-  }
-
-  private _alphaHeaders(alphaSessionId: string): Record<string, string> {
-    return {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${this.apiKey}`,
-      'x-cli-environment': 'production',
-      'x-command-code-version': COMMAND_CODE_CLI_VERSION,
-      'x-co-flag': 'false',
-      'x-project-slug': commandCodeProjectSlug(),
-      'x-session-id': alphaSessionId,
-      'x-taste-learning': 'false',
-      ...this.extraHeaders,
-    }
-  }
-
-  private async _alphaBody(
-    params: ProviderRequestParams,
-    model: string,
-    alphaSessionId: string,
   ): Promise<Record<string, unknown>> {
-    // A model that can see gets every image as an image part; documents, and
-    // images for a text-only model, go as OCR text or a /vision-model
-    // description, resolved here before the sync converter renders them.
-    // Asked only once an image is present, then frozen like every lane's.
-    let imageSupport: boolean | undefined
-    const canSeeImages = (): boolean => (imageSupport ??= decideImageSupport(this.name, model))
-    await prepareImageSupport(this.name, model, params.messages, params.signal)
-    await prefetchMediaText(params.messages, {
-      includeImages: () => !canSeeImages(),
-      signal: params.signal,
-    })
-
-    const requestParams: Record<string, unknown> = {
-      stream: true,
-      messages: toCommandCodeAlphaMessages(params.messages, canSeeImages),
-      max_tokens: params.max_tokens,
-      model,
-    }
-
+    const canSeeImages = await this._imageSupport(params, model)
+    const repairKey = model.trim().toLowerCase()
+    const repair = Object.hasOwn(COMMAND_CODE_RESPONSES_REPAIRS, repairKey)
+      ? COMMAND_CODE_RESPONSES_REPAIRS[repairKey]
+      : undefined
     const system = commandCodeSystemToText(params.system)
-    if (system) requestParams.system = system
-    if (params.temperature !== undefined) requestParams.temperature = params.temperature
-    if (params.stop_sequences && params.stop_sequences.length > 0) {
-      requestParams.stop_sequences = params.stop_sequences
-    }
-    if (params.tools && params.tools.length > 0) {
-      requestParams.tools = toCommandCodeAlphaTools(params.tools)
-    }
+    const input = [
+      ...(system ? [{ role: 'system', content: system }] : []),
+      ...toCommandCodeResponsesInput(params.messages, canSeeImages),
+    ].map(item => (repair?.messageItemType && !('type' in item) ? { type: 'message', ...item } : item))
 
     const effort = getCommandCodeRequestEffort(model, params.effortValue)
-    if (effort) requestParams.reasoning_effort = effort
+    const reasoning = !effort
+      ? undefined
+      : effort !== 'none'
+        ? { effort, summary: 'auto' }
+        : repair?.dropNoneEffort ? undefined : { effort }
+    const tools = params.tools ?? []
+    const leaf = (model.split('/').pop() ?? model).toLowerCase()
 
     return {
-      mode: 'custom-agent',
-      config: await getCommandCodeEnvironmentContext(alphaSessionId),
-      memory: '',
-      threadId: alphaSessionId,
-      params: requestParams,
+      model,
+      input,
+      ...(tools.length > 0 && { tools: tools.map(toCommandCodeResponsesTool) }),
+      ...(reasoning && { reasoning }),
+      ...(params.temperature !== undefined && !isOpenAIReasoningModel(leaf) && {
+        temperature: params.temperature,
+      }),
+      max_output_tokens: params.max_tokens,
+      store: false,
+      prompt_cache_key: commandCodeCacheKey(params),
+      stream: true,
     }
-  }
-
-  private async *_parseAlphaGenerateStream(
-    body: ReadableStream<Uint8Array>,
-    model: string,
-  ): AsyncGenerator<AnthropicStreamEvent> {
-    const message = emptyAlphaMessage(model)
-    const usage = new CommandCodeUsageAccumulator()
-    let blockIndex = 0
-    let currentBlock: AnthropicContentBlock | null = null
-    let currentKind: 'text' | 'thinking' | null = null
-
-    yield { type: 'message_start', message }
-
-    const closeBlock = async function* (): AsyncGenerator<AnthropicStreamEvent> {
-      if (!currentKind) return
-      yield { type: 'content_block_stop', index: blockIndex }
-      blockIndex += 1
-      currentBlock = null
-      currentKind = null
-    }
-
-    for await (const event of readCommandCodeAlphaEvents(body)) {
-      const type = firstString(event.type, event.event)
-      if (!type) continue
-
-      if (type === 'error') {
-        throw commandCodeStreamError(commandCodeAlphaErrorDetail(event))
-      }
-
-      if (type === 'finish-step' || type === 'finish_step') {
-        usage.addStep(event.usage)
-        continue
-      }
-
-      if (type === 'text-delta' || type === 'text_delta' || type === 'output_text_delta') {
-        const text = firstText(event.text, event.delta, event.content)
-        if (!text) continue
-        if (currentKind === 'thinking') {
-          for await (const stop of closeBlock()) yield stop
-        }
-        if (currentKind !== 'text') {
-          currentBlock = { type: 'text', text: '' }
-          message.content.push(currentBlock)
-          currentKind = 'text'
-          yield { type: 'content_block_start', index: blockIndex, content_block: { ...currentBlock } }
-        }
-        currentBlock!.text = (currentBlock!.text ?? '') + text
-        yield { type: 'content_block_delta', index: blockIndex, delta: { type: 'text_delta', text } }
-        continue
-      }
-
-      if (type === 'reasoning-start' || type === 'reasoning_start') {
-        if (currentKind === 'text') {
-          for await (const stop of closeBlock()) yield stop
-        }
-        if (currentKind !== 'thinking') {
-          currentBlock = { type: 'thinking', thinking: '' }
-          message.content.push(currentBlock)
-          currentKind = 'thinking'
-          yield { type: 'content_block_start', index: blockIndex, content_block: { ...currentBlock } }
-        }
-        continue
-      }
-
-      if (type === 'reasoning-delta' || type === 'reasoning_delta') {
-        const thinking = firstText(event.text, event.thinking, event.delta, event.content)
-        if (!thinking) continue
-        if (currentKind === 'text') {
-          for await (const stop of closeBlock()) yield stop
-        }
-        if (currentKind !== 'thinking') {
-          currentBlock = { type: 'thinking', thinking: '' }
-          message.content.push(currentBlock)
-          currentKind = 'thinking'
-          yield { type: 'content_block_start', index: blockIndex, content_block: { ...currentBlock } }
-        }
-        currentBlock!.thinking = (currentBlock!.thinking ?? '') + thinking
-        yield { type: 'content_block_delta', index: blockIndex, delta: { type: 'thinking_delta', thinking } }
-        continue
-      }
-
-      if (type === 'reasoning-end' || type === 'reasoning_end') {
-        if (currentKind === 'thinking') {
-          for await (const stop of closeBlock()) yield stop
-        }
-        continue
-      }
-
-      if (type === 'tool-call' || type === 'tool_call') {
-        for await (const stop of closeBlock()) yield stop
-        const id = firstString(event.toolCallId, event.tool_call_id, event.id) ?? `toolu_${randomUUID()}`
-        const name = firstString(event.toolName, event.tool_name, event.name) ?? 'tool'
-        const input = alphaToolInput(event)
-        const block: AnthropicContentBlock = { type: 'tool_use', id, name, input }
-        message.content.push(block)
-        yield { type: 'content_block_start', index: blockIndex, content_block: { ...block, input: {} } }
-        yield {
-          type: 'content_block_delta',
-          index: blockIndex,
-          delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) },
-        }
-        yield { type: 'content_block_stop', index: blockIndex }
-        blockIndex += 1
-        continue
-      }
-
-      if (type === 'tool-result' || type === 'tool_result') {
-        if (event.providerExecuted === true) {
-          const text = toolResultToText(firstDefined(event.output, event.result))
-          if (text) {
-            if (currentKind === 'thinking') {
-              for await (const stop of closeBlock()) yield stop
-            }
-            if (currentKind !== 'text') {
-              currentBlock = { type: 'text', text: '' }
-              message.content.push(currentBlock)
-              currentKind = 'text'
-              yield { type: 'content_block_start', index: blockIndex, content_block: { ...currentBlock } }
-            }
-            currentBlock!.text = (currentBlock!.text ?? '') + text
-            yield { type: 'content_block_delta', index: blockIndex, delta: { type: 'text_delta', text } }
-          }
-        }
-        continue
-      }
-
-      if (type === 'finish' || type === 'done' || type === 'message_stop') {
-        for await (const stop of closeBlock()) yield stop
-        const stopReason = alphaStopReason(firstString(event.finishReason, event.finish_reason, event.rawFinishReason))
-        message.stop_reason = stopReason
-        message.usage = usage.finish(event.totalUsage, event.total_usage, event.usage)
-        yield {
-          type: 'message_delta',
-          delta: { stop_reason: stopReason, stop_sequence: null },
-          usage: { ...message.usage },
-        }
-        yield { type: 'message_stop' }
-        return
-      }
-    }
-
-    for await (const stop of closeBlock()) yield stop
-    message.stop_reason = 'end_turn'
-    message.usage = usage.finish()
-    yield {
-      type: 'message_delta',
-      delta: { stop_reason: 'end_turn', stop_sequence: null },
-      usage: { ...message.usage },
-    }
-    yield { type: 'message_stop' }
   }
 
   private async _streamAnthropicMessages(
@@ -529,12 +441,22 @@ export class CommandCodeProvider extends OpenAIProvider {
     }
   }
 
+  /**
+   * A picked effort on a current Claude model is adaptive thinking at that
+   * effort: from Opus 4.7, Sonnet 5, Haiku 5.5 and every Fable a thinking
+   * budget is a 400. Off disables thinking where the model allows it, and
+   * runs it at the lowest effort where it cannot be turned off (Opus 5.5,
+   * Sonnet 5.5, Fable). Haiku 4.5 and older keep the budget. Temperature goes
+   * only to models that still take sampling settings, and only without
+   * thinking. With no effort picked the model runs at its own default.
+   */
   private _anthropicBody(
     params: ProviderRequestParams,
     model: string,
     stream: boolean,
   ): Record<string, unknown> {
     const effort = getCommandCodeRequestEffort(model, params.effortValue)
+    const claude = commandCodeClaudeRules(model)
     const body: Record<string, unknown> = {
       model,
       max_tokens: params.max_tokens,
@@ -546,7 +468,19 @@ export class CommandCodeProvider extends OpenAIProvider {
     if (params.tools && params.tools.length > 0) body.tools = params.tools
     if (params.stop_sequences) body.stop_sequences = params.stop_sequences
 
-    if (effort && effort !== 'none') {
+    let thinking = false
+    if (effort && claude?.adaptive) {
+      if (effort !== 'none') {
+        body.thinking = { type: 'adaptive' }
+        body.output_config = { effort: claudeEffort(effort, claude) }
+        thinking = true
+      } else if (claude.canDisable) {
+        body.thinking = { type: 'disabled' }
+      } else {
+        body.output_config = { effort: 'low' }
+        thinking = true
+      }
+    } else if (effort && effort !== 'none' && claude) {
       const budget = commandCodeAnthropicBudgetForEffort(effort)
       const maxTokens = Math.max(params.max_tokens, budget + 1)
       body.max_tokens = maxTokens
@@ -554,7 +488,9 @@ export class CommandCodeProvider extends OpenAIProvider {
         type: 'enabled',
         budget_tokens: Math.min(budget, maxTokens - 1),
       }
-    } else if (params.temperature !== undefined) {
+      thinking = true
+    }
+    if (!thinking && params.temperature !== undefined && (claude?.sampling ?? true)) {
       body.temperature = params.temperature
     }
 
@@ -622,6 +558,99 @@ export class CommandCodeProvider extends OpenAIProvider {
   }
 }
 
+/** The route this process sends the model to; see commandCodeWires. */
+export function commandCodeWireForModel(model: string): CommandCodeWire {
+  const key = model.trim().toLowerCase()
+  let wire = commandCodeWires.get(key)
+  if (!wire) {
+    wire = catalogWireForModel(model)
+    commandCodeWires.set(key, wire)
+  }
+  return wire
+}
+
+/** Test seam: forget the routes decided so far. */
+export function _resetCommandCodeWiresForTest(): void {
+  commandCodeWires.clear()
+}
+
+function catalogWireForModel(model: string): CommandCodeWire {
+  if (isCommandCodeClaudeModel(model)) return 'messages'
+  const endpoints = commandCodeRegistryEndpoints(model)
+  if (!endpoints) {
+    // A model the catalog does not list yet. Chat Completions serves every
+    // model but Claude; each of OpenAI's models also answers on Responses.
+    return isCommandCodeOpenAIModel(model) ? 'responses' : 'chat'
+  }
+  if (endpoints.includes('/responses')) return 'responses'
+  if (endpoints.includes('/chat/completions')) return 'chat'
+  return endpoints.includes('/messages') ? 'messages' : 'chat'
+}
+
+function isCommandCodeOpenAIModel(model: string): boolean {
+  const leaf = (model.trim().toLowerCase().split('/').pop() ?? '')
+  return leaf.startsWith('gpt-') || /^o\d/.test(leaf) || leaf.includes('codex')
+}
+
+/** Command Code's documented zero-data-retention opt-in, as its CLI reads it. */
+function commandCodeZdrHeaders(): Record<string, string> {
+  return process.env.CMD_ZDR === '1' || process.env.COMMANDCODE_ZDR === '1'
+    ? { 'x-cmd-zdr': '1' }
+    : {}
+}
+
+/** The conversation's session, which keys Command Code's prompt cache. */
+function commandCodeCacheKey(params: ProviderRequestParams): string {
+  const requested = params.sessionId?.trim()
+  if (requested) return requested
+  try {
+    const sessionId = getSessionId()
+    if (typeof sessionId === 'string' && sessionId.trim()) return sessionId
+  } catch {
+    // Fall back below when bootstrap state is unavailable in isolated tests.
+  }
+
+  fallbackCommandCodeSessionId ??= randomUUID()
+  return fallbackCommandCodeSessionId
+}
+
+type ClaudeRules = {
+  /** Takes `thinking: {type: "adaptive"}` with `output_config.effort`. */
+  adaptive: boolean
+  /** Takes `thinking: {type: "disabled"}` at the default effort. */
+  canDisable: boolean
+  /** Still takes temperature. */
+  sampling: boolean
+  /** Has the `xhigh` effort. */
+  xhigh: boolean
+}
+
+/** Anthropic's thinking rules for a Claude id; null for any other model. */
+function commandCodeClaudeRules(model: string): ClaudeRules | null {
+  const match = /claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d)(?!\d))?/i.exec(model)
+  if (!match) return null
+  const family = match[1]!.toLowerCase()
+  const version = Number(match[2]) + (match[3] ? Number(match[3]) / 10 : 0)
+  if (family === 'fable' || family === 'mythos') {
+    return { adaptive: true, canDisable: false, sampling: false, xhigh: true }
+  }
+  if (family === 'haiku') {
+    return version >= 5
+      ? { adaptive: true, canDisable: true, sampling: false, xhigh: true }
+      : { adaptive: false, canDisable: true, sampling: true, xhigh: false }
+  }
+  // Opus and Sonnet: adaptive from 4.6; budgets, sampling and the missing
+  // xhigh go with Opus 4.7 and Sonnet 5; from 5.5 thinking stays on.
+  const current = family === 'opus' ? version >= 4.7 : version >= 5
+  return { adaptive: version >= 4.6, canDisable: version < 5.5, sampling: !current, xhigh: current }
+}
+
+function claudeEffort(effort: CommandCodeWireEffort, rules: ClaudeRules): string {
+  if (effort === 'minimal') return 'low'
+  if (effort === 'xhigh' && !rules.xhigh) return 'high'
+  return effort
+}
+
 function normalizeCommandCodeBaseUrl(raw?: string): string {
   const base = (raw || COMMAND_CODE_PROVIDER_BASE_URL).replace(/\/+$/, '')
   if (/\/provider\/v1$/i.test(base)) return base
@@ -630,40 +659,30 @@ function normalizeCommandCodeBaseUrl(raw?: string): string {
   return `${base}/provider/v1`
 }
 
-function normalizeCommandCodeAlphaBaseUrl(raw?: string): string {
-  const base = (raw || COMMAND_CODE_API_BASE_URL).replace(/\/+$/, '')
-  return base
-    .replace(/\/provider\/v1$/i, '')
-    .replace(/\/provider$/i, '')
-    .replace(/\/v1$/i, '')
-}
-
-function isCommandCodeNativeAlphaModel(model: string): boolean {
-  return !isCommandCodeClaudeModel(model) && !isCommandCodeOpenAIModel(model)
-}
-
-function isCommandCodeOpenAIModel(model: string): boolean {
-  const normalized = comparableCommandCodeModel(model)
-  const leaf = normalized.split('/').pop() ?? normalized
-  if (leaf.includes('luna')) return false
-  return (
-    leaf.startsWith('gpt-')
-    || leaf.startsWith('o1')
-    || leaf.startsWith('o3')
-    || leaf.startsWith('o4')
-    || leaf.includes('codex')
-  )
-}
-
-function comparableCommandCodeModel(model: string): string {
-  return model.trim().toLowerCase().replace(/[._]/g, '-')
-}
-
 function extractModelRows(data: unknown): RawCommandCodeModel[] {
   if (Array.isArray(data)) return data.filter(isRecord)
   if (!isRecord(data)) return []
   const rows = data.data ?? data.models
   return Array.isArray(rows) ? rows.filter(isRecord) : []
+}
+
+/** The client rows, each with the routes the plain list names for it. */
+function withCommandCodeRoutes(
+  client: RawCommandCodeModel[],
+  plain: RawCommandCodeModel[] | null,
+): RawCommandCodeModel[] {
+  const routes = new Map<string, unknown>()
+  for (const row of plain ?? []) {
+    if (typeof row.id === 'string' && Array.isArray(row.supported_endpoints)) {
+      routes.set(row.id, row.supported_endpoints)
+    }
+  }
+  if (routes.size === 0) return client
+  return client.map(row => (
+    typeof row.id === 'string' && routes.has(row.id) && row.supported_endpoints === undefined
+      ? { ...row, supported_endpoints: routes.get(row.id) }
+      : row
+  ))
 }
 
 function toCommandCodeModelInfo(raw: RawCommandCodeModel): ModelInfo | null {
@@ -756,208 +775,106 @@ function fallbackModels(): ModelInfo[] {
   }))
 }
 
-function toCommandCodeAlphaTools(tools: readonly ProviderTool[]): Array<Record<string, unknown>> {
-  const result = tools.map(tool => ({
-    name: tool.name,
-    ...(tool.description ? { description: tool.description } : {}),
-    input_schema: tool.input_schema,
-    ...((tool as { cache_control?: unknown }).cache_control
-      ? { cache_control: (tool as { cache_control?: unknown }).cache_control }
-      : {}),
-  }))
+// ─── Attachments ─────────────────────────────────────────────────────
 
-  if (result.length > 0 && !result.some(hasCommandCodeCacheControl)) {
-    result[result.length - 1] = {
-      ...result[result.length - 1]!,
-      cache_control: COMMAND_CODE_CACHE_CONTROL,
-    }
-  }
-
-  return result
+function carriesMedia(value: unknown): boolean {
+  if (isMediaBlock(value)) return true
+  const content = isRecord(value) ? value.content : undefined
+  return Array.isArray(content) && content.some(carriesMedia)
 }
 
-function toCommandCodeAlphaMessages(
-  messages: readonly ProviderMessage[],
-  canSeeImages: () => boolean,
-): Array<Record<string, unknown>> {
-  const toolNames = commandCodeToolNameById(messages)
-  const result: Array<Record<string, unknown>> = []
-
-  for (const message of messages) {
-    if (typeof message.content === 'string') {
-      result.push({ role: message.role, content: message.content })
-      continue
-    }
-
-    // Only a user message can carry the images a tool returned.
-    const resultImages = message.role === 'user'
-      ? message.content.flatMap(block => block.type === 'tool_result' ? alphaToolResultImages(block.content) : [])
-      : []
-    const forwardImages = resultImages.length > 0 && canSeeImages()
-    const toolResults = message.content
-      .filter(block => block.type === 'tool_result')
-      .map(block => toCommandCodeAlphaToolResultBlock(block, toolNames, forwardImages))
-      .filter((block): block is Record<string, unknown> => block !== null)
-    const toolResultImages = forwardImages ? resultImages : []
-    const otherBlocks = message.content
-      .filter(block => block.type !== 'tool_result')
-      .map(block => toCommandCodeAlphaContentBlock(block, canSeeImages))
-      .filter((block): block is Record<string, unknown> => block !== null)
-
-    if (message.role === 'assistant') {
-      if (otherBlocks.length > 0) {
-        result.push({ role: 'assistant', content: otherBlocks })
-      }
-      if (toolResults.length > 0) {
-        result.push({ role: 'tool', content: toolResults })
-      }
-      continue
-    }
-
-    if (toolResults.length > 0) {
-      result.push({ role: 'tool', content: toolResults })
-    }
-    // A tool result is text only on this endpoint, so the images a tool
-    // returned follow it the way an attached image travels.
-    const userContent = toolResultImages.length > 0
-      ? [{ type: 'text', text: 'Images from the tool result above:' }, ...toolResultImages, ...otherBlocks]
-      : otherBlocks
-    if (userContent.length > 0) {
-      result.push({ role: 'user', content: userContent })
-    }
-  }
-
-  return ensureCommandCodeMessageCacheControl(result)
+function carriesImage(value: unknown): boolean {
+  if (isRecord(value) && value.type === 'image') return true
+  const content = isRecord(value) ? value.content : undefined
+  return Array.isArray(content) && content.some(carriesImage)
 }
 
-function ensureCommandCodeMessageCacheControl(
-  messages: Array<Record<string, unknown>>,
-): Array<Record<string, unknown>> {
-  if (messages.some(messageHasCommandCodeContentCacheControl)) return messages
-
-  const userIndexes = messages
-    .map((message, index) => message.role === 'user' && message.content ? index : -1)
-    .filter(index => index >= 0)
-  if (userIndexes.length < 2) return messages
-
-  const target = messages[userIndexes[userIndexes.length - 2]!]
-  if (!target) return messages
-
-  const content = target.content
-  if (typeof content === 'string') {
-    target.content = [{
-      type: 'text',
-      text: content,
-      cache_control: COMMAND_CODE_CACHE_CONTROL,
-    }]
-    return messages
-  }
-
-  if (!Array.isArray(content)) return messages
-  for (let index = content.length - 1; index >= 0; index -= 1) {
-    const block = content[index]
-    if (!isRecord(block)) continue
-    content[index] = {
-      ...block,
-      cache_control: COMMAND_CODE_CACHE_CONTROL,
-    }
-    break
-  }
-
-  return messages
-}
-
-function messageHasCommandCodeContentCacheControl(message: Record<string, unknown>): boolean {
-  const content = message.content
-  return Array.isArray(content) && content.some(hasCommandCodeCacheControl)
-}
-
-function hasCommandCodeCacheControl(value: unknown): boolean {
-  return isRecord(value) && value.cache_control !== undefined
-}
-
-/** An image /alpha/generate can carry as an image part. */
-function isAlphaSendableImage(block: unknown): block is ProviderContentBlock {
+/** An image the chat converter can send: it writes base64 sources only. */
+function isBase64Image(block: unknown): boolean {
   return isRecord(block) && block.type === 'image' && isRecord(block.source)
+    && block.source.type === 'base64' && typeof block.source.data === 'string'
 }
 
-/** A tool result's images, as the image parts a user message carries. */
-function alphaToolResultImages(content: ProviderContentBlock['content']): Array<Record<string, unknown>> {
-  return Array.isArray(content)
-    ? content.filter(isAlphaSendableImage).map(block => ({ type: 'image', source: block.source }))
-    : []
-}
-
-function toCommandCodeAlphaContentBlock(
-  block: ProviderContentBlock,
-  canSeeImages: () => boolean,
-): Record<string, unknown> | null {
-  const cacheControl = (block as { cache_control?: unknown }).cache_control
-  const withCache = (value: Record<string, unknown>): Record<string, unknown> => (
-    cacheControl ? { ...value, cache_control: cacheControl } : value
-  )
-
-  // An attachment that does not go out as an image part goes as text. A
-  // `document` is not in ProviderContentBlock's union: without this it misses
-  // every case below and goes out as null.
-  if (isMediaBlock(block) && !(isAlphaSendableImage(block) && canSeeImages())) {
-    return withCache({ type: 'text', text: renderMediaForTextLane(block) })
-  }
-
-  switch (block.type) {
-    case 'text':
-      return withCache({ type: 'text', text: block.text ?? '' })
-    case 'thinking':
-      return null
-    case 'redacted_thinking':
-      return null
-    case 'tool_use':
-      return withCache({
-        type: 'tool-call',
-        toolCallId: block.id ?? `toolu_${randomUUID()}`,
-        toolName: block.name ?? 'tool',
-        input: block.input ?? {},
-      })
-    case 'tool_result':
-      return null
-    case 'image':
-      return withCache({
-        type: 'image',
-        source: block.source,
-      })
-  }
-}
-
-function commandCodeToolNameById(messages: readonly ProviderMessage[]): Map<string, string> {
-  const names = new Map<string, string>()
-  for (const message of messages) {
-    if (typeof message.content === 'string') continue
-    for (const block of message.content) {
-      if (block.type === 'tool_use' && block.id && block.name) {
-        names.set(block.id, block.name)
-      }
+/**
+ * What the chat converter can carry: text, and base64 images for a model that
+ * can see. A document, and an image this model cannot see, become the text
+ * that stands in for it. A tool's result becomes one text part, followed by
+ * the images the converter attaches after it. Never base64 as text: a
+ * stringified screenshot was once billed as 100k+ tokens.
+ */
+function commandCodeChatMedia(
+  messages: ProviderMessage[],
+  canSeeImages: boolean,
+): ProviderMessage[] {
+  if (!messages.some(carriesMedia)) return messages
+  return messages.map(message => {
+    if (typeof message.content === 'string' || !message.content.some(carriesMedia)) return message
+    return {
+      ...message,
+      content: message.content.map((block, index): ProviderContentBlock => {
+        if (block.type === 'tool_result' && Array.isArray(block.content) && block.content.some(isMediaBlock)) {
+          const images = canSeeImages ? block.content.filter(isBase64Image) : []
+          return {
+            ...block,
+            content: [
+              { type: 'text', text: toolResultText(block.content, images.length > 0 ? isBase64Image : undefined) },
+              ...images,
+            ],
+          }
+        }
+        if (isMediaBlock(block) && !(canSeeImages && isBase64Image(block))) {
+          const text = renderMediaForTextLane(block)
+          return { type: 'text', text: index > 0 ? `\n${text}` : text }
+        }
+        return block
+      }),
     }
-  }
-  return names
+  })
 }
 
-function toCommandCodeAlphaToolResultBlock(
-  block: ProviderContentBlock,
-  toolNames: ReadonlyMap<string, string>,
-  imagesSentSeparately: boolean,
-): Record<string, unknown> | null {
-  if (block.type !== 'tool_result') return null
-  const toolCallId = block.tool_use_id ?? ''
-  return {
-    type: 'tool-result',
-    toolCallId,
-    ...(toolNames.get(toolCallId) ? { toolName: toolNames.get(toolCallId) } : {}),
-    output: {
-      type: block.is_error ? 'error-text' : 'text',
-      value: toolResultToText(block.content, imagesSentSeparately),
-    },
+/** An image as a Responses `image_url`, or null when it cannot go as one. */
+function responsesImageUrl(block: unknown): string | null {
+  if (!isRecord(block) || block.type !== 'image' || !isRecord(block.source)) return null
+  const source = block.source
+  if (source.type === 'base64' && typeof source.data === 'string') {
+    return `data:${typeof source.media_type === 'string' ? source.media_type : 'image/png'};base64,${source.data}`
   }
+  return source.type === 'url' && typeof source.url === 'string' ? source.url : null
 }
+
+function isResponsesImage(block: unknown): boolean {
+  return responsesImageUrl(block) !== null
+}
+
+/**
+ * A tool's result as text. `sentImage` names the images that travel as image
+ * parts after it, which the text marks instead of describing. Never a media
+ * block's base64.
+ */
+function toolResultText(value: unknown, sentImage?: (part: unknown) => boolean): string {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    return value.map(part => {
+      if (typeof part === 'string') return part
+      if (sentImage?.(part)) return '[image attached below]'
+      if (isMediaBlock(part)) return renderMediaForTextLane(part)
+      return partText(part)
+    }).join('\n')
+  }
+  if (value === null || value === undefined) return ''
+  if (isMediaBlock(value)) return renderMediaForTextLane(value)
+  return partText(value)
+}
+
+function partText(part: unknown): string {
+  if (!isRecord(part)) return String(part)
+  for (const value of [part.text, part.value, part.content]) {
+    if (typeof value === 'string') return value
+  }
+  return JSON.stringify(part)
+}
+
+// ─── Responses route ─────────────────────────────────────────────────
 
 function commandCodeSystemToText(system?: string | SystemBlock[]): string | undefined {
   if (!system) return undefined
@@ -967,269 +884,280 @@ function commandCodeSystemToText(system?: string | SystemBlock[]): string | unde
   return text.trim() ? text : undefined
 }
 
-function commandCodeProjectSlug(): string {
-  const cwd = process.cwd().replace(/\\/g, '/').replace(/\/+$/, '')
-  const leaf = cwd.split('/').pop()
-  const slug = leaf?.trim().replace(/[^a-zA-Z0-9_-]/g, '_')
-  return slug || 'tau'
-}
-
-function commandCodeAlphaSessionId(): string {
-  try {
-    const sessionId = getSessionId()
-    if (typeof sessionId === 'string' && sessionId.trim()) return sessionId
-  } catch {
-    // Fall back below when bootstrap state is unavailable in isolated tests.
-  }
-
-  fallbackCommandCodeAlphaSessionId ??= randomUUID()
-  return fallbackCommandCodeAlphaSessionId
-}
-
-const COMMAND_CODE_ENV_CONTEXT_TIMEOUT_MS = 3_000
-
-function defaultCommandCodeEnvironmentContext(workingDir = process.cwd()): Record<string, unknown> {
+function toCommandCodeResponsesTool(tool: ProviderTool): Record<string, unknown> {
   return {
-    workingDir,
-    date: new Date().toISOString().split('T')[0] ?? '',
-    environment: `${platform()}-${arch()}, Node.js ${process.version}`,
-    structure: [],
-    isGitRepo: false,
-    currentBranch: '',
-    mainBranch: '',
-    gitStatus: '',
-    recentCommits: [],
+    type: 'function',
+    name: tool.name,
+    ...(tool.description ? { description: tool.description } : {}),
+    parameters: toCodexToolParameters(tool.input_schema),
+    strict: false,
   }
 }
 
-// Built once per session: the listing walks the project, and the request
-// bytes must not change between turns. A slow mount or heavy git repository
-// falls back to minimal context rather than hanging the turn indefinitely.
-function getCommandCodeEnvironmentContext(sessionId: string): Promise<Record<string, unknown>> {
-  const existing = commandCodeEnvironmentContextBySession.get(sessionId)
-  if (existing) return existing
-
-  const workingDir = process.cwd()
-  let timer: NodeJS.Timeout | undefined
-  const timeoutPromise = new Promise<Record<string, unknown>>(resolve => {
-    timer = setTimeout(() => {
-      resolve(defaultCommandCodeEnvironmentContext(workingDir))
-    }, COMMAND_CODE_ENV_CONTEXT_TIMEOUT_MS)
-  })
-
-  const contextPromise = Promise.race([
-    buildCommandCodeEnvironmentContext().catch(() => defaultCommandCodeEnvironmentContext(workingDir)),
-    timeoutPromise,
-  ]).finally(() => {
-    if (timer) clearTimeout(timer)
-  })
-
-  commandCodeEnvironmentContextBySession.set(sessionId, contextPromise)
-  return contextPromise
-}
-
-async function buildCommandCodeEnvironmentContext(): Promise<Record<string, unknown>> {
-  const workingDir = process.cwd()
-  const isGitRepo = commandCodeIsGitRepository(workingDir)
+function responsesAssistantText(text: string, id: string): Record<string, unknown> {
   return {
-    workingDir,
-    date: new Date().toISOString().split('T')[0] ?? '',
-    environment: `${platform()}-${arch()}, Node.js ${process.version}`,
-    structure: await commandCodeDirectoryStructure(workingDir),
-    isGitRepo,
-    currentBranch: isGitRepo ? commandCodeGitOutput(workingDir, ['branch', '--show-current']) : '',
-    mainBranch: isGitRepo ? commandCodeMainBranch(workingDir) : '',
-    gitStatus: isGitRepo ? commandCodeGitStatus(workingDir) : '',
-    recentCommits: isGitRepo ? commandCodeRecentCommits(workingDir) : [],
-  }
-}
-
-// Bound the walk so the first request of a session never waits long on it.
-const COMMAND_CODE_STRUCTURE_BUDGET_MS = 3_000
-
-/**
- * The working directory's visible folders that hold project files. The
- * project's own ignore files decide what drops out (a dependency folder, a
- * virtualenv, a build output), wherever they say so, never a list of names.
- */
-async function commandCodeDirectoryStructure(workingDir: string): Promise<string[]> {
-  let folders: string[]
-  try {
-    folders = readdirSync(workingDir, { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
-      .map(entry => entry.name)
-      .sort()
-  } catch {
-    return []
-  }
-  return foldersWithProjectFiles(workingDir, folders, {
-    hidden: 'files',
-    signal: AbortSignal.timeout(COMMAND_CODE_STRUCTURE_BUDGET_MS),
-  })
-}
-
-function commandCodeIsGitRepository(workingDir: string): boolean {
-  try {
-    execFileSync('git', ['--no-optional-locks', 'rev-parse', '--git-dir'], {
-      cwd: workingDir,
-      stdio: 'ignore',
-      timeout: 2_000,
-    })
-    return true
-  } catch {
-    return false
-  }
-}
-
-function commandCodeMainBranch(workingDir: string): string {
-  const branches = commandCodeGitOutput(workingDir, ['branch', '-r'])
-  if (branches.includes('origin/main')) return 'main'
-  if (branches.includes('origin/master')) return 'master'
-  return branches ? 'main' : ''
-}
-
-function commandCodeGitStatus(workingDir: string): string {
-  const status = commandCodeGitOutput(workingDir, ['status', '--porcelain'])
-  if (!status) return 'Working tree clean'
-
-  const lines = status.split('\n')
-  const modified = lines.filter(line => line.startsWith(' M')).length
-  const added = lines.filter(line => line.startsWith('A ')).length
-  const deleted = lines.filter(line => line.startsWith(' D')).length
-  const untracked = lines.filter(line => line.startsWith('??')).length
-  const summary: string[] = []
-  if (modified > 0) summary.push(`M ${modified}`)
-  if (added > 0) summary.push(`A ${added}`)
-  if (deleted > 0) summary.push(`D ${deleted}`)
-  if (untracked > 0) summary.push(`?? ${untracked}`)
-  return summary.join(', ') || status
-}
-
-function commandCodeRecentCommits(workingDir: string): string[] {
-  const commits = commandCodeGitOutput(workingDir, ['log', '--oneline', '-3'])
-  return commits ? commits.split('\n') : []
-}
-
-function commandCodeGitOutput(workingDir: string, args: readonly string[]): string {
-  try {
-    return execFileSync('git', ['--no-optional-locks', ...args], {
-      cwd: workingDir,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2_500,
-    }).trim()
-  } catch {
-    return ''
-  }
-}
-
-async function* readCommandCodeAlphaEvents(
-  body: ReadableStream<Uint8Array>,
-): AsyncGenerator<CommandCodeAlphaEvent> {
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-
-      buffer += decoder.decode(value, { stream: true })
-      let boundary: number
-      while ((boundary = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 1)
-        const parsed = parseCommandCodeAlphaLine(line)
-        if (parsed) yield parsed
-      }
-    }
-
-    if (buffer.trim()) {
-      const parsed = parseCommandCodeAlphaLine(buffer)
-      if (parsed) yield parsed
-    }
-  } finally {
-    reader.releaseLock()
-  }
-}
-
-function parseCommandCodeAlphaLine(line: string): CommandCodeAlphaEvent | null {
-  let json = line.trim()
-  if (!json) return null
-  if (json.startsWith('data:')) json = json.slice(5).trim()
-  if (!json || json === '[DONE]') return null
-  try {
-    const parsed = JSON.parse(json) as unknown
-    return isRecord(parsed) ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-async function collectAlphaMessage(
-  events: AsyncIterable<AnthropicStreamEvent>,
-  model: string,
-): Promise<AnthropicMessage> {
-  let message: AnthropicMessage | null = null
-  for await (const event of events) {
-    if (event.type === 'message_start' && event.message) {
-      message = event.message
-    }
-  }
-  return message ?? emptyAlphaMessage(model)
-}
-
-function emptyAlphaMessage(model: string): AnthropicMessage {
-  return {
-    id: `msg_${randomUUID()}`,
     type: 'message',
     role: 'assistant',
-    content: [],
-    model,
-    stop_reason: null,
-    stop_sequence: null,
-    usage: {
-      input_tokens: 0,
-      output_tokens: 0,
-    },
+    content: [{ type: 'output_text', text, annotations: [] }],
+    status: 'completed',
+    id,
   }
 }
 
-function alphaStopReason(value: string | null): AnthropicMessage['stop_reason'] {
-  const reason = value?.toLowerCase() ?? ''
-  if (reason.includes('tool')) return 'tool_use'
-  if (reason.includes('length') || reason.includes('max')) return 'max_tokens'
-  return 'end_turn'
+/**
+ * Tau's history as Responses input items. Every id is derived from the
+ * item's place in the history, so a later turn sends the earlier items byte
+ * for byte. Thinking is not replayed. A tool's images follow its result as a
+ * user message, as an attached image travels.
+ */
+function toCommandCodeResponsesInput(
+  messages: readonly ProviderMessage[],
+  canSeeImages: boolean,
+): Array<Record<string, unknown>> {
+  const input: Array<Record<string, unknown>> = []
+  messages.forEach((message, messageIndex) => {
+    if (typeof message.content === 'string') {
+      if (!message.content) return
+      input.push(message.role === 'assistant'
+        ? responsesAssistantText(message.content, `msg_${messageIndex}_0`)
+        : { role: 'user', content: [{ type: 'input_text', text: message.content }] })
+      return
+    }
+
+    if (message.role === 'assistant') {
+      message.content.forEach((block, blockIndex) => {
+        if (block.type === 'text' && block.text) {
+          input.push(responsesAssistantText(block.text, `msg_${messageIndex}_${blockIndex}`))
+        } else if (block.type === 'tool_use' && block.id && block.name) {
+          input.push({
+            type: 'function_call',
+            call_id: block.id,
+            name: block.name,
+            arguments: JSON.stringify(block.input ?? {}),
+          })
+        }
+      })
+      return
+    }
+
+    const parts: Array<Record<string, unknown>> = []
+    const toolImages: Array<Record<string, unknown>> = []
+    for (const block of message.content) {
+      if (block.type === 'tool_result' && block.tool_use_id) {
+        const images = canSeeImages && Array.isArray(block.content)
+          ? block.content.map(responsesImageUrl).filter((url): url is string => url !== null)
+          : []
+        input.push({
+          type: 'function_call_output',
+          call_id: block.tool_use_id,
+          output: toolResultText(block.content, images.length > 0 ? isResponsesImage : undefined),
+        })
+        for (const url of images) toolImages.push({ type: 'input_image', image_url: url })
+      } else if (block.type === 'text' && block.text) {
+        parts.push({ type: 'input_text', text: block.text })
+      } else if (isMediaBlock(block)) {
+        const url = canSeeImages ? responsesImageUrl(block) : null
+        parts.push(url
+          ? { type: 'input_image', image_url: url }
+          : { type: 'input_text', text: renderMediaForTextLane(block) })
+      }
+    }
+    if (toolImages.length > 0) {
+      input.push({
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Images from the tool result above:' }, ...toolImages],
+      })
+    }
+    if (parts.length > 0) input.push({ role: 'user', content: parts })
+  })
+  return input
 }
 
-function alphaToolInput(event: CommandCodeAlphaEvent): Record<string, unknown> {
-  const input = firstDefined(event.input, event.args, event.arguments)
-  if (isRecord(input)) return input
-  if (typeof input === 'string') {
-    try {
-      const parsed = JSON.parse(input) as unknown
-      if (isRecord(parsed)) return parsed
-    } catch {
-      return { value: input }
+/**
+ * Command Code's Responses stream as Anthropic events. A failure, and a stream
+ * that ends before the response is complete, are errors: no half-written tool
+ * call is ever handed on.
+ */
+async function* parseCommandCodeResponsesStream(
+  body: ReadableStream<Uint8Array>,
+  model: string,
+): AsyncGenerator<AnthropicStreamEvent> {
+  const translator = new OpenCodeResponsesStream(model, `msg_${randomUUID()}`)
+  let complete = false
+  try {
+    for await (const payload of readSseDataPayloads(body)) {
+      let event: unknown
+      try {
+        event = JSON.parse(payload)
+      } catch {
+        continue
+      }
+      if (!isRecord(event)) continue
+      const failure = commandCodeResponsesFailure(event)
+      if (failure !== null) throw commandCodeStreamError(failure)
+      const normalized = normalizeCommandCodeResponsesEvent(event)
+      if (normalized.type === 'response.completed' || normalized.type === 'response.incomplete') complete = true
+      yield* translator.push(normalized)
+    }
+  } catch (error) {
+    await body.cancel().catch(() => {})
+    throw error
+  }
+  if (!complete) throw commandCodeStreamError('the response ended before Command Code completed it')
+  yield* translator.finish()
+}
+
+function commandCodeResponsesFailure(event: Record<string, unknown>): string | null {
+  if (event.type === 'error') return commandCodeErrorText(event) ?? 'stream error'
+  if (event.type !== 'response.failed') return null
+  const response = isRecord(event.response) ? event.response : {}
+  return commandCodeErrorText(response.error) ?? 'response failed'
+}
+
+/** An error's message, and its code when the message does not already say it. */
+function commandCodeErrorText(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() || null
+  if (!isRecord(value)) return null
+  const nested = isRecord(value.error)
+  const error = nested ? value.error as Record<string, unknown> : value
+  const message = firstString(error.message, value.message)
+  // An event's own `type` names the event, not the error.
+  const code = firstString(error.code, value.code, nested ? error.type : undefined)
+  if (message && code && !message.includes(code)) return `${message} (${code})`
+  return message ?? code
+}
+
+function normalizeCommandCodeResponsesEvent(
+  event: Record<string, unknown>,
+): Record<string, unknown> {
+  // Command Code streams reasoning as `response.reasoning.delta`; the
+  // standard event is `response.reasoning_text.delta`.
+  if (event.type === 'response.reasoning.delta' && typeof event.delta === 'string') {
+    return { ...event, type: 'response.reasoning_text.delta' }
+  }
+  if (
+    (event.type === 'response.completed' || event.type === 'response.incomplete')
+    && isRecord(event.response) && isRecord(event.response.usage)
+  ) {
+    return { ...event, response: { ...event.response, usage: commandCodeResponsesUsage(event.response.usage) } }
+  }
+  return event
+}
+
+/**
+ * Responses usage in OpenAI's shape, whichever names the upstream gave the
+ * counts: the whole prompt in input_tokens, the cached part in
+ * input_tokens_details.cached_tokens.
+ */
+function commandCodeResponsesUsage(raw: Record<string, unknown>): Record<string, unknown> {
+  const counts = readCommandCodeUsage(raw)
+  if (counts.input === undefined && counts.read === undefined) return raw
+  const details = isRecord(raw.input_tokens_details) ? raw.input_tokens_details : {}
+  return {
+    ...raw,
+    ...(counts.input !== undefined && { input_tokens: counts.input }),
+    ...(counts.output !== undefined && { output_tokens: counts.output }),
+    input_tokens_details: { ...details, cached_tokens: counts.read ?? 0 },
+  }
+}
+
+/** The whole message a stream of Anthropic events describes. */
+async function collectCommandCodeMessage(
+  events: AsyncIterable<AnthropicStreamEvent>,
+): Promise<AnthropicMessage> {
+  let message: AnthropicMessage | null = null
+  const open = new Map<number, { block: AnthropicContentBlock; json: string }>()
+  const blocks: Array<[number, AnthropicContentBlock]> = []
+  for await (const event of events) {
+    if (event.type === 'message_start' && event.message) {
+      message = { ...event.message, content: [], usage: { ...event.message.usage } }
+    } else if (event.type === 'content_block_start' && event.index !== undefined && event.content_block) {
+      open.set(event.index, { block: { ...event.content_block }, json: '' })
+    } else if (event.type === 'content_block_delta' && event.index !== undefined && event.delta) {
+      const entry = open.get(event.index)
+      if (!entry) continue
+      const delta = event.delta
+      if (delta.type === 'text_delta') entry.block.text = (entry.block.text ?? '') + (delta.text ?? '')
+      else if (delta.type === 'thinking_delta') entry.block.thinking = (entry.block.thinking ?? '') + (delta.thinking ?? '')
+      else if (delta.type === 'input_json_delta') entry.json += delta.partial_json ?? ''
+    } else if (event.type === 'content_block_stop' && event.index !== undefined) {
+      const entry = open.get(event.index)
+      if (!entry) continue
+      open.delete(event.index)
+      if (entry.block.type === 'tool_use' && entry.json) {
+        try {
+          entry.block.input = JSON.parse(entry.json) as Record<string, unknown>
+        } catch {
+          // Keep the input the block started with.
+        }
+      }
+      blocks.push([event.index, entry.block])
+    } else if (event.type === 'message_delta' && message) {
+      if (event.delta?.stop_reason) {
+        message.stop_reason = event.delta.stop_reason as AnthropicMessage['stop_reason']
+      }
+      if (event.usage) message.usage = { ...message.usage, ...event.usage }
     }
   }
-  return {}
+  if (!message) throw new Error('Command Code returned no message')
+  message.content = blocks.sort((a, b) => a[0] - b[0]).map(([, block]) => block)
+  return message
 }
 
-function commandCodeAlphaErrorDetail(event: CommandCodeAlphaEvent): string {
-  const error = event.error
-  if (typeof error === 'string') return error
-  if (isRecord(error)) {
-    return [
-      firstString(error.message),
-      firstString(error.code),
-      firstString(error.type),
-      firstNumber(error.statusCode, error.status)?.toString(),
-    ].filter(Boolean).join(' ') || JSON.stringify(error)
+// ─── Chat route usage ────────────────────────────────────────────────
+
+/**
+ * Chat usage in the shape the shared adapter reads: the whole prompt in
+ * prompt_tokens and the cached part in prompt_tokens_details.cached_tokens,
+ * whichever names the upstream used (DeepSeek's prompt_cache_hit_tokens,
+ * Moonshot's top-level cached_tokens, ...). A report that states no prompt
+ * count passes through as it came.
+ */
+function commandCodeChatUsage(raw: unknown): ChatUsage | null | undefined {
+  if (!isRecord(raw)) return raw as null | undefined
+  const counts = readCommandCodeUsage(raw)
+  if (counts.input === undefined && counts.read === undefined) return raw as ChatUsage
+  const details = isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details : {}
+  return {
+    ...(raw as ChatUsage),
+    ...(counts.input !== undefined && { prompt_tokens: counts.input }),
+    ...(counts.output !== undefined && { completion_tokens: counts.output }),
+    prompt_tokens_details: { ...details, cached_tokens: counts.read ?? 0 },
   }
-  return firstString(event.message, event.detail) ?? JSON.stringify(event)
 }
+
+/**
+ * The shared adapter ends the message at the chunk that carries
+ * finish_reason. Usage that comes after it, in its own chunk (what
+ * `stream_options.include_usage` asks for), would arrive too late and the
+ * turn would report no input or cache use. The finishing chunk waits for the
+ * next one and takes its usage.
+ */
+async function* withCommandCodeChatUsage(
+  stream: AsyncIterable<OpenAIChatCompletionChunk>,
+): AsyncGenerator<OpenAIChatCompletionChunk> {
+  let held: OpenAIChatCompletionChunk | null = null
+  for await (const raw of stream) {
+    const chunk = raw.usage ? { ...raw, usage: commandCodeChatUsage(raw.usage) } : raw
+    if (held) {
+      const finishing: OpenAIChatCompletionChunk = held
+      held = null
+      if (!chunk.choices?.length && chunk.usage) {
+        yield { ...finishing, usage: chunk.usage }
+        continue
+      }
+      yield finishing
+    }
+    if (chunk.choices?.[0]?.finish_reason) {
+      held = chunk
+      continue
+    }
+    yield chunk
+  }
+  if (held) yield held
+}
+
+// ─── Errors ──────────────────────────────────────────────────────────
 
 function isCommandCodeContextOverflow(detail: string): boolean {
   const lower = detail.toLowerCase()
@@ -1247,51 +1175,32 @@ function commandCodeStreamError(detail: string): Error {
   return new Error(`${prefix}Command Code API stream error: ${detail}`)
 }
 
-/**
- * @param imagesSentSeparately true when the caller also sends the result's
- *   images as image parts in the user message that follows it.
- */
-function toolResultToText(value: unknown, imagesSentSeparately = false): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) {
-    // Text-only results keep the bare join, so history already sent replays
-    // byte-identically.
-    const separator = value.some(isMediaBlock) ? '\n' : ''
-    return value.map(part => {
-      if (typeof part === 'string') return part
-      if (imagesSentSeparately && isAlphaSendableImage(part)) return '[image attached below]'
-      // Never JSON.stringify a media block: that puts its whole base64
-      // payload in the prompt as text. See lanes/shared/media_blocks.ts.
-      if (isMediaBlock(part)) return renderMediaForTextLane(part)
-      if (isRecord(part)) return firstString(part.text, part.value, part.content) ?? JSON.stringify(part)
-      return String(part)
-    }).join(separator)
+function extractErrorDetail(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { message?: string; type?: string; code?: string }
+      message?: string
+      type?: string
+      code?: string
+    }
+    return [
+      parsed.error?.message,
+      parsed.message,
+      parsed.error?.code,
+      parsed.code,
+      parsed.error?.type,
+      parsed.type,
+    ].filter(Boolean).join(' ')
+  } catch {
+    return body
   }
-  if (value === null || value === undefined) return ''
-  if (isMediaBlock(value)) return renderMediaForTextLane(value)
-  if (isRecord(value)) {
-    return firstString(value.text, value.value, value.content) ?? JSON.stringify(value)
-  }
-  return String(value)
 }
 
-function firstDefined(...values: unknown[]): unknown {
-  for (const value of values) {
-    if (value !== undefined && value !== null) return value
-  }
-  return undefined
-}
+// ─── Values ──────────────────────────────────────────────────────────
 
 function firstString(...values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return null
-}
-
-function firstText(...values: unknown[]): string | null {
-  for (const value of values) {
-    if (typeof value === 'string' && value.length > 0) return value
   }
   return null
 }
@@ -1316,23 +1225,4 @@ function firstBoolean(...values: unknown[]): boolean | null {
 
 function isRecord(value: unknown): value is RawCommandCodeModel {
   return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function extractErrorDetail(body: string): string {
-  try {
-    const parsed = JSON.parse(body) as {
-      error?: { message?: string; type?: string; code?: string }
-      message?: string
-      type?: string
-    }
-    return [
-      parsed.error?.message,
-      parsed.message,
-      parsed.error?.code,
-      parsed.error?.type,
-      parsed.type,
-    ].filter(Boolean).join(' ')
-  } catch {
-    return body
-  }
 }

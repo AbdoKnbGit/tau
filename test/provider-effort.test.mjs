@@ -432,10 +432,22 @@ test('legacy transports send native selections in streaming and non-streaming re
   ]
   const previousFetch = globalThis.fetch
   const requests = []
+  const urls = []
   globalThis.fetch = async (url, opts) => {
-    assert.match(String(url), /\/chat\/completions$/)
+    // Command Code sends a model to the route its catalog lists for it;
+    // gpt-5.5 is listed for Responses. Every other legacy gateway is chat.
+    const responses = String(url).endsWith('/provider/v1/responses')
+    if (!responses) assert.match(String(url), /\/chat\/completions$/)
     const request = JSON.parse(opts.body)
     requests.push(request)
+    urls.push(String(url))
+    if (responses) {
+      return new Response([
+        { type: 'response.created', response: { id: 'fixture', model: request.model } },
+        { type: 'response.output_text.delta', output_index: 0, delta: 'ok' },
+        { type: 'response.completed', response: { id: 'fixture', usage: { input_tokens: 1, output_tokens: 1 } } },
+      ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
+    }
     const response = request.stream
       ? `data: ${JSON.stringify({ id: 'fixture', model: request.model, choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
       : JSON.stringify({ id: 'fixture', model: request.model, choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } })
@@ -458,16 +470,17 @@ test('legacy transports send native selections in streaming and non-streaming re
         } else await instance.create(params)
         const request = requests.at(-1)
         assert.equal(request.reasoning_effort ?? request.reasoning?.effort, level, `${provider} stream=${stream}`)
+        if (provider === 'commandcode') assert.match(urls.at(-1), /\/provider\/v1\/responses$/)
       }
       r.executeProviderEffort(provider, model, 'auto', null)
     }
-    // Off must survive the legacy CommandCode finalize hook, not disappear
-    // and let a thinking-enabled server default take over.
+    // Off must survive the CommandCode request builder, not disappear and
+    // let a thinking-enabled server default take over.
     r.executeProviderEffort('commandcode', 'gpt-5.5', 'none', 'high')
     await new r.CommandCodeProvider({ apiKey: 'fixture-key', baseUrl: 'https://fixture.invalid/v1' }).create({
       model: 'gpt-5.5', messages: [{ role: 'user', content: 'Hello' }], max_tokens: 64, effortValue: 'high',
     })
-    assert.equal(requests.at(-1).reasoning_effort, 'none')
+    assert.deepEqual(requests.at(-1).reasoning, { effort: 'none' })
     r.executeProviderEffort('commandcode', 'gpt-5.5', 'auto', null)
     assert.equal(r.getOpenAIReasoningLevel('gpt-6-luna'), 'xhigh')
   } finally { globalThis.fetch = previousFetch }

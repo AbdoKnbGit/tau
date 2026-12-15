@@ -395,12 +395,10 @@ async function _testApiKey(
         break
       }
       case 'commandcode':
+        // An account read with the key alone. It proves the key, not API
+        // access: a plan without it is refused when a model is first used.
         url = 'https://api.commandcode.ai/alpha/whoami'
-        headers = {
-          Authorization: `Bearer ${key}`,
-          'x-cli-environment': 'production',
-          'x-command-code-version': '0.32.2',
-        }
+        headers = { Authorization: `Bearer ${key}` }
         break
       default:
         // Can't test — accept optimistically

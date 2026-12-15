@@ -1,12 +1,13 @@
 /**
  * Command Code's own model catalog: which models take images, how large their
- * windows are, what they are called and what they cost, long-context tiers
- * included.
+ * windows are, what they are called, what they cost (long-context tiers
+ * included) and which Provider API routes serve them.
  *
  * The source is the catalog Command Code's CLI reads,
  * `/provider/v1/models?view=client`: the rows /models lists plus the hidden
- * ones, each with its pricing, input modalities and aliases. Two copies answer,
- * field by field:
+ * ones, each with its pricing, input modalities and aliases. The routes come
+ * from the plain `/provider/v1/models` list, the only one that carries
+ * `supported_endpoints`. Two copies answer, field by field:
  *
  *   live     the rows listModels last fetched, kept on disk so the next
  *            session starts from them
@@ -37,6 +38,8 @@ type Entry = {
   image?: boolean
   context?: number
   price?: CatalogPriceRow
+  /** Provider API routes that serve the model, such as `/responses`. */
+  endpoints?: readonly string[]
 }
 
 type Rates = [input: number, output: number, cacheRead: number | null, cacheWrite: number]
@@ -101,6 +104,12 @@ function toPriceRow(pricing: unknown): CatalogPriceRow | undefined {
   return tiers.length > 0 ? [...base, tiers] : base
 }
 
+function toEndpoints(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const endpoints = value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+  return endpoints.length > 0 ? endpoints : undefined
+}
+
 function toEntry(row: Record<string, unknown>): Entry {
   const context = amount(row.context_length)
   const free = isRecord(row.display) && row.display.badge === 'free'
@@ -112,6 +121,7 @@ function toEntry(row: Record<string, unknown>): Entry {
     context: context !== undefined && context > 0 ? context : undefined,
     // A free model may list no pricing at all; its badge is the price.
     price: toPriceRow(row.pricing) ?? (free ? FREE : undefined),
+    endpoints: toEndpoints(row.supported_endpoints),
   }
 }
 
@@ -188,6 +198,14 @@ export function commandCodeRegistryName(modelId: string): string | undefined {
 }
 
 /**
+ * The Provider API routes Command Code lists for the model (`/messages`,
+ * `/chat/completions`, `/responses`), or undefined when it lists none.
+ */
+export function commandCodeRegistryEndpoints(modelId: string): readonly string[] | undefined {
+  return lookup(modelId, 'endpoints')
+}
+
+/**
  * Command Code's rate for a request whose whole prompt, cached tokens
  * included, was `contextTokens` long, or null when it lists no price.
  */
@@ -201,6 +219,7 @@ export function commandCodeRegistryPrice(
 
 /** The fields this module reads, so the copy on disk stays small. */
 function trimRow(row: Record<string, unknown>): Record<string, unknown> {
+  const endpoints = toEndpoints(row.supported_endpoints)
   return {
     id: row.id,
     ...(typeof row.name === 'string' ? { name: row.name } : {}),
@@ -209,6 +228,7 @@ function trimRow(row: Record<string, unknown>): Record<string, unknown> {
     inputModalities: row.inputModalities,
     ...(row.pricing !== undefined ? { pricing: row.pricing } : {}),
     ...(isRecord(row.display) && row.display.badge ? { display: { badge: row.display.badge } } : {}),
+    ...(endpoints ? { supported_endpoints: endpoints } : {}),
   }
 }
 
