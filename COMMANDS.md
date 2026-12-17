@@ -108,6 +108,26 @@ Turn optional tools on or off. Core tools always stay on. Only available in norm
 **`/fallback`**
 Set a fallback model so Tau keeps going when a model fails mid-session.
 
+**`/goal`**
+Give Tau a goal and it keeps working on it, turn after turn, until the goal is done. It stops after 15 turns, when the model reports it is blocked, or when the token budget runs out. Press Esc to pause a running goal.
+
+```
+/goal <description>                     done when the model says it is done
+/goal <description> --check <command>   done when the command exits 0
+/goal <description> --judge             a second model checks the done claim
+/goal <description> --tokens 200k       token budget for each run
+/goal status                            the goal, its turns, tokens and time
+/goal pause | resume | clear            pause, continue or drop the goal
+/goal edit                              change the goal's text
+```
+
+- `--check` runs the command like the Bash tool (Git Bash on Windows), in the project folder, for up to 2 minutes. For example: `/goal make the tests pass --check npm test`. It cannot be combined with `--judge`.
+- An API error or 3 empty replies in a row also pause the goal. `/goal resume` starts a fresh run: 15 more turns and the same budget.
+- The budget counts uncached input, cache writes and output. When it runs out, the model is told once to wrap up, and the goal pauses at the end of that turn.
+- Setting a new goal while one is unfinished asks before replacing it.
+- A goal stays with its session: `/clear` leaves it behind, and resuming the session brings it back paused.
+- Goal messages are added to the end of the conversation, so the prompt cache keeps working.
+
 **`/dangerously-skip-permissions`**
 Skip permission prompts for this session. Only use it in a trusted sandbox. `/dangerously-skip-permissions off` turns prompts back on. To start in this mode, run `tau --dangerously-skip-permissions`.
 
