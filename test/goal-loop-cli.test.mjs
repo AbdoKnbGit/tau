@@ -198,6 +198,9 @@ async function runSession(pty, { reply, drive, args = [], root: givenRoot }) {
       promptSuggestionEnabled: false,
       permissions: { allow: ['Read'] },
       cleanupPeriodDays: 30,
+      // No animated wordmark: an idle terminal stays quiet, so settle()
+      // can tell when Tau is done drawing.
+      prefersReducedMotion: true,
     })
     write(join(config, '.claude.json'), {
       theme: 'dark',
@@ -284,6 +287,7 @@ async function runSession(pty, { reply, drive, args = [], root: givenRoot }) {
   })
   let term
   let raw = ''
+  let lastOutputAt = Date.now()
   let exited = false
   const screen = () => stripVTControlCharacters(raw).replace(/\s+/g, '')
   const shows = text => screen().includes(text.replace(/\s+/g, ''))
@@ -307,12 +311,22 @@ async function runSession(pty, { reply, drive, args = [], root: givenRoot }) {
       stripVTControlCharacters(raw.slice(from))
         .replace(/\s+/g, '')
         .includes(text.replace(/\s+/g, '')),
-    async type(text) {
+    // Waits until the terminal has been quiet for a moment: the turn, or the
+    // dialog that just closed, is done drawing, so typed keys reach the prompt.
+    async settle(quietMs = 600, maxMs = 8_000) {
+      const until = Date.now() + maxMs
+      while (Date.now() < until && Date.now() - lastOutputAt < quietMs) {
+        await pause(50)
+      }
+    },
+    async type(text, { settle = true } = {}) {
+      if (settle) await this.settle()
       term.write(`\x1b[200~${text}\x1b[201~`)
       await pause(500)
       term.write('\r')
     },
-    async press(keys) {
+    async press(keys, { settle = true } = {}) {
+      if (settle) await this.settle()
       term.write(keys)
       await pause(300)
     },
@@ -339,6 +353,7 @@ async function runSession(pty, { reply, drive, args = [], root: givenRoot }) {
     )
     term.onData(value => {
       raw += value
+      lastOutputAt = Date.now()
     })
     term.onExit(() => {
       exited = true
@@ -416,7 +431,8 @@ const scenarios = {
         await s.type('/goal count to three')
         await s.waitForMain(1)
         await pause(800)
-        await s.press('\x1b')
+        // While the model is still working: the spinner never goes quiet.
+        await s.press('\x1b', { settle: false })
         await s.waitForScreen('Goal paused: you interrupted it.')
         await pause(1000)
         await s.type('what is the capital of France?')
@@ -486,6 +502,9 @@ const scenarios = {
 
   // Replacing an unfinished goal asks first; a finished one is replaced
   // without asking. /goal edit changes the text and keeps the goal paused.
+  // Outcomes are read from the saved goal, not the screen: the terminal only
+  // redraws the cells that change, so text that repeats where an earlier
+  // line stood (like "third aim") never reaches the output whole.
   async 'replace-and-edit'(pty) {
     const session = await runSession(pty, {
       // Decided by the newest message: older goals stay in the history.
@@ -494,62 +513,66 @@ const scenarios = {
           ? { value: `Done.\n${COMPLETE}` }
           : { value: `I need a decision.\n${BLOCKED}` },
       async drive(s) {
-        await s.type('/goal first aim')
-        await s.waitForScreen('Goal paused: the agent reported it is blocked')
-        // Unfinished: the dialog asks; Esc keeps the current goal.
-        await s.type('/goal other aim')
-        await s.waitForScreen('Replace the current goal?')
-        await s.press('\x1b')
-        await s.waitForScreen('Kept the current goal.')
-        // Asked again; Enter takes the first choice, "Replace it".
-        await s.type('/goal second aim')
-        await s.waitFor(
-          () => s.shows('Replace it and start the new goal'),
-          'the replace dialog again',
-        )
-        await pause(500)
-        await s.press('\r')
-        await s.waitForScreen('Goal achieved: second aim')
-        // Finished goals cannot be edited, and are replaced without asking.
-        await s.type('/goal edit')
-        await s.waitForScreen('No unfinished goal to edit.')
-        await s.type('/goal third aim')
-        await s.waitFor(
-          () => s.main().some(body => sent(body).includes('Goal: third aim')),
-          'the third goal starts without a dialog',
-        )
-        await s.waitFor(() => {
+        const goalIs = (description, status) => () => {
           const goal = savedGoal(s.config)
-          return goal?.description === 'third aim' && goal.status === 'paused'
-        }, 'the third goal pauses')
-        await pause(1000)
-        // Esc leaves the goal as it was.
-        await s.type('/goal edit')
-        await s.waitForScreen('Edit the goal')
-        await pause(500)
+          return goal?.description === description && goal.status === status
+        }
+        const drawnSince = (from, text, label) =>
+          s.waitFor(() => s.showsSince(from, text), label)
+
+        await s.type('/goal first aim')
+        await s.waitFor(goalIs('first aim', 'paused'), 'the first goal pauses')
+
+        // Unfinished: the dialog asks; Esc keeps the current goal.
+        let from = s.mark()
+        await s.type('/goal other aim')
+        await drawnSince(from, 'Replace the current goal?', 'the replace dialog')
         await s.press('\x1b')
-        await s.waitForScreen('Goal unchanged.')
-        await pause(800)
-        // Typing reaches the field: "n", "y" and space are text here.
-        const reopened = s.mark()
+        await drawnSince(from, 'Kept the current goal.', 'the goal kept')
+        assert.ok(goalIs('first aim', 'paused')(), 'Esc changed nothing')
+
+        // Asked again; Enter takes the first choice, "Replace it".
+        from = s.mark()
+        await s.type('/goal second aim')
+        await drawnSince(from, 'Replace it and start the new goal', 'the replace dialog again')
+        await s.press('\r')
+        await s.waitFor(goalIs('second aim', 'achieved'), 'the new goal, done')
+
+        // Finished goals cannot be edited, and are replaced without asking.
+        from = s.mark()
         await s.type('/goal edit')
-        await s.waitFor(
-          () => s.showsSince(reopened, 'Enter to save · Esc to cancel'),
-          'the edit field',
-        )
-        await pause(500)
+        await drawnSince(from, 'No unfinished goal to edit.', 'the edit refusal')
+        await s.type('/goal third aim')
+        await s.waitFor(goalIs('third aim', 'paused'), 'the third goal, started at once')
+
+        // Esc leaves the goal as it was.
+        from = s.mark()
+        await s.type('/goal edit')
+        await drawnSince(from, 'Change the text', 'the edit field')
+        await s.press('\x1b')
+        await drawnSince(from, 'Goal unchanged.', 'the edit cancelled')
+        assert.ok(goalIs('third aim', 'paused')(), 'Esc changed nothing')
+
+        // Typing reaches the field: "n", "y" and space are text here.
+        from = s.mark()
+        await s.type('/goal edit')
+        await drawnSince(from, 'Change the text', 'the edit field again')
         for (const character of ' now') {
           await s.press(character)
         }
         await s.press('\r')
-        await s.waitForScreen('Goal changed: third aim now')
-        await s.waitForScreen('It is still paused')
-        await s.type('/goal status')
-        await s.waitForScreen('Goal: third aim now')
+        await s.waitFor(goalIs('third aim now', 'paused'), 'the edited goal, still paused')
       },
     })
-    const firsts = session.main().map(body => sent(body))
-    assert.ok(!firsts.some(text => text.includes('Goal: other aim')), 'the cancelled goal never started')
+    const sentGoals = session.main().map(body => sent(body))
+    assert.ok(
+      !sentGoals.some(text => text.includes('Goal: other aim')),
+      'the cancelled goal never started',
+    )
+    assert.ok(
+      sentGoals.some(text => text.includes('Goal: third aim')),
+      'the third goal started without a dialog',
+    )
     await removeRoot(session.root)
   },
 
