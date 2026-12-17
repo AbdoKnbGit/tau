@@ -6,7 +6,7 @@ const goal = {
   description:
     'Set a goal that auto-continues until a check command passes or a judge accepts it',
   argumentHint:
-    '<description> [--judge] [--check <command>] | status | pause | resume | clear',
+    '<description> [--judge] [--tokens <count>] [--check <command>] | status | pause | resume | edit | clear',
   load: () => import('./goal.js'),
 } satisfies Command
 

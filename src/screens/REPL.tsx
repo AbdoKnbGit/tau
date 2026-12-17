@@ -156,6 +156,8 @@ import { logEvent, type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPAT
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js';
 import { textForResubmit, handleMessageFromStream, type StreamingToolUse, type StreamingThinking, isCompactBoundaryMessage, getMessagesAfterCompactBoundary, getContentText, createUserMessage, createAssistantMessage, createPlanFileRenamedMessage, createTurnDurationMessage, createAgentsKilledMessage, createApiMetricsMessage, createSystemMessage, createCommandInputMessage, formatCommandInputTags } from '../utils/messages.js';
 import { generateSessionTitle } from '../utils/sessionTitle.js';
+import { pauseGoalForUserInterrupt } from '../services/goal/controller.js';
+import { takeGoalRestoreNotice } from '../services/goal/store.js';
 import { BASH_INPUT_TAG, COMMAND_MESSAGE_TAG, COMMAND_NAME_TAG, LOCAL_COMMAND_STDOUT_TAG } from '../constants/xml.js';
 import { escapeXml } from '../utils/xml.js';
 import type { ThinkingConfig } from '../utils/thinking.js';
@@ -1753,6 +1755,19 @@ export function REPL({
     }
   }, [toolPermissionContext.mode, setMessages]);
 
+  // A session resumed at launch (--resume, --continue) brings back its
+  // unfinished /goal, paused. Say so once (display-only: system messages never
+  // reach the model). /resume inside the REPL says so where it resets the
+  // messages; a /clear session never has a saved goal.
+  useEffect(() => {
+    const notice = takeGoalRestoreNotice();
+    if (notice) {
+      // 'suggestion', like "Session resumed": 'info' lines are verbose-only.
+      setMessages(prev => [...prev, createSystemMessage(notice, 'suggestion')]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, at launch
+  }, []);
+
   // If worktree creation was slow and sparse-checkout isn't configured,
   // nudge the user toward settings.worktree.sparsePaths.
   const worktreeTipShownRef = useRef(false);
@@ -2069,6 +2084,13 @@ export function REPL({
       // Use a callback to ensure we're not dependent on stale state
       setMessages(() => messages);
 
+      // The resumed session's unfinished /goal comes back paused; say so
+      // after the reset above, which would drop an earlier notice.
+      const goalNotice = takeGoalRestoreNotice();
+      if (goalNotice) {
+        setMessages(prev => [...prev, createSystemMessage(goalNotice, 'suggestion')]);
+      }
+
       // Clear any active tool JSX
       setToolJSX(null);
 
@@ -2268,6 +2290,16 @@ export function REPL({
       setMessages(prev => [...prev, createAssistantMessage({
         content: streamingText
       })]);
+    }
+
+    // Esc on a running /goal loop: pause the goal, or the next (maybe
+    // unrelated) message would restart the loop. The notice is display-only:
+    // system messages never reach the model.
+    if (abortController && !abortController.signal.aborted && !activeRemote.isRemoteMode) {
+      const goalNotice = pauseGoalForUserInterrupt();
+      if (goalNotice) {
+        setMessages(prev => [...prev, createSystemMessage(goalNotice, 'warning')]);
+      }
     }
     resetLoadingState();
 

@@ -1,5 +1,8 @@
-import { spawn } from 'child_process'
+import { unlink } from 'fs/promises'
 
+import { tailFile } from '../../utils/fsOperations.js'
+import type { ShellCommand } from '../../utils/ShellCommand.js'
+import { exec } from '../../utils/Shell.js'
 import type { GoalCheckResult } from './types.js'
 
 // Cap on captured output. The failing tail (errors, failed assertions) is the
@@ -12,81 +15,105 @@ const MAX_OUTPUT_CHARS = 4_000
 // the goal rather than looping.
 export const DEFAULT_CHECK_TIMEOUT_MS = 120_000
 
-function tail(buffers: string[], max: number): string {
-  const joined = buffers.join('')
-  if (joined.length <= max) return joined
-  return '…[truncated]\n' + joined.slice(joined.length - max)
+function tail(text: string, max: number): string {
+  if (text.length <= max) return text
+  let start = text.length - max
+  // Never start inside a surrogate pair.
+  const code = text.charCodeAt(start)
+  if (code >= 0xdc00 && code <= 0xdfff) start++
+  return '…[truncated]\n' + text.slice(start)
+}
+
+async function readOutputFileTail(path: string): Promise<string> {
+  try {
+    // Bytes, not characters: 4 bytes per character covers any UTF-8 text.
+    const { content } = await tailFile(path, MAX_OUTPUT_CHARS * 4)
+    // A cut through a multi-byte character decodes as U+FFFD.
+    return content.replace(/^\uFFFD+/, '')
+  } catch {
+    return ''
+  } finally {
+    void unlink(path).catch(() => {})
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
- * Runs the goal's check command and reports pass/fail by exit code. Pure
- * side-effect boundary: spawns a child process, never touches the conversation
- * or the model, so it has zero cache impact. Always resolves (never rejects) so
- * a spawn failure degrades to "not passed" instead of crashing the turn.
+ * Runs the goal's check command and reports pass/fail by exit code.
+ *
+ * The check runs exactly like a Bash tool call: the same shell (Git Bash on
+ * Windows, not cmd.exe), the same environment and shell snapshot, and the same
+ * process handling. On timeout or cancel the whole process tree is killed, and
+ * the result arrives when the shell exits, even if a child it started still
+ * holds the output open.
+ *
+ * Never touches the conversation or the model, so it has zero cache impact.
+ * Always resolves (never rejects): a command that cannot start comes back with
+ * `error` set, which pauses the goal instead of counting as a failed check.
  */
-export function runGoalCheck(
+export async function runGoalCheck(
   command: string,
   cwd: string,
   timeoutMs: number = DEFAULT_CHECK_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<GoalCheckResult> {
-  return new Promise<GoalCheckResult>(resolve => {
-    const chunks: string[] = []
-    let settled = false
-    let timedOut = false
+  if (signal?.aborted) {
+    return { passed: false, exitCode: null, output: '', timedOut: false, aborted: true }
+  }
+  // The check gets its own controller. The shell runner keeps a command alive
+  // on an 'interrupt' abort (so a tool call can move to the background), but a
+  // check must stop on any cancel.
+  const controller = new AbortController()
+  const forward = () => controller.abort('goal-check-cancelled')
+  signal?.addEventListener('abort', forward, { once: true })
 
-    const child = spawn(command, {
-      cwd,
-      shell: true,
-      windowsHide: true,
-      // Detach so we can kill the whole shell + children on timeout.
-      env: process.env,
+  let shellCommand: ShellCommand | undefined
+  try {
+    shellCommand = await exec(command, controller.signal, 'bash', {
+      timeout: timeoutMs,
+      // A per-run directory: the session's working directory never moves.
+      workdir: cwd,
+      preventCwdChanges: true,
     })
-
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill('SIGTERM')
-      // Escalate if it ignores SIGTERM.
-      setTimeout(() => child.kill('SIGKILL'), 2_000).unref()
-    }, timeoutMs)
-    timer.unref()
-
-    const onData = (data: Buffer) => {
-      chunks.push(data.toString())
-      // Bound memory: keep only what we'll surface.
-      if (chunks.length > 64) {
-        const merged = tail(chunks, MAX_OUTPUT_CHARS)
-        chunks.length = 0
-        chunks.push(merged)
-      }
-    }
-    child.stdout?.on('data', onData)
-    child.stderr?.on('data', onData)
-
-    const finish = (result: GoalCheckResult) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(result)
-    }
-
-    child.on('error', err => {
-      finish({
+    const result = await shellCommand.result
+    if (result.preSpawnError) {
+      return {
         passed: false,
         exitCode: null,
-        output: `Failed to run check command: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        output: '',
         timedOut: false,
-      })
-    })
-
-    child.on('close', code => {
-      finish({
-        passed: !timedOut && code === 0,
-        exitCode: code,
-        output: tail(chunks, MAX_OUTPUT_CHARS).trim(),
-        timedOut,
-      })
-    })
-  })
+        error: result.preSpawnError,
+      }
+    }
+    const timedOut = shellCommand.timedOut === true
+    const aborted = !timedOut && controller.signal.aborted
+    const stdout = result.outputFilePath
+      ? await readOutputFileTail(result.outputFilePath)
+      : result.stdout
+    // stderr holds the runner's own notes, such as "Command timed out after 2m".
+    const output = [stdout.trim(), result.stderr.trim()]
+      .filter(Boolean)
+      .join('\n')
+    return {
+      passed: !timedOut && !aborted && result.code === 0,
+      exitCode: timedOut || aborted ? null : result.code,
+      output: tail(output, MAX_OUTPUT_CHARS),
+      timedOut,
+      ...(aborted ? { aborted: true } : {}),
+    }
+  } catch (error) {
+    return {
+      passed: false,
+      exitCode: null,
+      output: '',
+      timedOut: false,
+      error: errorText(error),
+    }
+  } finally {
+    signal?.removeEventListener('abort', forward)
+    shellCommand?.cleanup()
+  }
 }

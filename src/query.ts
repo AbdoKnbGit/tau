@@ -15,7 +15,11 @@ import {
   type AutoCompactTrackingState,
 } from './services/compact/autoCompact.js'
 import { buildPostCompactMessages } from './services/compact/compact.js'
-import { evaluateGoalTurn } from './services/goal/controller.js'
+import {
+  evaluateGoalTurn,
+  pauseGoalAfterTurnError,
+  takeGoalBudgetWrapUp,
+} from './services/goal/controller.js'
 import { getGoal } from './services/goal/store.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const reactiveCompact = feature('REACTIVE_COMPACT')
@@ -208,6 +212,17 @@ function* yieldMissingToolResultBlocks(
 }
 
 /**
+ * A turn that ends on an error also ends a running /goal loop. Pause the goal
+ * and say so, or the user's next message would silently restart it. Yields
+ * nothing when no goal is running; the notice is display-only (system
+ * messages never reach the model).
+ */
+function* pauseGoalOnTurnError(toolUseContext: ToolUseContext, cause: string) {
+  const notice = pauseGoalAfterTurnError(toolUseContext, cause)
+  if (notice) yield createSystemMessage(notice, 'warning')
+}
+
+/**
  * The rules of thinking are lengthy and fortuitous. They require plenty of thinking
  * of most long duration and deep meditation for a wizard to wrap one's noggin around.
  *
@@ -354,6 +369,9 @@ async function* queryLoop(
   // repeating ourselves burns tokens without adding information.
   const loopBreakersSent = new Set<string>()
   const stopHookContinuations = new StopHookContinuationGuard()
+  // Whether the current /goal turn called any tool since its last nudge. A
+  // turn with no tool call and no text is an empty reply (see goal/controller).
+  let goalTurnRanTools = false
 
   // Checks on running background work, counted across this loop (one user
   // turn). When the model keeps checking after a nudge, the next response is
@@ -951,6 +969,7 @@ async function* queryLoop(
           content: PROMPT_TOO_LONG_ERROR_MESSAGE,
           error: 'invalid_request',
         })
+        yield* pauseGoalOnTurnError(toolUseContext, 'a full context window')
         return { reason: 'blocking_limit' }
       }
     }
@@ -1306,6 +1325,7 @@ async function* queryLoop(
         yield createAssistantAPIErrorMessage({
           content: error.message,
         })
+        yield* pauseGoalOnTurnError(toolUseContext, 'an image error')
         return { reason: 'image_error' }
       }
 
@@ -1344,6 +1364,7 @@ async function* queryLoop(
 
       // To help track down bugs, log loudly for ants
       logAntError('Query error', error)
+      yield* pauseGoalOnTurnError(toolUseContext, 'a model error')
       return { reason: 'model_error', error }
     }
 
@@ -1543,6 +1564,10 @@ async function* queryLoop(
         // → retry → error → … (the hook injects more tokens each cycle).
         yield lastMessage
         void executeStopFailureHooks(lastMessage, toolUseContext)
+        yield* pauseGoalOnTurnError(
+          toolUseContext,
+          isWithheldMedia ? 'an image error' : 'a prompt that is too long',
+        )
         return { reason: isWithheldMedia ? 'image_error' : 'prompt_too_long' }
       } else if (feature('CONTEXT_COLLAPSE') && isWithheld413) {
         // reactiveCompact compiled out but contextCollapse withheld and
@@ -1550,6 +1575,7 @@ async function* queryLoop(
         // early-return rationale — don't fall through to stop hooks.
         yield lastMessage
         void executeStopFailureHooks(lastMessage, toolUseContext)
+        yield* pauseGoalOnTurnError(toolUseContext, 'a prompt that is too long')
         return { reason: 'prompt_too_long' }
       }
 
@@ -1656,6 +1682,7 @@ async function* queryLoop(
           yield lastMessage
         }
         void executeStopFailureHooks(lastMessage, toolUseContext)
+        yield* pauseGoalOnTurnError(toolUseContext, 'an API error')
         return { reason: 'completed' }
       }
 
@@ -1780,22 +1807,32 @@ async function* queryLoop(
                   .join('\n'),
               }
             : undefined,
+          { ranTools: goalTurnRanTools },
         )
         if (goalDecision.kind === 'achieved') {
-          yield createSystemMessage(goalDecision.systemText, 'info')
+          // Shown in every view ('info' lines are verbose-only): finishing the
+          // goal is the one outcome the user is waiting for.
+          yield createSystemMessage(goalDecision.systemText, 'suggestion')
         } else if (goalDecision.kind === 'paused') {
           yield createSystemMessage(goalDecision.systemText, 'warning')
         } else if (goalDecision.kind === 'continue') {
           yield createSystemMessage(goalDecision.systemText, 'info')
+          // Yielded, not only sent: the conversation keeps the nudge (hidden
+          // as isMeta), so the request after the loop ends repeats exactly
+          // what the loop sent and reads it from the cache. A nudge that is
+          // sent but not kept makes the next request differ from here on.
+          const continuation = createUserMessage({
+            content: goalDecision.continuationText,
+            isMeta: true,
+          })
+          yield continuation
+          goalTurnRanTools = false
           state = {
             messages: [
               ...messagesForQuery,
               ...assistantMessages,
-              createUserMessage({
-                content: goalDecision.continuationText,
-                isMeta: true,
-              }),
               ...(stopHookResult.additionalContextMessages ?? []),
+              continuation,
             ],
             toolUseContext,
             autoCompactTracking: tracking,
@@ -1817,6 +1854,7 @@ async function* queryLoop(
 
     let shouldPreventContinuation = false
     stopHookContinuations.resetAfterToolCall()
+    goalTurnRanTools = true
     let updatedToolUseContext = toolUseContext
 
     queryCheckpoint('query_tool_execution_start')
@@ -2287,6 +2325,23 @@ async function* queryLoop(
         if (verdict.action === 'stop') {
           waitLoopStop = verdict
         }
+      }
+    }
+
+    // /goal token budget: once a running goal has used its budget, tell the
+    // model, once, to wrap up; the loop then stops at the end of the turn.
+    // Appended after every tool result, attachment and nudge, and yielded so
+    // the conversation keeps it and the next request's prefix still matches.
+    // Nothing happens without a goal that has a budget.
+    {
+      const wrapUp = takeGoalBudgetWrapUp(toolUseContext)
+      if (wrapUp) {
+        const wrapUpMessage = createUserMessage({
+          content: wrapUp,
+          isMeta: true,
+        })
+        yield wrapUpMessage
+        toolResults.push(wrapUpMessage)
       }
     }
 
