@@ -182,8 +182,8 @@ test('NIM and Cloudflare borrow a smaller window from other hosts, never a large
   assert.equal(r.lookupCatalogContextWindowAnyHost(['deepseek-ai/deepseek-v4-pro'], 200_000), undefined)
 })
 
-test('the OpenAI catalog flags its rows as taking images, GPT-6.2 included', () => {
-  for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-sol', 'openai/gpt-5.6-luna']) {
+test('the OpenAI catalog flags its rows as taking images, GPT-6.2 and 6.3 included', () => {
+  for (const id of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-sol', 'openai/gpt-5.6-luna']) {
     assert.equal(r.openAICatalogImageInput(id), true)
     assert.equal(r.catalogImageInput('openai', id), true)
   }

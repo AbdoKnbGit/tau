@@ -22,7 +22,8 @@ export function SystemAPIErrorMessage(t0) {
     retryAttempt,
     error,
     retryInMs,
-    maxRetries
+    maxRetries,
+    waitingForNetwork
   } = t1;
   const hidden = true && retryAttempt < 4;
   const [countdownMs, setCountdownMs] = useState(0);
@@ -101,11 +102,12 @@ export function SystemAPIErrorMessage(t0) {
     t8 = $[18];
   }
   const t9 = retryInSecondsLive === 1 ? "second" : "seconds";
+  // Past the usual retries a request that cannot connect waits for the network.
+  const attemptLabel = waitingForNetwork ? `${retryAttempt}, waiting for the network` : `${retryAttempt}/${maxRetries}`;
   let t10;
-  if ($[19] !== maxRetries || $[20] !== retryAttempt || $[21] !== retryInSecondsLive || $[22] !== t9) {
-    t10 = <Text dimColor={true}>Retrying in {retryInSecondsLive}{" "}{t9}… (attempt{" "}{retryAttempt}/{maxRetries}){process.env.API_TIMEOUT_MS ? ` · API_TIMEOUT_MS=${process.env.API_TIMEOUT_MS}ms, try increasing it` : ""}</Text>;
-    $[19] = maxRetries;
-    $[20] = retryAttempt;
+  if ($[19] !== attemptLabel || $[21] !== retryInSecondsLive || $[22] !== t9) {
+    t10 = <Text dimColor={true}>Retrying in {retryInSecondsLive}{" "}{t9}… (attempt{" "}{attemptLabel}){process.env.API_TIMEOUT_MS ? ` · API_TIMEOUT_MS=${process.env.API_TIMEOUT_MS}ms, try increasing it` : ""}</Text>;
+    $[19] = attemptLabel;
     $[21] = retryInSecondsLive;
     $[22] = t9;
     $[23] = t10;

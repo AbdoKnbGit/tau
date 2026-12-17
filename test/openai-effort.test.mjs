@@ -303,6 +303,23 @@ test('GPT-6.1 Sol reads and sends every supported effort without a downgrade', a
   assert.equal((await sendNative({ model: 'gpt-6.1-sol', effortValue: 'xhigh' })).body.reasoning.effort, 'xhigh')
 })
 
+test('GPT-6.3 Astra sends Low through max, as models.dev lists them', async () => {
+  for (const model of ['gpt-6.3-astra', 'openai/gpt-6.3-astra', 'GPT-6.3-ASTRA']) {
+    assert.deepEqual(r.getAllReasoningLevels(model), levels)
+  }
+  for (const level of levels) {
+    configure(level)
+    assert.equal(r.getOpenAIReasoningLevel('gpt-6.3-astra'), level)
+    for (const send of [sendNative, sendLegacy]) {
+      const { body } = await send({ model: 'gpt-6.3-astra' })
+      assert.equal(body.model, 'gpt-6.3-astra')
+      assert.deepEqual(body.reasoning, send === sendNative
+        ? { effort: level, summary: 'auto' } : { effort: level })
+      assert.equal(body.service_tier, undefined, 'the Fast tier stays off')
+    }
+  }
+})
+
 test('GPT-6.1 Terra persists, displays and sends all six reasoning levels', async () => {
   const terraLevels = ['none', ...levels]
   for (const model of ['gpt-6.1-terra', 'openai/gpt-6.1-terra', 'GPT-6.1-TERRA', 'gpt-6.1-terra-2026-10-26']) {

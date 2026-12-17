@@ -62,6 +62,38 @@ export function isRetryableNetworkError(error: unknown): boolean {
   return message.includes('fetch failed') || message.includes('failed to fetch')
 }
 
+/**
+ * The connection itself never came up: the host name did not resolve, the
+ * network had no route, nothing answered or connecting timed out. A turn
+ * waits these out rather than ending (withRetry's waitsForNetwork). A
+ * request that reached the server and then failed, a request timeout and a
+ * TLS failure are not one.
+ */
+const CONNECT_FAILURE_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'EHOSTDOWN',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+])
+
+export function isConnectFailure(error: unknown): boolean {
+  if (error instanceof ProviderFailureError) return false
+  let current: unknown = error
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (typeof current !== 'object' || current === null) return false
+    const { code, errors, cause } = current as { code?: unknown; errors?: unknown; cause?: unknown }
+    if (typeof code === 'string') return CONNECT_FAILURE_CODES.has(code)
+    // Every address of a dual-stack host refused: Node's AggregateError.
+    current = Array.isArray(errors) && errors.length > 0 ? errors[0] : cause
+  }
+  return false
+}
+
 export function createRetryableConnectionError(
   messagePrefix: string,
   error: unknown,

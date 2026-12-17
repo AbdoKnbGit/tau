@@ -485,8 +485,13 @@ function writeRetryNotice(
 ): void {
   const provider = PROVIDER_DISPLAY_NAMES[getAPIProvider()]
   const problem = status === null ? `${provider} did not respond` : `${provider} returned ${status}`
+  // Only a request that cannot connect retries past the usual limit: it waits
+  // for the network (withRetry's waitsForNetwork).
+  const count = attempt > maxRetries
+    ? `attempt ${attempt}, waiting for the network`
+    : `attempt ${attempt} of ${maxRetries}`
   writeToStderr(
-    `${problem}. Retrying in ${Math.ceil(delayMs / 1000)}s (attempt ${attempt} of ${maxRetries}).\n`,
+    `${problem}. Retrying in ${Math.ceil(delayMs / 1000)}s (${count}).\n`,
   )
 }
 

@@ -1,11 +1,12 @@
 /** Run: bun run src/services/api/transport_error.test.ts */
 
 import assert from 'node:assert/strict'
-import { APIUserAbortError } from '@anthropic-ai/sdk'
+import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from '@anthropic-ai/sdk'
 import {
   getAPIUserAbortError,
   getBoundedProviderRetryAfterMs,
   getProviderHttpStatus,
+  isConnectFailure,
   isRetryableProviderError,
   isRetryableProviderHttpStatus,
   isTerminalProviderQuotaError,
@@ -80,5 +81,34 @@ assert(
     abortController.signal,
   ) instanceof APIUserAbortError,
 )
+
+// What fetch throws when the connection never comes up, wrapped the way the
+// lanes wrap it (createRetryableConnectionError) and the way the SDK does.
+const connectError = (code: string): Error =>
+  new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ${code}`), { code }) })
+for (const code of ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT']) {
+  assert(isConnectFailure(connectError(code)), code)
+  assert(isConnectFailure(new APIConnectionError({ message: 'Codex API connection error: fetch failed', cause: connectError(code) })), `wrapped ${code}`)
+}
+// Every address of a dual-stack host refused, with and without Node's code on the aggregate.
+const refused = () => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+assert(isConnectFailure(new TypeError('fetch failed', { cause: Object.assign(new AggregateError([refused(), refused()]), { code: 'ECONNREFUSED' }) })))
+assert(isConnectFailure(new TypeError('fetch failed', { cause: new AggregateError([refused(), refused()]) })))
+// Reached the server, timed out, failed TLS, or stalled: not a connect failure.
+for (const failure of [
+  connectError('ECONNRESET'),
+  connectError('EPIPE'),
+  connectError('UND_ERR_SOCKET'),
+  connectError('ERR_SSL_BAD_RECORD_MAC'),
+  new APIConnectionTimeoutError(),
+  new APIConnectionError({ message: 'Native provider stream setup timed out', cause: new Error('Stream idle timeout - no chunks received for 300000ms') }),
+  new TypeError('fetch failed'),
+  new Error('getaddrinfo ENOTFOUND in a message only'),
+  Object.assign(new Error('openai API error 503'), { status: 503 }),
+  null,
+  'fetch failed',
+]) {
+  assert.equal(isConnectFailure(failure), false, String(failure))
+}
 
 console.log('Provider transport error tests passed')

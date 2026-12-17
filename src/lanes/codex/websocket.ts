@@ -10,11 +10,12 @@
  * did. Same request body, same prefix: only the transport differs.
  *
  * Protocol, as codex-rs speaks it: connect to `wss://<base>/responses` with
- * the usual headers plus `OpenAI-Beta: responses_websockets=2026-02-06`, send
- * `{"type":"response.create", ...request}` as one text frame, read one JSON
- * event per frame (the same events the SSE stream carries) until a terminal
- * one. A connection serves one request at a time and is reused while the
- * conversation lasts; the server ends it after 60 minutes.
+ * the usual headers plus `OpenAI-Beta: responses_websockets=2026-02-06` and a
+ * permessage-deflate offer, send `{"type":"response.create", ...request}` as
+ * one text frame, read one JSON event per frame (the same events the SSE
+ * stream carries) until a terminal one. A connection serves one request at a
+ * time and is reused while the conversation lasts; the server ends it after
+ * 60 minutes.
  */
 
 import WebSocket from 'ws'
@@ -141,7 +142,11 @@ class ResponsesSocket {
   ) {
     this.socket = new WebSocket(url, {
       headers,
-      perMessageDeflate: false,
+      // Compressed frames (permessage-deflate). Each request carries the
+      // whole conversation: on a GPT-6 Luna turn the socket sent 65% fewer
+      // bytes, with the same cache reads (2026-12-17). A server that declines
+      // leaves the frames as they were.
+      perMessageDeflate: true,
       handshakeTimeout: CONNECT_TIMEOUT_MS,
     })
     // Only a newly opened socket's upgrade belongs to this turn. Reusing a

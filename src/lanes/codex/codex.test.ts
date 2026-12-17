@@ -63,6 +63,7 @@ async function main(): Promise<void> {
   await test('lists the GPT-6 and GPT-5.6 families with models.dev metadata', async () => {
     const models = await codexLane.listModels()
     const expected = [
+      ['gpt-6.3-astra', 'GPT-6.3 Astra'],
       ['gpt-6.2-sol', 'GPT-6.2 Sol'],
       ['gpt-6.2-astra', 'GPT-6.2 Astra'],
       ['gpt-6.1-sol', 'GPT-6.1 Sol'],
@@ -131,7 +132,7 @@ async function main(): Promise<void> {
   })
   await test('GPT-6 models get reasoning, and Low through Ultra', () => {
     setOpenAIReasoningLevel('high')
-    for (const model of ['gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra']) {
+    for (const model of ['gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-6.3-astra']) {
       assert(getAllReasoningLevels(model).join(',') === 'low,medium,high,xhigh,max', `${model} levels`)
       const reasoning = resolveReasoning({ type: 'disabled' }, model)
       assert(reasoning?.effort === 'high', `${model} must carry the chosen effort, got ${JSON.stringify(reasoning)}`)

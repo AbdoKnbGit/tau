@@ -4,7 +4,8 @@ import type { APIProvider } from './providers.js'
 /**
  * The OpenAI (Codex) model catalog, shared by the Codex lane and the legacy
  * OpenAI provider. Ids and windows are models.dev's (GPT-6.2 Sol and Astra
- * checked 2026-12-01): every listed model has a 1,050,000-token window whose
+ * checked 2026-12-01, GPT-6.3 Astra 2026-12-17, paid plans only): every
+ * listed model has a 1,050,000-token window whose
  * prompt ceiling is 922,000 tokens; contextWindows.ts holds compaction to that
  * ceiling from the same catalog. Every row takes image input (`vision`).
  *
@@ -12,6 +13,7 @@ import type { APIProvider } from './providers.js'
  * same for everyone, and a row the plan does not include fails on request.
  */
 export const OPENAI_CODEX_MODELS: readonly ModelInfo[] = [
+  { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', contextWindow: 1050000, supportsToolCalling: true, tags: ['reasoning', 'vision'] },
   { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', contextWindow: 1050000, supportsToolCalling: true, tags: ['reasoning', 'vision'] },
   { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', contextWindow: 1050000, supportsToolCalling: true, tags: ['reasoning', 'vision'] },
   { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', contextWindow: 1050000, supportsToolCalling: true, tags: ['reasoning', 'vision'] },

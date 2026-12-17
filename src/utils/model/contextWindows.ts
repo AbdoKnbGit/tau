@@ -33,6 +33,7 @@ type ContextWindowMap = Record<string, number>
 const OPENAI_LONG_CONTEXT_WINDOW = 1_050_000
 /** OpenAI rows whose 922K input ceiling holds even without a cached catalog. */
 const OPENAI_FIXED_CEILING_MODELS: ReadonlySet<string> = new Set([
+  'gpt-6.3-astra',
   'gpt-6.2-sol',
   'gpt-6.2-astra',
   'gpt-6.1-sol',
@@ -81,9 +82,10 @@ const PROVIDER_SCOPED_CONTEXT_WINDOWS: Partial<Record<APIProvider, ContextWindow
       levels.map(level => [`gemini-4-${family}-${level}`, GEMINI_LONG_CONTEXT_WINDOW])),
   ]),
   // GPT-6 on the OpenAI (Codex) provider, per models.dev (2026-09-26;
-  // GPT-6.1 Terra checked 2026-11-10, GPT-6.2 Sol and Astra 2026-12-01).
-  // Input ceilings are applied separately below.
+  // GPT-6.1 Terra checked 2026-11-10, GPT-6.2 Sol and Astra 2026-12-01,
+  // GPT-6.3 Astra 2026-12-17). Input ceilings are applied separately below.
   openai: {
+    'gpt-6.3-astra': OPENAI_LONG_CONTEXT_WINDOW,
     'gpt-6.2-sol': OPENAI_LONG_CONTEXT_WINDOW,
     'gpt-6.2-astra': OPENAI_LONG_CONTEXT_WINDOW,
     'gpt-6.1-sol': OPENAI_LONG_CONTEXT_WINDOW,
@@ -573,10 +575,11 @@ function capToPromptCeiling(
   if (ANTHROPIC_NATIVE_PROVIDERS.has(provider)) {
     return window
   }
-  // GPT-6.1 Sol and Terra, GPT-6.2 Sol and Astra: models.dev's OpenAI rows
-  // (Terra checked 2026-11-10, 6.2 on 2026-12-01). Keep their input ceiling
-  // even before the catalog is cached, after /models records the larger total
-  // window. Other hosts retain their own limits.
+  // GPT-6.1 Sol and Terra, GPT-6.2 Sol and Astra, GPT-6.3 Astra: models.dev's
+  // OpenAI rows (Terra checked 2026-11-10, 6.2 on 2026-12-01, 6.3 on
+  // 2026-12-17). Keep their input ceiling even before the catalog is cached,
+  // after /models records the larger total window. Other hosts retain their
+  // own limits.
   const ceiling = lookupCatalogPromptCeiling(provider, candidates)
     ?? (provider === 'openai' && candidates.some(candidate =>
       OPENAI_FIXED_CEILING_MODELS.has(candidate)) ? 922_000 : undefined)

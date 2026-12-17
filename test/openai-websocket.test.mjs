@@ -49,7 +49,10 @@ const events = id => [
 
 // One local server for both transports. `refuse` answers upgrades with 426;
 // `answerDelayMs` holds every answer that long, so a request stays in flight.
-const seen = { connections: [], socketRequests: [], httpRequests: [], refuse: false, turnState: false, firstEvent: null, firstEventTimes: Infinity, answerDelayMs: 0 }
+const seen = { connections: [], socketRequests: [], httpRequests: [], refuse: false, turnState: false, firstEvent: null, firstEventTimes: Infinity, answerDelayMs: 0,
+  // `deflate` routes upgrades to a server that accepts permessage-deflate, as
+  // the ChatGPT backend does; `wire` records what each request cost on the socket.
+  deflate: false, extensions: [], wire: [] }
 const server = createServer((req, res) => {
   let raw = ''
   req.on('data', chunk => { raw += chunk })
@@ -62,6 +65,7 @@ const server = createServer((req, res) => {
   })
 })
 const wss = new WebSocketServer({ noServer: true })
+const deflatingWss = new WebSocketServer({ noServer: true, perMessageDeflate: true })
 server.on('upgrade', (req, socket, head) => {
   if (seen.refuse) {
     // The client drops the connection as soon as it reads the refusal.
@@ -69,10 +73,15 @@ server.on('upgrade', (req, socket, head) => {
     socket.end('HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n')
     return
   }
-  wss.handleUpgrade(req, socket, head, ws => {
+  ;(seen.deflate ? deflatingWss : wss).handleUpgrade(req, socket, head, ws => {
     seen.connections.push(req.headers)
+    seen.extensions.push(ws.extensions)
+    let readBefore = socket.bytesRead
     ws.on('message', data => {
-      seen.socketRequests.push(JSON.parse(data.toString()))
+      const text = data.toString()
+      seen.wire.push({ json: Buffer.byteLength(text), socket: socket.bytesRead - readBefore })
+      readBefore = socket.bytesRead
+      seen.socketRequests.push(JSON.parse(text))
       const count = seen.socketRequests.length
       setTimeout(() => {
         if (seen.firstEvent && count <= seen.firstEventTimes) {
@@ -90,8 +99,9 @@ const baseUrl = `http://127.0.0.1:${server.address().port}`
 
 test.after(async () => {
   r.codexApi.clearChain()
-  for (const client of wss.clients) client.terminate()
+  for (const client of [...wss.clients, ...deflatingWss.clients]) client.terminate()
   wss.close()
+  deflatingWss.close()
   await new Promise(resolve => server.close(resolve))
   const resolved = realpathSync(fixtureDirectory)
   const child = relative(tempRoot, resolved)
@@ -110,6 +120,9 @@ test.beforeEach(() => {
   seen.firstEvent = null
   seen.firstEventTimes = Infinity
   seen.answerDelayMs = 0
+  seen.deflate = false
+  seen.extensions.length = 0
+  seen.wire.length = 0
   r.codexApi.clearChain()
   r.resetReadiness()
   r.installNativeLaneReadinessResolver(r.providerUsesNativeLane)
@@ -160,6 +173,28 @@ test('a ChatGPT login streams every request of a conversation over one kept sock
   assert.equal(headers.authorization, 'Bearer oauth-fixture')
   assert.equal(headers.originator, 'codex_cli_rs')
   assert.equal(headers.session_id, 'conversation-fixture')
+  assert.match(headers['sec-websocket-extensions'] ?? '', /^permessage-deflate\b/, 'the socket asks for compression')
+  assert.deepEqual(seen.extensions, [''], 'a server that does not compress keeps plain frames')
+})
+
+test('a server that accepts compression gets each request compressed, and intact', async () => {
+  seen.deflate = true
+  // A conversation's bulk: code and tool output, repetitive as real JSON is.
+  const bulk = Array.from({ length: 4000 }, (_, i) => `line ${i}: const value${i % 50} = compute(input, ${i % 7});`).join('\n')
+  await send('conversation-fixture', { messages: [{ role: 'user', content: bulk }] })
+  await send('conversation-fixture', { messages: [{ role: 'user', content: bulk }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'again' }] })
+  assert.equal(seen.httpRequests.length, 0)
+  assert.equal(seen.connections.length, 1, 'compression keeps the one kept socket')
+  assert.deepEqual(seen.extensions, ['permessage-deflate'])
+  assert.equal(seen.socketRequests.length, 2)
+  const tail = JSON.stringify(bulk.slice(-200)).slice(1, -1)
+  for (const request of seen.socketRequests) {
+    assert.ok(JSON.stringify(request.input).includes(tail), 'the request arrived whole')
+  }
+  for (const { json, socket } of seen.wire) {
+    assert.ok(json > 150_000, `request too small to judge: ${json}`)
+    assert.ok(socket < json / 3, `expected compressed frames, ${socket} bytes on the socket for ${json} of JSON`)
+  }
 })
 
 test('a spent plan over the socket fails on the first answer, says when it resets, and is marked as a failure', async () => {

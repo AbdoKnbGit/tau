@@ -145,6 +145,28 @@ test('GPT-6.2 Sol and Astra keep the 922K input ceiling of their 1.05M window', 
   }
 })
 
+test('GPT-6.3 Astra keeps the 922K input ceiling of its 1.05M window', () => {
+  for (const catalog of [{}, PAYLOAD]) {
+    useCatalogue(catalog)
+    for (const model of ['gpt-6.3-astra', 'openai/gpt-6.3-astra', 'gpt-6.3-astra::effort=max']) {
+      assert(getProviderCatalogContextWindow(model, 'openai') === 922_000,
+        `expected 922K input ceiling for ${model} before /models records it`)
+    }
+  }
+  recordProviderModelContextWindows('openai', [
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', contextWindow: 1_050_000 },
+  ])
+  for (const catalog of [{}, PAYLOAD]) {
+    useCatalogue(catalog)
+    assert(getProviderCatalogContextWindow('gpt-6.3-astra', 'openai') === 922_000,
+      'the recorded 1.05M total must still plan at the 922K ceiling')
+    assert(getProviderCatalogContextWindow('gpt-6.3-astra', 'openrouter') === undefined,
+      'the OpenAI ceiling must not change another host')
+    assert(getProviderCatalogContextWindow('gpt-6.3-astra-preview', 'openai') === undefined,
+      'an unknown 6.3 variant must not inherit the pinned window')
+  }
+})
+
 test('OpenCode Zen claude-fable-5-1 gets its real 1M window, not the 200K default', () => {
   useCatalogue(PAYLOAD)
   const window = getProviderCatalogContextWindow('claude-fable-5-1', 'opencode')

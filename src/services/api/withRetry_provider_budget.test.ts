@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mock } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import type { ProviderRetryBudget } from './providerRetryBudget.js'
-import { APIConnectionError, APIUserAbortError } from '@anthropic-ai/sdk'
+import { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError } from '@anthropic-ai/sdk'
 
 // Exercise the real retry controller, async-local scope, and error
 // classification without loading unrelated UI, analytics, or credentials.
@@ -290,6 +290,136 @@ try {
     }, { ...options, model: 'openai-test-model' })), error => error instanceof CannotRetryError)
     assert.equal(attempts, 1, 'provider budget caused a terminal error to retry')
     assert.equal(sleeps.length, 1)
+  })
+
+  // Waiting for the network past the usual retries.
+  const connectFailure = (code = 'ENOTFOUND'): APIConnectionError => new APIConnectionError({
+    message: 'Codex API connection error: fetch failed',
+    cause: new TypeError('fetch failed', { cause: Object.assign(new Error(`getaddrinfo ${code} chatgpt.com`), { code }) }),
+  })
+  // createSystemAPIErrorMessage is stubbed to return false: a notice is
+  // `false`, or `{ waitingForNetwork: true }` while waiting for the network.
+  async function drive<T>(generator: AsyncGenerator<unknown, T>): Promise<{ value: T; notices: unknown[] }> {
+    const notices: unknown[] = []
+    for (;;) {
+      const step = await generator.next()
+      if (step.done) return { value: step.value as T, notices }
+      notices.push(step.value)
+    }
+  }
+  const conversation = { ...options, model: 'gpt-6-luna', querySource: 'repl_main_thread' as const, maxRetries: 2 }
+
+  await test('a conversation request that cannot connect waits past the usual retries, then goes on', async () => {
+    let attempts = 0
+    const { value, notices } = await drive(withRetry(getClient, async () => {
+      attempts++
+      if (attempts <= 8) throw connectFailure(attempts % 2 ? 'ENOTFOUND' : 'ECONNREFUSED')
+      return 'reconnected'
+    }, conversation))
+    assert.equal(value, 'reconnected')
+    assert.equal(attempts, 9)
+    assert.equal(sleeps.length, 8)
+    assert.ok(sleeps[0]! < 1_000 && sleeps[1]! < 2_000, `the usual retries kept their timing: ${sleeps}`)
+    assert.deepEqual(sleeps.slice(2), [5_000, 10_000, 20_000, 40_000, 60_000, 60_000])
+    assert.deepEqual(notices.slice(0, 2), [false, false], 'the usual notices are unchanged')
+    assert.deepEqual(notices.slice(2), Array(6).fill({ waitingForNetwork: true }))
+  })
+
+  await test('the conversation, -p, subagents and compaction wait; helpers keep the limit', async () => {
+    for (const querySource of ['repl_main_thread', 'repl_main_thread:outputStyle:custom', 'sdk', 'agent:custom', 'agent:builtin:general-purpose', 'agent:builtin:fork', 'compact']) {
+      let attempts = 0
+      const { value } = await drive(withRetry(getClient, async () => {
+        if (++attempts <= 5) throw connectFailure()
+        return querySource
+      }, { ...conversation, querySource: querySource as any, maxRetries: 1 }))
+      assert.equal(value, querySource)
+      assert.equal(attempts, 6, querySource)
+    }
+    for (const querySource of ['generate_session_title', 'prompt_suggestion', 'auto_mode', 'hook_prompt', 'away_summary', undefined]) {
+      let attempts = 0
+      await assert.rejects(drive(withRetry(getClient, async () => {
+        if (++attempts > 20) throw new Error('kept retrying')
+        throw connectFailure()
+      }, { ...conversation, querySource: querySource as any })), error => error instanceof CannotRetryError)
+      assert.equal(attempts, 3, `${querySource} must keep the usual limit`)
+    }
+  })
+
+  await test('TAU_WAIT_FOR_NETWORK=0 keeps the usual limit', async () => {
+    const previous = process.env.TAU_WAIT_FOR_NETWORK
+    process.env.TAU_WAIT_FOR_NETWORK = '0'
+    try {
+      let attempts = 0
+      await assert.rejects(drive(withRetry(getClient, async () => {
+        if (++attempts > 20) throw new Error('kept retrying')
+        throw connectFailure()
+      }, conversation)), error => error instanceof CannotRetryError)
+      assert.equal(attempts, 3)
+    } finally {
+      if (previous === undefined) delete process.env.TAU_WAIT_FOR_NETWORK
+      else process.env.TAU_WAIT_FOR_NETWORK = previous
+    }
+  })
+
+  await test('a failure after connecting, a timeout, a TLS error or a stall keeps the usual limit', async () => {
+    for (const failure of [
+      new APIConnectionError({ message: 'fetch failed', cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) }),
+      new APIConnectionTimeoutError(),
+      new APIConnectionError({ message: 'fetch failed', cause: Object.assign(new Error('bad record mac'), { code: 'ERR_SSL_BAD_RECORD_MAC' }) }),
+      new APIConnectionError({ message: 'Native provider stream setup timed out', cause: new Error('Stream idle timeout - no chunks received for 300000ms') }),
+      new APIError(503, undefined, 'Service unavailable', new Headers()),
+    ]) {
+      let attempts = 0
+      await assert.rejects(drive(withRetry(getClient, async () => {
+        if (++attempts > 20) throw new Error('kept retrying')
+        throw failure
+      }, conversation)), error => error instanceof CannotRetryError)
+      assert.equal(attempts, 3, failure.message)
+    }
+  })
+
+  await test('a connection back with a server error gets the usual retries again', async () => {
+    let attempts = 0
+    const { value } = await drive(withRetry(getClient, async () => {
+      attempts++
+      if (attempts <= 4) throw connectFailure()
+      if (attempts <= 6) throw new APIError(503, undefined, 'Service unavailable', new Headers())
+      return 'answered'
+    }, conversation))
+    assert.equal(value, 'answered')
+    assert.equal(attempts, 7, 'the server error must not inherit the spent count')
+  })
+
+  await test('Esc while waiting for the network ends the turn as an interruption', async () => {
+    const controller = new AbortController()
+    let attempts = 0
+    await assert.rejects(drive(withRetry(getClient, async () => {
+      if (++attempts === 5) controller.abort()
+      throw connectFailure()
+    }, { ...conversation, signal: controller.signal })), error => error instanceof APIUserAbortError)
+    assert.equal(attempts, 5)
+  })
+
+  await test('a connect failure Antigravity already handled still ends at once', async () => {
+    const failure = connectFailure()
+    markAntigravityRetryHandled(failure)
+    let attempts = 0
+    await assert.rejects(drive(withRetry(getClient, async () => {
+      attempts++
+      throw failure
+    }, conversation)), error => error instanceof CannotRetryError && error.originalError === failure)
+    assert.equal(attempts, 1)
+    assert.deepEqual(sleeps, [])
+  })
+
+  await test('a raw fetch failure from a provider without the SDK waits the same way, with no notice', async () => {
+    let attempts = 0
+    const result = await complete(withRetry(getClient, async () => {
+      if (++attempts <= 4) throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo EAI_AGAIN api.example'), { code: 'EAI_AGAIN' }) })
+      return 'raw reconnected'
+    }, { ...conversation, maxRetries: 1 }))
+    assert.equal(result, 'raw reconnected')
+    assert.deepEqual(sleeps.slice(1), [5_000, 10_000, 20_000])
   })
 
   console.log(`Provider retry budget: ${passed} cases passed`)

@@ -26,7 +26,7 @@ import {
   isClaudeAISubscriber,
   isEnterpriseSubscriber,
 } from '../../utils/auth.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
+import { isEnvDefinedFalsy, isEnvTruthy } from '../../utils/envUtils.js'
 import { errorMessage } from '../../utils/errors.js'
 import {
   type CooldownReason,
@@ -43,6 +43,7 @@ import {
   getBoundedProviderRetryAfterMs,
   getProviderHttpStatus,
   hasLongProviderCooldown,
+  isConnectFailure,
   isRetryableNetworkError,
   isRetryableProviderError,
   isRetryableProviderHttpStatus,
@@ -128,6 +129,36 @@ function isPersistentRetryEnabled(): boolean {
 function isTransientCapacityError(error: unknown): boolean {
   return (
     is529Error(error) || (error instanceof APIError && error.status === 429)
+  )
+}
+
+// A turn keeps going while the network is down: after the usual retries, a
+// request that still could not connect at all is tried again after 5 seconds,
+// then after twice as long up to once a minute, until it connects or Esc
+// cancels the turn. TAU_WAIT_FOR_NETWORK=0 keeps the old limit.
+const NETWORK_WAIT_FIRST_DELAY_MS = 5_000
+const NETWORK_WAIT_MAX_DELAY_MS = 60_000
+
+/**
+ * Requests someone is waiting on: the conversation, -p and SDK runs, their
+ * subagents and the compaction a turn needs. Helpers such as titles,
+ * suggestions, classifiers and hooks keep the limit.
+ */
+function waitsForNetwork(querySource: QuerySource | undefined): boolean {
+  if (isEnvDefinedFalsy(process.env.TAU_WAIT_FOR_NETWORK)) return false
+  if (querySource === undefined) return false
+  return (
+    querySource.startsWith('repl_main_thread') ||
+    querySource === 'sdk' ||
+    querySource.startsWith('agent:') ||
+    querySource === 'compact'
+  )
+}
+
+function getNetworkWaitDelay(waitAttempt: number): number {
+  return Math.min(
+    NETWORK_WAIT_FIRST_DELAY_MS * Math.pow(2, waitAttempt - 1),
+    NETWORK_WAIT_MAX_DELAY_MS,
   )
 }
 
@@ -251,6 +282,8 @@ export async function* withRetry<T>(
   let consecutive529Errors = options.initialConsecutive529Errors ?? 0
   let lastError: unknown
   let persistentAttempt = 0
+  // Retries spent waiting for the network, past the usual ones.
+  let networkWaitAttempt = 0
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
     if (options.signal?.aborted) {
       throw new APIUserAbortError()
@@ -468,7 +501,21 @@ export async function* withRetry<T>(
       const persistent =
         isPersistentRetryEnabled() && isTransientCapacityError(error)
       const thirdPartyMaxRetries = isThirdParty429(error) ? 2 : maxRetries
-      if (attempt > thirdPartyMaxRetries && !persistent) {
+      const connectFailure = isConnectFailure(error)
+      if (networkWaitAttempt > 0 && !connectFailure) {
+        // The connection is back and answered with another failure. That one
+        // gets the usual retries from the start: the waiting never counts
+        // against them.
+        networkWaitAttempt = 0
+        attempt = 1
+      }
+      // The usual retries are spent and the request still cannot connect.
+      const waitingForNetwork =
+        attempt > thirdPartyMaxRetries &&
+        !persistent &&
+        connectFailure &&
+        waitsForNetwork(options.querySource)
+      if (attempt > thirdPartyMaxRetries && !persistent && !waitingForNetwork) {
         throw new CannotRetryError(error, retryContext)
       }
 
@@ -583,13 +630,21 @@ export async function* withRetry<T>(
           ),
           PERSISTENT_RESET_CAP_MS,
         )
+      } else if (waitingForNetwork) {
+        networkWaitAttempt++
+        delayMs = getNetworkWaitDelay(networkWaitAttempt)
       } else {
         delayMs = getRetryDelay(attempt, retryAfter)
       }
 
       // In persistent mode the for-loop `attempt` is clamped at maxRetries+1;
       // use persistentAttempt for telemetry/yields so they show the true count.
-      const reportedAttempt = persistent ? persistentAttempt : attempt
+      // Waiting for the network counts on past the usual retries.
+      const reportedAttempt = persistent
+        ? persistentAttempt
+        : waitingForNetwork
+          ? thirdPartyMaxRetries + networkWaitAttempt
+          : attempt
       logEvent('tengu_api_retry', {
         attempt: reportedAttempt,
         delayMs: delayMs,
@@ -631,18 +686,21 @@ export async function* withRetry<T>(
         if (attempt >= maxRetries) attempt = maxRetries
       } else {
         if (error instanceof APIError) {
-          yield createSystemAPIErrorMessage(error, delayMs, attempt, maxRetries)
+          const notice = createSystemAPIErrorMessage(error, delayMs, reportedAttempt, maxRetries)
+          yield waitingForNetwork ? { ...notice, waitingForNetwork: true } : notice
         } else if (shouldRetry529(options.querySource)) {
           // Only a source someone is waiting on: a background helper's retry
           // says nothing about the answer they asked for.
           reportProviderRetry({
             status: getThirdPartyErrorStatus(error),
-            attempt,
+            attempt: reportedAttempt,
             maxRetries: thirdPartyMaxRetries,
             delayMs,
           })
         }
         await sleep(delayMs, options.signal, { abortError })
+        // Waiting has no last attempt: the loop's next step is this same one.
+        if (waitingForNetwork) attempt--
       }
     }
   }
