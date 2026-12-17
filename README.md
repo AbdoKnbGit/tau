@@ -48,10 +48,6 @@ tau update
 
 See what changed in each version in **[CHANGELOG.md](CHANGELOG.md)**.
 
-<p align="center">
-  <img src="docs/Capture.PNG" alt="Tau start screen" width="720">
-</p>
-
 ## Commands
 
 **`/models`** - Browse available models and switch the active model.
@@ -78,11 +74,53 @@ See the full command list and usage notes in **[COMMANDS.md](COMMANDS.md)**.
 
 ### The full agent loop
 
-Everything a full agent loop needs is built in: tools, skills, subagents, MCP servers, LSP and hooks. It all works the same way with every provider.
+Everything a full agent loop needs is built in: tools, skills, subagents, MCP servers, LSP and hooks. It all works the same way with every provider. Tau plans, gathers context, runs its tools, checks the result and loops back to fix what failed before it reports.
+
+See every tool, grouped by what it does, in **[TOOLS.md](TOOLS.md)**.
 
 <p align="center">
-  <img src="docs/AgentLoop.PNG" alt="Tau showing its agent loop, tools and integrations">
+  <img src="docs/agent%20loop.png" alt="Tau's agent loop: plan, gather context, run tools on files, shell and browser, verify, then fix or report" width="560">
 </p>
+
+### Orchestrate other sessions
+
+Start one session with `tau --orchestrate` and it hands the real work to other Tau sessions on your machine: each works in its own folder, with its own provider and model, in a window you can watch.
+Start a session with `tau --peer`, or run `/peers on` in one, to let it take tasks, or let the orchestrator open one, on the provider and model you ask for (`tau --provider <id> --model <id>` runs one session on another provider without changing your saved one); answers come back by themselves, and the footer shows which window orchestrates and which works.
+The orchestrator only reads and delegates, a worker follows the orchestrator's bypass for that task only, and no prompt cache is broken. [How it works](docs/orchestrator.md).
+
+<p align="center">
+  <img src="docs/Orchestor-worker.png" alt="One orchestrator session and three worker sessions, each on a different provider and model" width="720">
+</p>
+
+### Tau renders every terminal output (LaTeX, inline images, Mermaid)
+
+Replies are drawn in the terminal instead of left as raw text, with every provider:
+
+- **Mermaid diagrams**: flowcharts, sequence, state, class (UML) and ER diagrams, bar and line charts, proportions and Gantt schedules. Each one has **Show source**, **Copy diagram source** and **Copy diagram art**. To show Mermaid as plain code, turn off **Draw diagrams** in `/config`.
+- **Code**: syntax highlighting and line numbers, with **Copy code** to copy the original code.
+- **Tables**: bordered tables with **Copy table Markdown** and **Copy safe TSV**, which keeps formula-like cells as text.
+- **LaTeX**: inline and display math becomes compact Unicode, so `$E=mc^2$` shows as `E=mc²`, with no TeX install. Copying keeps the original LaTeX; code and tool output stay literal.
+- **Inline images**: images Tau reads are shown as pixels in terminals with an image protocol. The image decoder is checked on install and recovered on its own if it is missing.
+
+When something cannot be drawn, Tau says why and keeps the source. When a reply runs past the screen, **Jump to bottom** or **Ctrl+End** brings you back to the latest output.
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/code.png" alt="A Python code block with line numbers and a Copy code button"><br><sub>Code</sub></td>
+    <td align="center" width="33%"><img src="docs/gant.png" alt="A Gantt schedule drawn in the terminal"><br><sub>Gantt</sub></td>
+    <td align="center" width="33%"><img src="docs/micro-flow.png" alt="A flowchart drawn in the terminal"><br><sub>Flowchart</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/Sequence.png" alt="A sequence diagram drawn in the terminal"><br><sub>Sequence</sub></td>
+    <td align="center"><img src="docs/state.png" alt="A state diagram drawn in the terminal"><br><sub>State</sub></td>
+    <td align="center"><img src="docs/tables.png" alt="A bordered table with Copy table Markdown and Copy safe TSV buttons"><br><sub>Tables</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/uml.png" alt="A UML class diagram with Show source and copy buttons"><br><sub>UML class</sub></td>
+    <td align="center"><img src="docs/Latex.png" alt="LaTeX math rendered as Unicode"><br><sub>LaTeX</sub></td>
+    <td align="center"><img src="docs/inline.png" alt="An image Tau read, shown inline in the terminal"><br><sub>Inline image</sub></td>
+  </tr>
+</table>
 
 ### Optimized tools
 
@@ -141,16 +179,6 @@ CSV files are only one example. The same goes for counting and ranking things ac
 
 <p align="center">
   <img src="docs/kernel.gif" alt="Tau counting lines of code with its persistent Python kernel" width="640">
-</p>
-
-### Diagrams in the terminal
-
-Tau draws Mermaid in terminal replies by default. Ask for a flowchart, sequence, state, class or ER diagram, a bar or line chart, proportions, or a simple Gantt schedule. In a normal interactive session, choose **Show source** to inspect a diagram. **Copy diagram source** keeps the original Mermaid and **Copy diagram art** copies the drawing at its current width. When a diagram cannot fit or uses unsupported syntax, Tau explains why and keeps the source available. To show Mermaid as plain code instead, turn off **Draw diagrams** in `/config`.
-
-When a reply extends beyond the screen, scroll up to see **Jump to bottom**. Click it or press **Ctrl+End** to return to the latest output.
-
-<p align="center">
-  <img src="docs/Diagram.PNG" alt="A diagram of a backend drawn in the terminal" width="720">
 </p>
 
 ### Browser automation
@@ -253,25 +281,6 @@ Tau gets better the more you use it. After a substantial task, or on demand via 
 
 New worktrees start from your current commit by default, including unpushed commits.
 Use `/config` to choose the remote's freshly fetched default branch instead. [Configuration and examples](docs/worktree-base.md).
-
-### Inline image setup
-
-Installs and updates verify the image decoder with a real PNG decode. If native image dependencies are missing or incompatible, Tau recovers the matching decoder in a separate user cache. The first image read also checks it, including when a Windows installation is opened through WSL. Recovery preserves the shared installation and needs no environment variables.
-
-Windows, macOS and Linux use separate runtime caches, with glibc and musl kept distinct. Recovery requires network access if the matching decoder is missing; offline or unsupported systems keep Tau usable and show an image-preview explanation. Pixel rendering still depends on the terminal's image protocol support.
-
-### Latex native rendering
-
-LaTeX renders automatically as compact Unicode across all providers in replies, thinking, plans, agent messages, tables, and previews.
-For example, `$E=mc^2$` renders as `E=mc²`; inline and display equations work without installing TeX.
-Greek letters, fractions, roots, scripts, and common matrices are supported; code, prompts, logs, and tool output stay literal.
-Copying or exporting preserves the original LaTeX. Unsupported expressions stay readable as source; full TeX documents and custom macros are unsupported.
-
-### Orchestrate other sessions
-
-Start one session with `tau --orchestrate` and it hands the real work to other Tau sessions on your machine: each works in its own folder, with its own provider and model, in a window you can watch.
-Start a session with `tau --peer`, or run `/peers on` in one, to let it take tasks, or let the orchestrator open one, on the provider and model you ask for (`tau --provider <id> --model <id>` runs one session on another provider without changing your saved one); answers come back by themselves, and the footer shows which window orchestrates and which works.
-The orchestrator only reads and delegates, a worker follows the orchestrator's bypass for that task only, and no prompt cache is broken. [How it works](docs/orchestrator.md).
 
 ### Plan mode
 
