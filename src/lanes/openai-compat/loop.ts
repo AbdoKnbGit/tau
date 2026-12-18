@@ -163,7 +163,11 @@ import {
 import { TOOL_SEARCH_TOOL_NAME } from '../../tools/ToolSearchTool/constants.js'
 import { getTransformer, type ProviderId } from './transformers/index.js'
 import type { HeaderContext } from './transformers/base.js'
-import { rememberNimRefusesStreamOptions } from './transformers/nim.js'
+import {
+  isNimStrictToolSchemaRefusal,
+  rememberNimRefusesStreamOptions,
+  rememberNimRefusesStrictTools,
+} from './transformers/nim.js'
 import { resolveEditFormat } from './capabilities.js'
 import {
   formatCopilotModelUnsupportedMessage,
@@ -878,7 +882,7 @@ export class OpenAICompatLane implements Lane {
     }
 
     // Headers per-provider.
-    const headers = buildRequestHeaders(provider, cfg.apiKey, model, cacheSessionId, body)
+    const headers = buildRequestHeaders(provider, cfg.apiKey, model, cacheSessionId, body, messages)
 
     // Fire request.
     const url = normalizeBaseUrl(cfg.baseUrl) + '/chat/completions'
@@ -1102,6 +1106,25 @@ export class OpenAICompatLane implements Lane {
         streamOptionsRetried = true
         rememberNimRefusesStreamOptions(model)
         delete body.stream_options
+        continue
+      }
+      // A NIM model that runs OpenAI's strict schema check refuses
+      // `strict: true` on tools with optional parameters: resend once with
+      // only that flag removed, and leave it off for the model from now on.
+      const nimStrictTools = provider === 'nim' && body.tools?.some(tool => tool.function.strict)
+        ? body.tools
+        : undefined
+      if (
+        !strictToolSchemaRetried
+        && nimStrictTools
+        && isNimStrictToolSchemaRefusal(response.status, errText)
+      ) {
+        strictToolSchemaRetried = true
+        rememberNimRefusesStrictTools(model)
+        body.tools = nimStrictTools.map(tool => {
+          const { strict: _strict, ...fn } = tool.function
+          return { ...tool, function: fn }
+        })
         continue
       }
       // vLLM and SGLang refuse an answer limit past the room the prompt
@@ -3381,6 +3404,7 @@ function buildRequestHeaders(
   model: string,
   sessionId?: string,
   body?: HeaderContext['body'],
+  history?: HeaderContext['history'],
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -3396,7 +3420,12 @@ function buildRequestHeaders(
   if (apiKey && !transformer.ownsAuthHeader?.()) {
     headers['Authorization'] = `Bearer ${apiKey}`
   }
-  const extra = transformer.buildHeaders?.(apiKey, { model, sessionId, ...(body ? { body } : {}) }) ?? {}
+  const extra = transformer.buildHeaders?.(apiKey, {
+    model,
+    sessionId,
+    ...(body ? { body } : {}),
+    ...(history ? { history } : {}),
+  }) ?? {}
   for (const [k, v] of Object.entries(extra)) headers[k] = v
   return headers
 }
@@ -4287,7 +4316,7 @@ function buildOpenAITools(
   // config lives in each transformer file — adding a new provider =
   // one new file; this function is provider-agnostic.
   const transformer = getTransformer(provider as ProviderId)
-  const useStrict = transformer.supportsStrictMode()
+  const useStrict = transformer.supportsStrictMode(model)
   return tools.map(t => {
     const parameters = sanitizeToolSchema(
       t.input_schema ?? { type: 'object', properties: {} },

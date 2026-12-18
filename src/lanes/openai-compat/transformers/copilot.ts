@@ -11,6 +11,7 @@
  * Reference: reference/9router-master/open-sse/executors/github.js.
  */
 
+import type { ProviderContentBlock, ProviderMessage } from '../../../services/api/providers/base_provider.js'
 import type { HeaderContext, Transformer, TransformContext } from './base.js'
 import type { OpenAIChatMessage, OpenAIChatRequest } from './shared_types.js'
 import { isCopilotModelAllowedForCurrentPlan } from '../../../utils/model/copilotAccount.js'
@@ -209,6 +210,66 @@ function _sanitizeToolCallAdjacency(messages: OpenAIChatMessage[]): OpenAIChatMe
   return out
 }
 
+// What Tau writes into a request when the user had a say during the turn: a
+// prompt typed while tools ran (wrapCommandText in utils/messages.ts), a tool
+// declined with a reason (both REJECT_MESSAGE_WITH_REASON_PREFIX forms), a
+// tool declined or cancelled without one, and an interrupt. Compared in lower
+// case; test/copilot-initiator.test.mjs checks them against messages.ts.
+const USER_WORDS = [
+  'the user sent a new message while you were working:',
+  'the user said:\n',
+  "the user doesn't want to proceed with this tool use.",
+  "the user doesn't want to take this action right now.",
+  '[request interrupted by user',
+]
+
+/**
+ * Whether a request only answers the model's own tool calls. Copilot counts a
+ * premium request for each request marked `X-Initiator: user` and none for one
+ * marked `agent`, the mark its own editor gives the follow-ups of an agent
+ * loop. The newest user turn must hold tool results and nothing but Tau's own
+ * reminders; anything the user wrote keeps the request `user`, and so does
+ * anything this cannot tell apart from that (plain text, an image, a document).
+ */
+export function isCopilotToolFollowUp(history: readonly ProviderMessage[] | undefined): boolean {
+  if (!history?.length) return false
+  let start = history.length
+  while (start > 0 && history[start - 1]!.role === 'user') start--
+  if (start === 0 || start === history.length) return false
+  let answersToolCall = false
+  for (let i = start; i < history.length; i++) {
+    const content = history[i]!.content
+    if (typeof content === 'string') {
+      if (!_isAutomaticNote(content)) return false
+      continue
+    }
+    for (const block of content) {
+      if (block.type === 'tool_result') {
+        if (_toolResultCarriesUserWords(block.content)) return false
+        answersToolCall = true
+      } else if (block.type !== 'text' || !_isAutomaticNote(block.text ?? '')) {
+        return false
+      }
+    }
+  }
+  return answersToolCall
+}
+
+/** A note Tau adds on its own: a system reminder holding nothing the user wrote. */
+function _isAutomaticNote(text: string): boolean {
+  return text.startsWith('<system-reminder>') && !_hasUserWords(text)
+}
+
+function _toolResultCarriesUserWords(content: ProviderContentBlock['content']): boolean {
+  if (typeof content === 'string') return _hasUserWords(content)
+  return (content ?? []).some(block => block.type === 'text' && _hasUserWords(block.text ?? ''))
+}
+
+function _hasUserWords(text: string): boolean {
+  const lowered = text.toLowerCase()
+  return USER_WORDS.some(words => lowered.includes(words))
+}
+
 function _copilotDisplayName(id: string): string {
   const lowered = id.toLowerCase()
   const override = COPILOT_NAME_OVERRIDES[lowered]
@@ -236,7 +297,7 @@ export const copilotTransformer: Transformer = {
       'openai-intent': 'conversation-panel',
       'x-github-api-version': COPILOT_API_VERSION,
       'x-vscode-user-agent-library-version': 'electron-fetch',
-      'X-Initiator': 'user',
+      'X-Initiator': isCopilotToolFollowUp(ctx?.history) ? 'agent' : 'user',
       'x-request-id': _requestId(),
     }
     if (ctx?.sessionId) {

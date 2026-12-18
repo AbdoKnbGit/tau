@@ -6,7 +6,7 @@
  * - Keeps `stream_options`, unless the model refused it this session.
  * - Caps `max_tokens` only when NIM_MAX_TOKENS (or PROVIDER_MAX_TOKENS) asks.
  * - Trims the advertised tool set to a fast subset when NIM_FAST_TOOLS asks.
- * - Honors `function.strict: true`.
+ * - Honors `function.strict: true`, unless the model refused it this session.
  */
 
 import type { ModelInfo } from '../../../services/api/providers/base_provider.js'
@@ -33,6 +33,27 @@ const refusesStreamOptions = new Set<string>()
 /** Leave `stream_options` out for this model from now on (the lane resends without it). */
 export function rememberNimRefusesStreamOptions(model: string): void {
   refusesStreamOptions.add(model)
+}
+
+/** Models that refused `strict` tool schemas this session. */
+const refusesStrictTools = new Set<string>()
+
+/** Send this model's tools without `strict` from now on (the lane resends without it). */
+export function rememberNimRefusesStrictTools(model: string): void {
+  refusesStrictTools.add(model)
+}
+
+/**
+ * NIM's 400 for a tool that fails OpenAI's strict schema check, which some
+ * models run when a tool carries `strict: true`: strict wants every property
+ * listed as required, and Tau's tools have optional ones. From
+ * minimaxai/minimax-m3.1-flash on 2026-12-05: "Validation: Invalid schema for
+ * function 'Agent': In context=#/required, must include property 'isolation'".
+ */
+export function isNimStrictToolSchemaRefusal(status: number, text: string): boolean {
+  return status === 400
+    && /invalid schema for function/i.test(text)
+    && /must include property|required to be supplied and to be an array|'additionalProperties' is required to be supplied/i.test(text)
 }
 
 const NIM_LISTED_IDS: ReadonlySet<string> = new Set(ALL_NIM_MODELS.map(model => model.id))
@@ -94,7 +115,7 @@ export const nimTransformer: Transformer = {
   displayName: 'NVIDIA NIM',
   defaultBaseUrl: 'https://integrate.api.nvidia.com/v1',
 
-  supportsStrictMode: () => true,
+  supportsStrictMode: (model?: string) => model === undefined || !refusesStrictTools.has(model),
 
   // Shown only when NIM's /v1/models cannot be read.
   staticCatalog() {

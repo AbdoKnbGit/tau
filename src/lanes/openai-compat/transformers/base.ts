@@ -13,7 +13,7 @@
  *            and litellm/llms/<provider>/chat/transformation.py
  */
 
-import type { ModelInfo } from '../../../services/api/providers/base_provider.js'
+import type { ModelInfo, ProviderMessage } from '../../../services/api/providers/base_provider.js'
 import type { OpenAIChatRequest, OpenAIChatMessage } from './shared_types.js'
 import type { EffortFallback } from '../../../utils/model/effortInheritance.js'
 
@@ -76,6 +76,11 @@ export interface HeaderContext {
    * depend on it (Copilot flags image requests). Absent elsewhere.
    */
   body?: { readonly messages?: readonly unknown[] }
+  /**
+   * The conversation as Tau holds it, before conversion, for a provider whose
+   * headers say who started the request (Copilot). Absent elsewhere.
+   */
+  history?: readonly ProviderMessage[]
 }
 
 export interface Transformer {
@@ -103,8 +108,9 @@ export interface Transformer {
   /**
    * Does this provider honor OpenAI's `function.strict: true` schema
    * enforcement? Mistral rejects it; most others ignore if unsupported.
+   * `model` lets a provider turn it off for one model that refused it.
    */
-  supportsStrictMode(): boolean
+  supportsStrictMode(model?: string): boolean
 
   /**
    * Clamp an outbound `max_tokens` to the provider's hard ceiling.
