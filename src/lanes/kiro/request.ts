@@ -352,6 +352,7 @@ function _buildKiroToolSelectionGuide(
     pick('Read', 'read files'),
     pick('Write', 'create or overwrite files'),
     pick('Edit', 'modify existing files in place'),
+    pick('Tree', "show a folder's layout"),
     pick('Glob', 'find files by pattern'),
     pick('Grep', 'search file contents'),
     pick('NotebookEdit', 'edit Jupyter notebook cells'),

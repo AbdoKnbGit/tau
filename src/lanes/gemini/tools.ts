@@ -343,7 +343,7 @@ export const GEMINI_TOOL_REGISTRY: LaneToolRegistration[] = [
     nativeName: 'glob',
     implId: 'Glob',
     nativeDescription:
-      'Efficiently finds files matching specific glob patterns (e.g., `src/**/*.ts`, `**/*.md`), returning absolute paths sorted by modification time (newest first). Ideal for quickly locating files based on their name or path structure, especially in large codebases.',
+      'Efficiently finds files matching specific glob patterns (e.g., `src/**/*.ts`, `**/*.md`), returning absolute paths sorted by modification time (oldest first). Ideal for quickly locating files based on their name or path structure, especially in large codebases. A pattern without `/` matches file names at any depth, so `*` lists every file below the folder, not just its top level.',
     nativeSchema: {
       type: 'object',
       properties: {

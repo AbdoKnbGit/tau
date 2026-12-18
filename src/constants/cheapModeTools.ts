@@ -9,6 +9,7 @@ import { TODO_WRITE_TOOL_NAME } from '../tools/TodoWriteTool/constants.js'
 import { GREP_TOOL_NAME } from '../tools/GrepTool/prompt.js'
 import { WEB_FETCH_TOOL_NAME } from '../tools/WebFetchTool/prompt.js'
 import { GLOB_TOOL_NAME } from '../tools/GlobTool/prompt.js'
+import { TREE_TOOL_NAME } from '../tools/TreeTool/prompt.js'
 import { SHELL_TOOL_NAMES } from '../utils/shell/shellToolUtils.js'
 import { SNAPSHOT_TOOL_NAME } from '../tools/SnapshotTool/prompt.js'
 import { FILE_EDIT_TOOL_NAME } from '../tools/FileEditTool/constants.js'
@@ -41,6 +42,9 @@ export const CHEAP_MODE_CORE_TOOL_NAME_SET: ReadonlySet<string> = new Set([
   ...SHELL_TOOL_NAMES,
   GLOB_TOOL_NAME,
   GREP_TOOL_NAME,
+  // One small schema; it replaces the catch-all Glob listings and their
+  // follow-up listings that small models use to find their way around.
+  TREE_TOOL_NAME,
   FILE_READ_TOOL_NAME,
   FILE_EDIT_TOOL_NAME,
   FILE_WRITE_TOOL_NAME,

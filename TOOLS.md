@@ -7,7 +7,7 @@ Tau's built-in tools, grouped by what they do. Some are optional: switch them on
 | Step | Tools | What it does |
 | --- | --- | --- |
 | Understand and plan | `AskUserQuestion`, `EnterPlanMode`, `TaskCreate`, `TaskUpdate` | Asks when something is unclear, writes a plan before changing code, and tracks multi-step work. |
-| Gather context | `CodebaseRetrieval`, `ProjectWorkflow`, `RepoContextScout` | Finds the right files and project scripts, and reads the code before any edit. |
+| Gather context | `Tree`, `CodebaseRetrieval`, `ProjectWorkflow`, `RepoContextScout` | Shows the folder layout, finds the right files and project scripts, and reads the code before any edit. |
 | Execute and delegate | `Edit`, `Bash`, `Eval`, `Browser`, `Agent`, `SendMessage` | Makes targeted changes, runs commands and Python, checks the live UI, or hands work to subagents. |
 | Verify and report | `ChangeRisk`, `Browser` | Checks the change with tests, builds, script output or the rendered page, then reports what was verified. |
 
@@ -16,6 +16,7 @@ Tau's built-in tools, grouped by what they do. Some are optional: switch them on
 | Capability | Tools | What it does |
 | --- | --- | --- |
 | Targeted editing | `Read`, `Write`, `Edit`, `FileDiff` | Reads, creates, diffs and edits files with exact replacements, nothing else touched. |
+| Folder layout | `Tree` | Shows a folder's subfolders with their file counts and its files with their sizes, a few levels deep, and names the folders `.gitignore` hides. |
 | Deep search | `Grep`, `Glob`, `CodebaseRetrieval` | Fast regex search, path matching, and search by intent across the repo. |
 | Notebooks | `NotebookEdit`, notebook plugin | Edits `.ipynb` cells and runs `.nb.md` notebooks in a live kernel. |
 

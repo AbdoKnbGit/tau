@@ -288,6 +288,184 @@ async function firstMatches(
   }
 }
 
+/**
+ * The --glob exclusions every file listing applies: VCS metadata, read-deny
+ * rules and orphaned plugin versions. They only remove files, so they can sit
+ * after a listing's own --glob, and Glob and Tree hide exactly the same files.
+ */
+async function listingExclusionArgs(
+  searchDir: string,
+  toolPermissionContext: ToolPermissionContext,
+): Promise<string[]> {
+  const exclusions = vcsExclusionArgs()
+  for (const glob of readDenyExclusionGlobs(
+    getFileReadIgnorePatterns(toolPermissionContext),
+    searchDir,
+  )) {
+    exclusions.push('--glob', glob)
+  }
+  for (const exclusion of await getGlobExclusionsForPluginCache(searchDir)) {
+    exclusions.push('--glob', exclusion)
+  }
+  return exclusions
+}
+
+/**
+ * Files of an unsorted walk, in the order ripgrep finds them, until it ends,
+ * `maxFiles` are found, or `budgetMs` passes. `stopped` says the cap or the
+ * time limit ended it, so more files may exist. A walk that fails keeps what
+ * it found; one that fails before finding anything rethrows (ripgrep missing,
+ * an unreadable folder), and an abort of `abortSignal` is always thrown.
+ */
+async function walkFolder(
+  args: string[],
+  searchDir: string,
+  maxFiles: number,
+  budgetMs: number,
+  abortSignal: AbortSignal,
+): Promise<{ paths: string[]; stopped: boolean }> {
+  const paths: string[] = []
+  const stop = new AbortController()
+  let stopped = false
+  let failure: unknown
+  const halt = () => {
+    stopped = true
+    stop.abort()
+  }
+  const cancel = () => stop.abort()
+  abortSignal.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(halt, budgetMs)
+  // Settles on a stop even if rg exited before the stop reached it.
+  const stoppedEarly = new Promise<void>(resolve => {
+    stop.signal.addEventListener('abort', () => resolve(), { once: true })
+  })
+  try {
+    await Promise.race([
+      ripGrepStream(
+        args,
+        searchDir,
+        stop.signal,
+        lines => {
+          for (const line of lines) {
+            if (stop.signal.aborted) break
+            if (!line) continue
+            if (paths.length === maxFiles) {
+              halt()
+              break
+            }
+            paths.push(line)
+          }
+        },
+        { globsRelativeToTarget: true },
+      ).catch((error: unknown) => {
+        failure = error
+      }),
+      stoppedEarly,
+    ])
+    abortSignal.throwIfAborted()
+    if (!stopped && failure !== undefined && paths.length === 0) throw failure
+    return { paths, stopped }
+  } finally {
+    clearTimeout(timer)
+    abortSignal.removeEventListener('abort', cancel)
+  }
+}
+
+/** What a walk of one folder found, for the Tree tool. */
+export type FolderListing = {
+  /** Files under the folder, each as its path segments below it. */
+  files: string[][]
+  /** False when the walk stopped at the file cap or the time limit. */
+  complete: boolean
+  /**
+   * Files a shallow walk found with ignore files switched off, as path
+   * segments. Present only when ignored files are left out of `files` and
+   * the listing is complete, so the two can be compared.
+   */
+  shallowWithIgnored?: string[][]
+}
+
+/**
+ * Every file under `dir` that Glob would list for a catch-all pattern: the
+ * same ignore files (outside repositories too), the same VCS, read-deny and
+ * plugin-cache exclusions, and hidden files unless CLAUDE_CODE_GLOB_HIDDEN is
+ * false. The walk is unsorted and stops at `maxFiles` or the ripgrep time
+ * limit, reporting itself incomplete instead of failing, so a huge folder
+ * still gets an overview.
+ *
+ * Telling a model which folders the ignore files hide (a dependency folder, a
+ * virtualenv) only needs the shallow part of the tree: a second walk with
+ * ignore files off goes `ignoredDepth` levels down, never into every file a
+ * dependency folder holds, which on a JavaScript project is hundreds of
+ * thousands of files.
+ */
+export async function listFolderFiles(
+  dir: string,
+  abortSignal: AbortSignal,
+  toolPermissionContext: ToolPermissionContext,
+  {
+    includeIgnored = false,
+    maxFiles = 100_000,
+    ignoredDepth = 4,
+  }: { includeIgnored?: boolean; maxFiles?: number; ignoredDepth?: number } = {},
+): Promise<FolderListing> {
+  const searchDir = normalize(dir)
+  const hidden = isEnvTruthy(process.env.CLAUDE_CODE_GLOB_HIDDEN || 'true')
+  const base = ['--files', ...(hidden ? ['--hidden'] : [])]
+  const exclusions = await listingExclusionArgs(searchDir, toolPermissionContext)
+  const budgetMs = getRipgrepTimeoutMs()
+  const below = (paths: string[]) =>
+    paths
+      .map(path => segmentsUnder(path, searchDir))
+      .filter(segments => segments.length > 0)
+
+  if (includeIgnored || isEnvTruthy(process.env.CLAUDE_CODE_GLOB_NO_IGNORE)) {
+    const walk = await walkFolder(
+      [...base, '--no-ignore', ...exclusions],
+      searchDir,
+      maxFiles,
+      budgetMs,
+      abortSignal,
+    )
+    return { files: below(walk.paths), complete: !walk.stopped }
+  }
+
+  const ignoreArgs = await getGrepIgnoreArgs(
+    searchDir,
+    await getRipgrepMajorVersion(abortSignal),
+    abortSignal,
+  )
+  const [listed, shallow] = await Promise.all([
+    walkFolder(
+      [...base, ...ignoreArgs, ...exclusions],
+      searchDir,
+      maxFiles,
+      budgetMs,
+      abortSignal,
+    ),
+    walkFolder(
+      [
+        ...base,
+        '--no-ignore',
+        '--max-depth',
+        String(Math.max(1, Math.floor(ignoredDepth))),
+        ...exclusions,
+      ],
+      searchDir,
+      maxFiles,
+      budgetMs,
+      abortSignal,
+    ).catch(() => null),
+  ])
+  return {
+    files: below(listed.paths),
+    complete: !listed.stopped,
+    ...(!listed.stopped &&
+      shallow &&
+      !shallow.stopped && { shallowWithIgnored: below(shallow.paths) }),
+  }
+}
+
 export async function glob(
   filePattern: string,
   cwd: string,
@@ -353,16 +531,7 @@ export async function glob(
   // VCS metadata, read-deny rules and orphaned plugin versions. They follow
   // the pattern's own --glob because the last matching glob wins, and they
   // apply to the count too, so nothing they hide is reported as ignored.
-  const exclusions = vcsExclusionArgs()
-  for (const glob of readDenyExclusionGlobs(
-    getFileReadIgnorePatterns(toolPermissionContext),
-    searchDir,
-  )) {
-    exclusions.push('--glob', glob)
-  }
-  for (const exclusion of await getGlobExclusionsForPluginCache(searchDir)) {
-    exclusions.push('--glob', exclusion)
-  }
+  const exclusions = await listingExclusionArgs(searchDir, toolPermissionContext)
 
   // Every match, ignored or not.
   const everyMatch = [

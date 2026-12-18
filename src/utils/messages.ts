@@ -133,6 +133,7 @@ import {
 } from 'src/tools/FileReadTool/prompt.js'
 import { FileWriteTool } from 'src/tools/FileWriteTool/FileWriteTool.js'
 import { GLOB_TOOL_NAME } from 'src/tools/GlobTool/prompt.js'
+import { TREE_TOOL_NAME } from 'src/tools/TreeTool/prompt.js'
 import { GREP_TOOL_NAME } from 'src/tools/GrepTool/prompt.js'
 import type { DeepImmutable } from 'src/types/utils.js'
 import { getStrictToolResultPairing } from '../bootstrap/state.js'
@@ -3478,8 +3479,8 @@ function getReadOnlyToolNames(): string {
   // dedicated Glob/Grep tools from the registry, so point at find/grep via
   // Bash instead.
   const tools = hasEmbeddedSearchTools()
-    ? [FILE_READ_TOOL_NAME, '`find`', '`grep`']
-    : [FILE_READ_TOOL_NAME, GLOB_TOOL_NAME, GREP_TOOL_NAME]
+    ? [FILE_READ_TOOL_NAME, TREE_TOOL_NAME, '`find`', '`grep`']
+    : [FILE_READ_TOOL_NAME, TREE_TOOL_NAME, GLOB_TOOL_NAME, GREP_TOOL_NAME]
   const { allowedTools } = getCurrentProjectConfig()
   // allowedTools is a tool-name allowlist. find/grep are shell commands, not
   // tool names, so the filter is only meaningful for the non-embedded branch.

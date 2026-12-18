@@ -22,7 +22,7 @@ const ripgrepScript = `
   export function resetScript() {
     Object.assign(script, {
       sorted: 'timeout', walk: [], chunk: 7, stall: false, failWith: null,
-      timeoutMs: 400, calls: [], stoppedAfter: null,
+      timeoutMs: 400, calls: [], stoppedAfter: null, walkFor: null, failFor: null,
     })
   }
   resetScript()
@@ -39,18 +39,22 @@ const ripgrepScript = `
   }
   export async function ripGrepStream(args, target, signal, onLines, options) {
     script.calls.push({ kind: 'stream', args, target, options })
+    // walkFor/failFor answer per walk (Tree runs two at once); unset, every
+    // walk streams script.walk as before.
+    const walk = script.walkFor ? script.walkFor(args) : script.walk
     let sent = 0
-    while (sent < script.walk.length) {
+    while (sent < walk.length) {
       if (signal.aborted) {
         script.stoppedAfter = sent
         throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
       }
-      onLines(script.walk.slice(sent, sent + script.chunk))
+      onLines(walk.slice(sent, sent + script.chunk))
       sent += script.chunk
       await new Promise(resolve => setTimeout(resolve, 1))
     }
     if (script.stall) await new Promise(() => {})
-    if (script.failWith) throw new Error(script.failWith)
+    const failure = script.failFor ? script.failFor(args) : script.failWith
+    if (failure) throw new Error(failure)
   }
 `
 
@@ -87,7 +91,7 @@ async function loadGlob() {
   const bundled = await build({
     stdin: {
       contents: `
-        export { glob } from './src/utils/glob.ts';
+        export { glob, listFolderFiles } from './src/utils/glob.ts';
         export { GlobTool } from './src/tools/GlobTool/GlobTool.ts';
         export { script, resetScript, RipgrepTimeoutError } from './src/utils/ripgrep.js';
       `,
@@ -124,7 +128,7 @@ async function loadGlob() {
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0]!.text).toString('base64')}`)
 }
 
-const { glob, GlobTool, script, resetScript, RipgrepTimeoutError } = await loadGlob()
+const { glob, listFolderFiles, GlobTool, script, resetScript, RipgrepTimeoutError } = await loadGlob()
 // Never created: the scripted walk lists names under it.
 const root = resolve(projectRoot, 'glob-test-root')
 const names = (count: number, prefix = 'f') =>
@@ -267,5 +271,104 @@ describe('Glob after the sorted listing times out', () => {
     expect(result.total).toBe(3)
     expect(result.unsorted).toBeUndefined()
     expect(streamed()).toBe(false)
+  })
+})
+
+describe('listFolderFiles (the Tree walk)', () => {
+  beforeEach(() => resetScript())
+
+  const under = (...parts: string[]) => join(root, ...parts)
+  const listing = [under('main.py'), under('src', 'app.py'), under('src', 'util', 'io.py')]
+  const shallow = [...listing, under('.venv', 'lib', 'x.py'), under('.env')]
+  const vcs = ['--glob', '!.git', '--glob', '!.svn', '--glob', '!.hg', '--glob', '!.bzr', '--glob', '!.jj', '--glob', '!.sl']
+  const isShallow = (args: string[]) => args.includes('--no-ignore')
+  const list = (options: Record<string, unknown> = {}, signal = new AbortController().signal) =>
+    listFolderFiles(root, signal, {}, options)
+
+  test('one walk for the listing, one shallow walk with ignore files off, both relative to the folder', async () => {
+    script.walkFor = (args: string[]) => (isShallow(args) ? shallow : listing)
+    const result = await list({ ignoredDepth: 4 })
+    expect(result.files).toEqual([['main.py'], ['src', 'app.py'], ['src', 'util', 'io.py']])
+    expect(result.complete).toBe(true)
+    expect(result.shallowWithIgnored).toEqual([
+      ['main.py'], ['src', 'app.py'], ['src', 'util', 'io.py'], ['.venv', 'lib', 'x.py'], ['.env'],
+    ])
+    const streams = script.calls.filter((call: { kind: string }) => call.kind === 'stream')
+    expect(streams).toHaveLength(2)
+    expect(streams.map((call: { args: string[] }) => call.args)).toContainEqual(['--files', '--hidden', ...vcs])
+    expect(streams.map((call: { args: string[] }) => call.args)).toContainEqual(
+      ['--files', '--hidden', '--no-ignore', '--max-depth', '4', ...vcs],
+    )
+    for (const call of streams) {
+      expect(call.target).toBe(root)
+      expect(call.options).toEqual({ globsRelativeToTarget: true })
+    }
+    // Nothing is sorted and nothing buffers the whole tree.
+    expect(script.calls.some((call: { kind: string }) => call.kind !== 'stream')).toBe(false)
+  })
+
+  test('stops at the file cap, says so, and skips the ignored comparison', async () => {
+    script.walkFor = (args: string[]) => (isShallow(args) ? shallow : names(30))
+    const result = await list({ maxFiles: 10 })
+    expect(result.files).toHaveLength(10)
+    expect(result.complete).toBe(false)
+    expect(result.shallowWithIgnored).toBeUndefined()
+  })
+
+  test('exactly maxFiles files is a complete listing', async () => {
+    script.walkFor = () => names(10)
+    const result = await list({ maxFiles: 10 })
+    expect(result.files).toHaveLength(10)
+    expect(result.complete).toBe(true)
+  })
+
+  test('stops at the time limit with what it found', async () => {
+    script.timeoutMs = 60
+    script.walk = names(5)
+    script.stall = true
+    const result = await list()
+    expect(result.files).toHaveLength(5)
+    expect(result.complete).toBe(false)
+    expect(result.shallowWithIgnored).toBeUndefined()
+  })
+
+  test('include_ignored walks once with ignore files off and no depth limit', async () => {
+    script.walk = listing
+    const result = await list({ includeIgnored: true })
+    expect(result.files).toHaveLength(3)
+    expect(result.shallowWithIgnored).toBeUndefined()
+    const streams = script.calls.filter((call: { kind: string }) => call.kind === 'stream')
+    expect(streams.map((call: { args: string[] }) => call.args)).toEqual([['--files', '--hidden', '--no-ignore', ...vcs]])
+  })
+
+  test('a failed shallow walk only drops the ignored note', async () => {
+    script.walkFor = (args: string[]) => (isShallow(args) ? [] : listing)
+    script.failFor = (args: string[]) => (isShallow(args) ? 'ripgrep exited with code 2' : null)
+    const result = await list()
+    expect(result.files).toHaveLength(3)
+    expect(result.complete).toBe(true)
+    expect(result.shallowWithIgnored).toBeUndefined()
+  })
+
+  test('a listing walk that fails before finding anything is an error; one that found files keeps them', async () => {
+    script.walkFor = (args: string[]) => (isShallow(args) ? [] : [])
+    script.failFor = (args: string[]) => (isShallow(args) ? null : 'ripgrep exited with code 2')
+    await expect(list()).rejects.toThrow('ripgrep exited with code 2')
+
+    resetScript()
+    script.walkFor = (args: string[]) => (isShallow(args) ? listing : listing)
+    script.failFor = (args: string[]) => (isShallow(args) ? null : 'ripgrep exited with code 2')
+    const result = await list()
+    expect(result.files).toHaveLength(3)
+    expect(result.complete).toBe(true)
+  })
+
+  test('an abort is thrown, not reported as a short listing', async () => {
+    const controller = new AbortController()
+    script.walk = names(500)
+    script.chunk = 1
+    const pending = list({}, controller.signal)
+    setTimeout(() => controller.abort(), 5)
+    await expect(pending).rejects.toThrow()
   })
 })

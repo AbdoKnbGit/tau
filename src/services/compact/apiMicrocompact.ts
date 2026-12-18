@@ -2,6 +2,7 @@ import { FILE_EDIT_TOOL_NAME } from 'src/tools/FileEditTool/constants.js'
 import { FILE_READ_TOOL_NAME } from 'src/tools/FileReadTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from 'src/tools/FileWriteTool/prompt.js'
 import { GLOB_TOOL_NAME } from 'src/tools/GlobTool/prompt.js'
+import { TREE_TOOL_NAME } from 'src/tools/TreeTool/prompt.js'
 import { GREP_TOOL_NAME } from 'src/tools/GrepTool/prompt.js'
 import { NOTEBOOK_EDIT_TOOL_NAME } from 'src/tools/NotebookEditTool/constants.js'
 import { WEB_FETCH_TOOL_NAME } from 'src/tools/WebFetchTool/prompt.js'
@@ -19,6 +20,7 @@ const DEFAULT_TARGET_INPUT_TOKENS = 40_000 // Keep last 40k tokens like client-s
 const TOOLS_CLEARABLE_RESULTS = [
   ...SHELL_TOOL_NAMES,
   GLOB_TOOL_NAME,
+  TREE_TOOL_NAME,
   GREP_TOOL_NAME,
   FILE_READ_TOOL_NAME,
   WEB_FETCH_TOOL_NAME,

@@ -2,7 +2,7 @@ const NIM_FAST_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   // Shell / filesystem / search / web.
   'Bash', 'PowerShell',
   'Read', 'Write', 'Edit',
-  'Grep', 'Glob',
+  'Grep', 'Glob', 'Tree',
   'WebSearch', 'WebFetch',
   // Planning / delegation / discovery.
   'TodoWrite', 'Agent', 'Task', 'Skill', 'ToolSearch',

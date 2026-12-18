@@ -8,6 +8,7 @@ import { FileEditTool } from './tools/FileEditTool/FileEditTool.js'
 import { FileReadTool } from './tools/FileReadTool/FileReadTool.js'
 import { FileWriteTool } from './tools/FileWriteTool/FileWriteTool.js'
 import { GlobTool } from './tools/GlobTool/GlobTool.js'
+import { TreeTool } from './tools/TreeTool/TreeTool.js'
 import { NotebookEditTool } from './tools/NotebookEditTool/NotebookEditTool.js'
 import { EvalTool } from './tools/EvalTool/EvalTool.js'
 import { ListPeersTool } from './tools/ListPeersTool/ListPeersTool.js'
@@ -207,6 +208,9 @@ export function getAllBaseTools(): Tools {
     // trick as ripgrep). When available, find/grep in Claude's shell are aliased
     // to these fast tools, so the dedicated Glob/Grep tools are unnecessary.
     ...(hasEmbeddedSearchTools() ? [] : [GlobTool, GrepTool]),
+    // Folder layout. Not replaced by embedded find/grep: neither gives the
+    // per-folder file counts that let a model skip dependency folders.
+    TreeTool,
     ExitPlanModeV2Tool,
     FileReadTool,
     FileEditTool,

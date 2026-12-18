@@ -20,6 +20,7 @@ import { FILE_EDIT_TOOL_NAME } from '../FileEditTool/constants.js'
 import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from '../FileWriteTool/prompt.js'
 import { GLOB_TOOL_NAME } from '../GlobTool/prompt.js'
+import { TREE_TOOL_NAME } from '../TreeTool/prompt.js'
 import { GREP_TOOL_NAME } from '../GrepTool/prompt.js'
 import {
   getBashCommandBestPractices,
@@ -201,10 +202,11 @@ export function getSimplePrompt(): string {
   const embedded = hasEmbeddedSearchTools()
 
   const toolPreferenceItems = [
+    `Folder layout: Use ${TREE_TOOL_NAME} (NOT ls -R or tree)`,
     ...(embedded
       ? []
       : [
-          `File search: Use ${GLOB_TOOL_NAME} (NOT find or ls)`,
+          `File search: Use ${GLOB_TOOL_NAME} (NOT find)`,
           `Content search: Use ${GREP_TOOL_NAME} (NOT grep or rg)`,
         ]),
     `Read files: Use ${FILE_READ_TOOL_NAME} (NOT cat/head/tail)`,

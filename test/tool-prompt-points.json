@@ -994,7 +994,8 @@
    "point": "dedicated tools over shell commands",
    "all": [
     "Prefer dedicated tools",
-    "NOT find or ls",
+    "NOT ls -R or tree",
+    "NOT find\\)",
     "NOT grep or rg",
     "NOT cat/head/tail",
     "NOT sed/awk",

@@ -37,6 +37,7 @@ import type {
 } from '../services/mcp/types.js'
 import { GLOB_TOOL_NAME } from 'src/tools/GlobTool/prompt.js'
 import { GREP_TOOL_NAME } from 'src/tools/GrepTool/prompt.js'
+import { TREE_TOOL_NAME } from 'src/tools/TreeTool/prompt.js'
 import { hasEmbeddedSearchTools } from 'src/utils/embeddedTools.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../tools/AskUserQuestionTool/prompt.js'
 import { PROJECT_WORKFLOW_TOOL_NAME } from '../tools/ProjectWorkflowTool/constants.js'
@@ -315,6 +316,7 @@ function getUsingYourToolsSection(enabledTools: Set<string>, model: string): str
   const hasPackageManagerTool = enabledTools.has(PACKAGE_MANAGER_TOOL_NAME)
   const hasEvalTool = enabledTools.has(EVAL_TOOL_NAME)
   const hasVisualDesignAuditTool = enabledTools.has(VISUAL_DESIGN_AUDIT_TOOL_NAME)
+  const hasTreeTool = enabledTools.has(TREE_TOOL_NAME)
 
   // In REPL mode, Read/Write/Edit/Glob/Grep/Bash/Agent are hidden from direct
   // use (REPL_ONLY_TOOLS). The "prefer dedicated tools over Bash" guidance is
@@ -370,10 +372,20 @@ function getUsingYourToolsSection(enabledTools: Set<string>, model: string): str
     `To read files use ${FILE_READ_TOOL_NAME} instead of cat, head, tail, or sed`,
     `To edit files use ${FILE_EDIT_TOOL_NAME} instead of sed or awk`,
     `To create files use ${FILE_WRITE_TOOL_NAME} instead of cat with heredoc or echo redirection`,
+    // Static strings gated on the session's tool set, like the items above:
+    // safe for the cached prefix. Without the Tree line the Glob line sent
+    // folder listings to Glob, where "*" means every file at every depth.
+    ...(hasTreeTool
+      ? [
+          `To see what a folder holds (its subfolders, their file counts, file sizes), use ${TREE_TOOL_NAME} instead of ls, dir, or tree`,
+        ]
+      : []),
     ...(embedded
       ? []
       : [
-          `To search for files use ${GLOB_TOOL_NAME} instead of find or ls`,
+          hasTreeTool
+            ? `To find files by name, use ${GLOB_TOOL_NAME} instead of find`
+            : `To search for files use ${GLOB_TOOL_NAME} instead of find or ls`,
           `To search the content of files, use ${GREP_TOOL_NAME} instead of grep or rg`,
         ]),
     ...(hasProjectWorkflowTool
@@ -718,6 +730,9 @@ export function buildCheapStaticPromptSections(
           : null,
         enabledTools.has(FILE_WRITE_TOOL_NAME)
           ? `${FILE_WRITE_TOOL_NAME} for creation`
+          : null,
+        enabledTools.has(TREE_TOOL_NAME)
+          ? `${TREE_TOOL_NAME} for a folder's layout`
           : null,
         enabledTools.has(GLOB_TOOL_NAME) && enabledTools.has(GREP_TOOL_NAME)
           ? `${GLOB_TOOL_NAME}/${GREP_TOOL_NAME} for search`

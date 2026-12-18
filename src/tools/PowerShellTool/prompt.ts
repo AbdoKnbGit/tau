@@ -12,6 +12,7 @@ import { FILE_EDIT_TOOL_NAME } from '../FileEditTool/constants.js'
 import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from '../FileWriteTool/prompt.js'
 import { GLOB_TOOL_NAME } from '../GlobTool/prompt.js'
+import { TREE_TOOL_NAME } from '../TreeTool/prompt.js'
 import { GREP_TOOL_NAME } from '../GrepTool/prompt.js'
 import { POWERSHELL_TOOL_NAME } from './toolName.js'
 
@@ -128,7 +129,8 @@ Usage notes:
   - If the output exceeds ${getMaxOutputLength()} characters, output will be truncated before being returned to you.
 ${backgroundNote ? backgroundNote + '\n' : ''}\
   - Avoid using PowerShell to run commands that have dedicated tools, unless explicitly instructed:
-    - File search: Use ${GLOB_TOOL_NAME} (NOT Get-ChildItem -Recurse)
+    - Folder layout: Use ${TREE_TOOL_NAME} (NOT Get-ChildItem -Recurse or tree)
+    - File search: Use ${GLOB_TOOL_NAME} (NOT Get-ChildItem -Recurse -Filter)
     - Content search: Use ${GREP_TOOL_NAME} (NOT Select-String)
     - Read files: Use ${FILE_READ_TOOL_NAME} (NOT Get-Content)
     - Edit files: Use ${FILE_EDIT_TOOL_NAME}

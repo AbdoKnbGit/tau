@@ -209,7 +209,7 @@ export const CODEX_TOOL_REGISTRY: LaneToolRegistration[] = [
   {
     nativeName: 'search_files',
     implId: 'Glob',
-    nativeDescription: 'Find files matching a glob pattern.',
+    nativeDescription: 'Find files matching a glob pattern, oldest modified first. A pattern without "/" matches file names at any depth, so "*" lists every file below the folder.',
     nativeSchema: {
       type: 'object',
       properties: {

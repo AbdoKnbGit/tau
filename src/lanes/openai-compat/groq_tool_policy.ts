@@ -13,7 +13,9 @@ export function isSmallTierGroqModel(model: string): boolean {
 const GROQ_SMALL_TIER_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   'Bash',
   'Read', 'Write', 'Edit',
-  'Grep', 'Glob',
+  // Tree: small models are the ones that list folders with Glob "*" and get
+  // every file at every depth back.
+  'Grep', 'Glob', 'Tree',
   'WebSearch', 'WebFetch',
   'Agent', 'Skill',
   // Eval. Small-tier models are the ones that can least afford to spend a

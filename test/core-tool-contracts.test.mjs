@@ -22,13 +22,13 @@ source += `
 export function __coreToolContracts() {
   init_BashTool(); init_TodoWriteTool(); init_FileReadTool();
   init_FileEditTool(); init_FileWriteTool(); init_NotebookEditTool();
-  init_GrepTool(); init_GlobTool(); init_EnterPlanModeTool();
+  init_GrepTool(); init_GlobTool(); init_TreeTool(); init_EnterPlanModeTool();
   init_ExitPlanModeV2Tool(); init_SnapshotTool();
   init_ToolOutputRetrieveTool(); init_WebFetchTool(); init_WebSearchTool();
   init_AskUserQuestionTool(); init_TaskOutputTool(); init_TaskStopTool();
   init_zodToJsonSchema(); init_toolSearchRequestFilter(); init_transformers();
   return { BashTool, TodoWriteTool, FileReadTool, FileEditTool,
-    FileWriteTool, NotebookEditTool, GrepTool, GlobTool,
+    FileWriteTool, NotebookEditTool, GrepTool, GlobTool, TreeTool,
     EnterPlanModeTool, ExitPlanModeV2Tool, SnapshotTool,
     ToolOutputRetrieveTool, WebFetchTool, WebSearchTool,
     AskUserQuestionTool, TaskOutputTool, TaskStopTool,
@@ -56,6 +56,7 @@ const contracts = [
   ['NotebookEditTool', 1_500, ['notebook_path', 'cell_id', 'new_source', 'cell_type', 'edit_mode']],
   ['GrepTool', 2_000, ['pattern', 'path', 'glob', 'output_mode', '-B', '-A', '-C', 'context', '-n', '-i', 'type', 'head_limit', 'offset', 'multiline', 'include_ignored']],
   ['GlobTool', 650, ['pattern', 'path', 'include_ignored']],
+  ['TreeTool', 1_000, ['path', 'depth', 'include_ignored']],
   ['EnterPlanModeTool', 900, []],
   ['ExitPlanModeV2Tool', 1_200, ['allowedPrompts']],
   ['SnapshotTool', 1_700, ['action', 'hash', 'compareHash', 'label', 'limit']],
