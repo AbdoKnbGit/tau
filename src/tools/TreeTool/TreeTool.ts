@@ -1,5 +1,5 @@
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
-import { join, normalize } from 'path'
+import { isAbsolute, join, normalize, relative, sep } from 'path'
 import React from 'react'
 import { z } from 'zod/v4'
 import { FallbackToolUseErrorMessage } from '../../components/FallbackToolUseErrorMessage.js'
@@ -8,6 +8,8 @@ import { TOOL_SUMMARY_MAX_LENGTH } from '../../constants/toolLimits.js'
 import { Text } from '../../ink.js'
 import type { ValidationResult } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
+import { getSessionId } from '../../bootstrap/state.js'
+import { consecutiveCallCount } from '../../services/tools/repeatToolGuard.js'
 import { getCwd } from '../../utils/cwd.js'
 import { isENOENT } from '../../utils/errors.js'
 import {
@@ -104,6 +106,18 @@ async function measureFiles(
     Array.from({ length: Math.min(STAT_CONCURRENCY, paths.length) }, worker),
   )
   return sizes
+}
+
+/**
+ * A `path` that opens `below` (a '/'-joined folder below `root`): relative to
+ * the working folder when it lies inside it, else absolute.
+ */
+function pathToPassBack(root: string, below: string): string {
+  const target = join(root, ...below.split('/'))
+  const fromCwd = relative(getCwd(), target)
+  return fromCwd && !fromCwd.startsWith('..') && !isAbsolute(fromCwd)
+    ? fromCwd.split(sep).join('/')
+    : target
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -233,9 +247,13 @@ export const TreeTool = buildTool({
   extractSearchText({ tree }) {
     return tree
   },
-  async call(input, { abortController, getAppState }) {
+  async call(input, { abortController, getAppState, agentId }) {
     const root = normalize(TreeTool.getPath(input))
-    const depth = depthOf(input.depth)
+    const asked = depthOf(input.depth)
+    // The same call again cannot list anything new, and a model that repeats
+    // it is after what lies deeper: each repeat in a row opens one level more.
+    const repeats = consecutiveCallCount(agentId ?? getSessionId(), TREE_TOOL_NAME, input)
+    const depth = Math.min(MAX_DEPTH, asked + repeats - 1)
     const listing = await listFolderFiles(
       root,
       abortController.signal,
@@ -249,6 +267,12 @@ export const TreeTool = buildTool({
     // Notes go right under the header: the first lines are the ones that
     // survive when a long result is cut to a preview.
     const notes: string[] = []
+    if (depth > asked) {
+      const more = depth - asked
+      notes.push(
+        `(You made this same Tree call ${repeats} times in a row, so this listing goes ${more} ${more === 1 ? 'level' : 'levels'} deeper than asked, to depth ${depth}. Pass path or depth to choose what to see.)`,
+      )
+    }
     if (!listing.complete) {
       notes.push(
         `(Stopped after ${plural(folder.fileCount, 'file', 'files')} to stay fast, so the counts are lower bounds. Pass a narrower path to see the rest.)`,
@@ -266,6 +290,13 @@ export const TreeTool = buildTool({
     if (plan.closedForSpace > 0) {
       notes.push(
         `(${plural(plan.closedForSpace, 'folder was', 'folders were')} left closed to keep this short; call Tree on a folder to see inside it.)`,
+      )
+    }
+    // Without this a model wanting what is inside a closed folder tends to
+    // repeat the same call; the example shows the argument that opens one.
+    if (plan.firstClosedAtDepth !== undefined) {
+      notes.push(
+        `(Folders at depth ${depth} are shown closed, with their file counts. To look inside one, call Tree with its path, for example path: "${pathToPassBack(root, plan.firstClosedAtDepth)}", or pass a larger depth.)`,
       )
     }
 

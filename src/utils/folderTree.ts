@@ -55,6 +55,10 @@ export type TreePlan = {
   entries: TreeEntry[]
   /** Folders within the depth that were left closed to stay inside maxLines. */
   closedForSpace: number
+  /** Listed folders at the depth limit that hold files, shown closed. */
+  closedAtDepth: number
+  /** The first of those, '/'-joined below the root, to name in a hint. */
+  firstClosedAtDepth?: string
 }
 
 function newNode(): FolderNode {
@@ -161,14 +165,22 @@ export function planFolderTree(root: FolderNode, limits: TreeLimits): TreePlan {
   }
 
   const entries: TreeEntry[] = []
-  const emit = (node: FolderNode, lvl: number): void => {
+  let closedAtDepth = 0
+  let firstClosedAtDepth: string | undefined
+  const emit = (node: FolderNode, lvl: number, below: string): void => {
     const count = shown.get(node)
     if (count === undefined) return
     const children = childrenOf(node)
     for (const child of children.slice(0, count)) {
       if (child.kind === 'folder') {
+        const path = below ? `${below}/${child.name}` : child.name
         entries.push({ kind: 'folder', level: lvl, name: child.name, fileCount: child.node.fileCount })
-        emit(child.node, lvl + 1)
+        // A folder at the depth limit is never opened, whatever room is left.
+        if (lvl === depth && child.node.fileCount > 0) {
+          closedAtDepth++
+          firstClosedAtDepth ??= path
+        }
+        emit(child.node, lvl + 1, path)
       } else {
         entries.push({ kind: 'file', level: lvl, name: child.name, path: child.path })
       }
@@ -188,8 +200,13 @@ export function planFolderTree(root: FolderNode, limits: TreeLimits): TreePlan {
       entries.push({ kind: 'more', level: lvl, folders, folderFiles, files })
     }
   }
-  emit(root, 1)
-  return { entries, closedForSpace }
+  emit(root, 1, '')
+  return {
+    entries,
+    closedForSpace,
+    closedAtDepth,
+    ...(firstClosedAtDepth !== undefined && { firstClosedAtDepth }),
+  }
 }
 
 export type IgnoredPlaces = {

@@ -162,6 +162,21 @@ export function noteToolCall(
 }
 
 /**
+ * How many times in a row this agent has now made this exact call, this one
+ * included (`noteToolCall` counts a call before it runs), or 1 when its chain
+ * holds another call. Read-only: a tool whose answer cannot change for the
+ * same call (Tree) uses it to answer a repeat with something new.
+ */
+export function consecutiveCallCount(
+  agentKey: string,
+  toolName: string,
+  input: unknown,
+): number {
+  const chain = chains.get(agentKey)
+  return chain?.key === `${toolName} ${canonicalize(input)}` ? chain.count : 1
+}
+
+/**
  * Clear an agent's chain. A user interjection changes the context, so
  * repetition across it is not a loop.
  */

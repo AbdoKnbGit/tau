@@ -168,8 +168,16 @@ test('a model the catalog does not name gets no thinking control and no thinking
 test('thinking levels are the ones that changed the model\'s thinking on NIM', () => {
   const levels = model => [...r.compatEffortLevels('nim', model)]
   assert.deepEqual(levels('nvidia/nemotron-3-ultra-550b-a55b'), ['none', 'medium', 'high'])
-  // `none`, `minimal`, `xhigh` and `max` are a 400 there, whatever models.dev says.
-  assert.deepEqual(levels('mistralai/mistral-large-4-1t-a52b'), ['low', 'medium', 'high'])
+  // `minimal`, `medium` and `max` are a 400 there, and the `low`, `high` and
+  // `xhigh` it takes thought as long as its default: only `none` changes it.
+  assert.deepEqual(levels('qwen/qwen4-35b-a3b'), ['none'])
+  // Takes every level and thinks the same at each, `none` included.
+  assert.deepEqual(levels('thinkingmachines/inkling-2-mini'), [])
+  // Off, less and more, the same in two runs; `max` thought as long as `high`.
+  assert.deepEqual(levels('thinkingmachines/inkling-2-small'), ['none', 'low', 'high'])
+  // Retired on 2026-12-15 (410): no longer named, so no control.
+  assert.deepEqual(levels('mistralai/mistral-large-4-1t-a52b'), [])
+  assert.equal(r.getNimModelEntry('mistralai/mistral-large-4-1t-a52b'), undefined)
   assert.deepEqual(levels('nvidia/nemotron-3.5-lightning-30b-a3b'), ['none'])
   // Thinks only when asked, at one depth.
   assert.deepEqual(levels('nvidia/nemotron-3.5-bolt-e4b'), ['on'])
@@ -195,8 +203,9 @@ test('a picked level goes out as reasoning_effort, On as medium, and Default sen
 
 test('a session effort reaches a model only when the model has that level', () => {
   assert.equal(request('nvidia/nemotron-3-ultra-550b-a55b', 'high').reasoning_effort, 'high')
-  assert.equal(request('mistralai/mistral-large-4-1t-a52b', 'high').reasoning_effort, 'high')
-  assert.equal(request('mistralai/mistral-large-4-1t-a52b', 'max').reasoning_effort, undefined)
+  assert.equal(request('qwen/qwen4-35b-a3b', 'none').reasoning_effort, 'none')
+  assert.equal(request('qwen/qwen4-35b-a3b', 'medium').reasoning_effort, undefined)
+  assert.equal(request('thinkingmachines/inkling-2-mini', 'high').reasoning_effort, undefined)
   assert.equal(request('minimaxai/minimax-m3.1-flash', 'high').reasoning_effort, undefined)
   assert.equal(request('nvidia/nemotron-3.5-lightning-30b-a3b', 'high').reasoning_effort, undefined)
 })

@@ -23,7 +23,7 @@ source = source.replace(/\nvoid main\d*\(\);\r?\n/, '\n')
 source += `
 export function __treeToolAudit() {
   init_TreeTool(); init_GlobTool();
-  return { TreeTool, GlobTool };
+  return { TreeTool, GlobTool, runWithCwdOverride, noteToolCall };
 }
 `
 writeFileSync(auditPath, source)
@@ -33,7 +33,7 @@ try {
 } finally {
   unlinkSync(auditPath)
 }
-const { TreeTool, GlobTool } = audit
+const { TreeTool, GlobTool, runWithCwdOverride, noteToolCall } = audit
 
 const root = mkdtempSync(join(tmpdir(), 'tau-tree-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -83,6 +83,7 @@ test('lists the folder: folders first with counts, files with sizes, ignored pla
     [
       `${root} (7 files)`,
       '(Left out by .gitignore/.ignore rules: node_modules/, .env. Pass include_ignored: true to list them.)',
+      `(Folders at depth 2 are shown closed, with their file counts. To look inside one, call Tree with its path, for example path: "${join(root, '.github', 'workflows')}", or pass a larger depth.)`,
       '  .github/ (1 file)',
       '    workflows/ (1 file)',
       '  secret/ (1 file)',
@@ -106,6 +107,41 @@ test('depth 1 lists only the folder itself; a deeper depth opens more', async ()
   const deep = await tree({ path: root, depth: 3 })
   assert.ok(deep.tree.includes('      ci.yml'))
   assert.ok(deep.tree.includes('      io.ts'))
+})
+
+test('a folder closed at the depth limit is named with a path that opens it', async () => {
+  // Inside the working folder the example is relative, as a model would type it.
+  const here = await runWithCwdOverride(root, () => tree({}))
+  assert.match(here.tree, /for example path: "\.github\/workflows", or pass a larger depth\.\)/)
+  const shallow = await runWithCwdOverride(root, () => tree({ depth: 1 }))
+  assert.match(shallow.tree, /Folders at depth 1 are shown closed.*path: "\.github"/)
+  // The example really opens that folder.
+  const opened = await runWithCwdOverride(root, () => tree({ path: '.github/workflows' }))
+  assert.ok(opened.tree.includes('  ci.yml (9 B)'), opened.tree)
+  // Nothing closed, no note.
+  assert.ok(!(await tree({ path: root, depth: 3 })).tree.includes('shown closed'))
+  assert.ok(!opened.tree.includes('shown closed'))
+})
+
+test('the same call again in a row lists one level deeper each time, and says so', async () => {
+  const input = { path: root }
+  // What runToolUse does: the repeat guard counts the call before it runs.
+  // Fresh agent ids, so the chains start empty.
+  const call = async (agentId = 'agent-repeat-1') => {
+    noteToolCall(agentId, 'Tree', input)
+    return (await TreeTool.call(input, { ...context(), agentId })).data
+  }
+  const first = await call()
+  assert.ok(!first.tree.includes('same Tree call'))
+  assert.ok(!first.tree.includes('ci.yml'))
+  const second = await call()
+  assert.match(second.tree, /\(You made this same Tree call 2 times in a row, so this listing goes 1 level deeper than asked, to depth 3\./)
+  assert.ok(second.tree.includes('      ci.yml (9 B)'))
+  // Another agent's calls are its own chain.
+  assert.ok(!(await call('agent-repeat-2')).tree.includes('same Tree call'))
+  // A different call in between starts the count again.
+  noteToolCall('agent-repeat-1', 'Read', { file_path: 'notes.txt' })
+  assert.ok(!(await call()).tree.includes('same Tree call'))
 })
 
 test('include_ignored lists what the ignore files hide, and drops the note', async () => {

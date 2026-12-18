@@ -14,7 +14,10 @@
 import type { ProviderContentBlock, ProviderMessage } from '../../../services/api/providers/base_provider.js'
 import type { HeaderContext, Transformer, TransformContext } from './base.js'
 import type { OpenAIChatMessage, OpenAIChatRequest } from './shared_types.js'
-import { isCopilotModelAllowedForCurrentPlan } from '../../../utils/model/copilotAccount.js'
+import {
+  isCopilotModelAllowedForCurrentPlan,
+  rememberCopilotPickerModels,
+} from '../../../utils/model/copilotAccount.js'
 
 // Headers below mirror the reference executor exactly. The chat gateway
 // gates non-VSCode UAs hard, so don't tweak these unless GitHub bumps
@@ -25,25 +28,33 @@ const COPILOT_CHAT_VERSION = '0.38.0'
 const COPILOT_USER_AGENT = `GitHubCopilotChat/${COPILOT_CHAT_VERSION}`
 const COPILOT_API_VERSION = '2025-04-01'
 const COPILOT_INTERNAL_ROUTER_PREFIX = 'accounts/msft/routers/'
-const COPILOT_SUPPORTED_MODELS = new Set<string>([
-  'gpt-4.1',
-  'gpt-5-mini',
-  'gpt-5.2',
-  'gpt-5.2-codex',
-  'gpt-5.3-codex',
-  'gpt-5.4',
-  'gpt-5.4-mini',
-  'gpt-5.5',
-  'claude-haiku-4.5',
-  'claude-sonnet-4',
-  'claude-sonnet-4.5',
-  'claude-sonnet-4.6',
-  'claude-opus-4.5',
-  'claude-opus-4.6',
-  'claude-opus-4.7',
-])
+// The models Copilot served on /chat/completions on 2026-12-18, with the
+// prompt ceiling it enforces for each (capabilities.limits.max_prompt_tokens).
+// The picker reads Copilot's live /models and goes by what each row states;
+// this list is what it shows when that listing cannot be read, and the names
+// of these ids.
+const COPILOT_CHAT_MODELS: ReadonlyArray<{ id: string; name: string; contextWindow: number }> = [
+  { id: 'gpt-4.1', name: 'GPT-4.1', contextWindow: 128_000 },
+  { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', contextWindow: 128_000 },
+  { id: 'claude-haiku-5.5', name: 'Claude Haiku 5.5', contextWindow: 100_000 },
+  { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', contextWindow: 200_000 },
+  { id: 'claude-sonnet-5.5', name: 'Claude Sonnet 5.5', contextWindow: 200_000 },
+  { id: 'claude-opus-5', name: 'Claude Opus 5', contextWindow: 200_000 },
+  { id: 'claude-opus-5.5', name: 'Claude Opus 5.5', contextWindow: 200_000 },
+  { id: 'claude-fable-5.1', name: 'Claude Fable 5.1', contextWindow: 200_000 },
+  { id: 'claude-fable-5.2', name: 'Claude Fable 5.2', contextWindow: 1_000_000 },
+  { id: 'kimi-k3', name: 'Kimi K3', contextWindow: 917_504 },
+  { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', contextWindow: 917_504 },
+]
+const COPILOT_SUPPORTED_MODELS = new Set<string>(COPILOT_CHAT_MODELS.map(model => model.id))
 
 const COPILOT_RETIRED_MODEL_PATTERNS = [
+  // Legacy rows the listing still carries without a picker category.
+  /^gpt-3\.5/i,
+  /^gpt-4(?:-|$)/i,
+  /^gpt-4o/i,
+  // Answers model_deprecated since 2026-12.
+  /^gpt-5-mini$/i,
   /^claude-opus-4\.1$/i,
   /^claude-opus-4$/i,
   /^claude-sonnet-3\.5$/i,
@@ -56,21 +67,73 @@ const COPILOT_RETIRED_MODEL_PATTERNS = [
   /^o4-mini$/i,
 ]
 
-const COPILOT_NAME_OVERRIDES: Record<string, string> = {
-  'claude-haiku-4.5': 'Claude Haiku 4.5',
-  'claude-opus-4.5': 'Claude Opus 4.5',
-  'claude-opus-4.6': 'Claude Opus 4.6',
-  'claude-opus-4.7': 'Claude Opus 4.7',
-  'claude-sonnet-4': 'Claude Sonnet 4',
-  'claude-sonnet-4.5': 'Claude Sonnet 4.5',
-  'claude-sonnet-4.6': 'Claude Sonnet 4.6',
-  'gpt-4.1': 'GPT-4.1',
-  'gpt-5-mini': 'GPT-5 mini',
-  'gpt-5.2': 'GPT-5.2',
-  'gpt-5.2-codex': 'GPT-5.2-Codex',
-  'gpt-5.3-codex': 'GPT-5.3-Codex',
-  'gpt-5.4': 'GPT-5.4',
-  'gpt-5.4-mini': 'GPT-5.4 mini',
+const COPILOT_NAME_OVERRIDES: Record<string, string> = Object.fromEntries(
+  COPILOT_CHAT_MODELS.map(model => [model.id, model.name]),
+)
+
+/** What a row of Copilot's own /models states, where it states it. */
+type CopilotListedRow = {
+  type?: string
+  toolCalls?: boolean
+  endpoints?: readonly string[]
+  policy?: string
+  vendor?: string
+  category?: string
+  name?: string
+}
+
+/** The last listing's rows, by lowercased id. */
+const listedRows = new Map<string, CopilotListedRow>()
+/** Whether the last listing put any row in a picker category. */
+let listingNamesCategories = false
+
+function _recordCopilotModelList(rows: unknown): void {
+  listedRows.clear()
+  listingNamesCategories = false
+  if (!Array.isArray(rows)) return
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    const fields = row as Record<string, unknown>
+    if (typeof fields.id !== 'string' || fields.id.length === 0) continue
+    const record = (value: unknown): Record<string, unknown> =>
+      value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+    const capabilities = record(fields.capabilities)
+    const supports = record(capabilities.supports)
+    const policy = record(fields.policy)
+    const category = typeof fields.model_picker_category === 'string' && fields.model_picker_category.length > 0
+      ? fields.model_picker_category
+      : undefined
+    if (category) listingNamesCategories = true
+    listedRows.set(fields.id.toLowerCase(), {
+      ...(typeof capabilities.type === 'string' && { type: capabilities.type }),
+      ...(typeof supports.tool_calls === 'boolean' && { toolCalls: supports.tool_calls }),
+      ...(Array.isArray(fields.supported_endpoints) && {
+        endpoints: fields.supported_endpoints.filter((endpoint): endpoint is string => typeof endpoint === 'string'),
+      }),
+      ...(typeof policy.state === 'string' && { policy: policy.state }),
+      ...(typeof fields.vendor === 'string' && { vendor: fields.vendor }),
+      ...(category && { category }),
+      ...(typeof fields.name === 'string' && fields.name.length > 0 && { name: fields.name }),
+    })
+  }
+}
+
+/**
+ * Whether Copilot's own row says the model can take Tau's turns: a chat model
+ * that calls tools, served on /chat/completions (the only route this lane
+ * speaks; many GPT and MAI rows are /responses only), not disabled for the
+ * account, and a picker model rather than an experimental or legacy row.
+ * What a row does not state is not held against it.
+ */
+function _listedRowServesChat(row: CopilotListedRow): boolean {
+  if (row.type !== undefined && row.type !== 'chat') return false
+  if (row.toolCalls === false) return false
+  if (row.endpoints && !row.endpoints.includes('/chat/completions')) return false
+  if (row.policy === 'disabled') return false
+  if (row.vendor?.toLowerCase() === 'experimental') return false
+  // Legacy and internal rows carry no picker category where the others do.
+  if (listingNamesCategories && row.category === undefined) return false
+  return true
 }
 
 function _requestId(): string {
@@ -113,7 +176,8 @@ function _isChatCapableCopilotModel(model: string): boolean {
   if (m.startsWith('whisper-') || m.startsWith('tts-') || m.startsWith('omni-moderation-')) return false
   if (_isCopilotSnapshotModel(m)) return false
   if (_isRetiredCopilotModel(m)) return false
-  return COPILOT_SUPPORTED_MODELS.has(m)
+  const row = listedRows.get(m)
+  return row ? _listedRowServesChat(row) : COPILOT_SUPPORTED_MODELS.has(m)
 }
 
 function _isCurrentPlanEligibleCopilotModel(model: string): boolean {
@@ -272,9 +336,7 @@ function _hasUserWords(text: string): boolean {
 
 function _copilotDisplayName(id: string): string {
   const lowered = id.toLowerCase()
-  const override = COPILOT_NAME_OVERRIDES[lowered]
-  if (override) return override
-  return id
+  return listedRows.get(lowered)?.name ?? COPILOT_NAME_OVERRIDES[lowered] ?? id
 }
 
 export const copilotTransformer: Transformer = {
@@ -354,7 +416,8 @@ export const copilotTransformer: Transformer = {
   },
 
   smallFastModel(_model: string): string | null {
-    return 'gpt-5-mini'
+    // The base model: on every plan, Free included (gpt-5-mini is retired).
+    return 'gpt-4.1'
   },
 
   cacheControlMode(model: string): 'none' | 'passthrough' | 'last-only' {
@@ -386,30 +449,22 @@ export const copilotTransformer: Transformer = {
         ...(typeof contextWindow === 'number' && contextWindow > 0 && { contextWindow }),
       })
     }
+    // What the account can pick, for the suggestions after a refusal.
+    rememberCopilotPickerModels([...deduped.keys()])
     return Array.from(deduped.values())
   },
 
-  // Fallback catalog aligned with GitHub's supported-model docs as of
-  // April 22, 2026. IDs stay on the Copilot/openai-compat path; OpenAI's
-  // native Codex lane remains separate.
+  // Each row's own statements: chat, tools, endpoints, policy, vendor and
+  // picker category decide what the picker keeps (_listedRowServesChat).
+  recordModelList(rows: unknown): void {
+    _recordCopilotModelList(rows)
+  },
+
+  // Shown when Copilot's /models cannot be read. IDs stay on the
+  // Copilot/openai-compat path; OpenAI's native Codex lane remains separate.
   staticCatalog() {
-    return [
-      // OpenAI
-      { id: 'gpt-4.1', name: 'GPT-4.1' },
-      { id: 'gpt-5-mini', name: 'GPT-5 mini' },
-      { id: 'gpt-5.2', name: 'GPT-5.2' },
-      { id: 'gpt-5.2-codex', name: 'GPT-5.2-Codex' },
-      { id: 'gpt-5.3-codex', name: 'GPT-5.3-Codex' },
-      { id: 'gpt-5.4', name: 'GPT-5.4' },
-      { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' },
-      // Anthropic
-      { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5' },
-      { id: 'claude-opus-4.5', name: 'Claude Opus 4.5' },
-      { id: 'claude-opus-4.6', name: 'Claude Opus 4.6' },
-      { id: 'claude-opus-4.7', name: 'Claude Opus 4.7' },
-      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
-      { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5' },
-      { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6' },
-    ].filter(model => _isCurrentPlanEligibleCopilotModel(model.id))
+    return COPILOT_CHAT_MODELS
+      .filter(model => _isCurrentPlanEligibleCopilotModel(model.id))
+      .map(model => ({ ...model }))
   },
 }

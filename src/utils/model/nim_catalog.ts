@@ -7,7 +7,9 @@
  * retires hosted models every few weeks, so the live listing decides what is
  * shown: a model here that NIM no longer lists is left out.
  *
- * Checked against NIM on 2026-12-05.
+ * Checked against NIM on 2026-12-05, and again on 2026-12-18: Mistral Large 4
+ * reached its end of life (410) and left the listing; Qwen 4 35B and Inkling 2
+ * Mini joined it.
  */
 
 /**
@@ -68,13 +70,6 @@ export const NIM_PROVIDER_GROUPS: NimProviderGroup[] = [
     ],
   },
   {
-    name: 'Mistral AI',
-    icon: icon(0x1f534),
-    models: [
-      { id: 'mistralai/mistral-large-4-1t-a52b', name: 'Mistral Large 4', provider: 'Mistral AI', vision: true, reasoning: true, efforts: ['low', 'medium', 'high'] },
-    ],
-  },
-  {
     name: 'Moonshot AI',
     icon: icon(0x1f300),
     models: [
@@ -89,6 +84,13 @@ export const NIM_PROVIDER_GROUPS: NimProviderGroup[] = [
     ],
   },
   {
+    name: 'Qwen',
+    icon: icon(0x1f7e3),
+    models: [
+      { id: 'qwen/qwen4-35b-a3b', name: 'Qwen 4 35B', provider: 'Qwen', reasoning: true, efforts: ['none'] },
+    ],
+  },
+  {
     name: 'StepFun',
     icon: icon(0x1f463),
     models: [
@@ -99,7 +101,8 @@ export const NIM_PROVIDER_GROUPS: NimProviderGroup[] = [
     name: 'Thinking Machines',
     icon: icon(0x1f9e0),
     models: [
-      { id: 'thinkingmachines/inkling-2-small', name: 'Inkling 2 Small', provider: 'Thinking Machines', vision: true, reasoning: true },
+      { id: 'thinkingmachines/inkling-2-small', name: 'Inkling 2 Small', provider: 'Thinking Machines', vision: true, reasoning: true, efforts: ['none', 'low', 'high'] },
+      { id: 'thinkingmachines/inkling-2-mini', name: 'Inkling 2 Mini', provider: 'Thinking Machines', reasoning: true },
     ],
   },
   {
@@ -156,8 +159,8 @@ export function getNimModelEntry(modelId: string): NimModelEntry | undefined {
 /**
  * The thinking levels the picker offers for a NIM model. Only levels checked
  * on NIM: a level models.dev states for NVIDIA's host can be refused there
- * (Mistral Large 4 answers `none` with a 400), so a model this catalog does
- * not name gets no control and keeps its own default.
+ * (Qwen 4 35B answers `medium` with a 400), so a model this catalog does not
+ * name gets no control and keeps its own default.
  */
 export function nimEffortLevels(modelId: string): readonly NimEffort[] {
   return getNimModelEntry(modelId)?.efforts ?? []

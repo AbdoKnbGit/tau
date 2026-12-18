@@ -187,6 +187,23 @@ describe('planFolderTree and renderFolderTree', () => {
     const plan = planFolderTree(root, { depth: 1, ...wide })
     expect(listedFilePaths(plan)).toEqual(['main.py', 'README.md'])
   })
+
+  test('folders the depth limit keeps closed are counted, the first one by its path', () => {
+    const root = buildFolderTree(split(['a/b/c/deep.txt', 'a/b/file.txt', 'a/top.txt', 'z/y/x.txt', 'readme.md']))
+    const two = planFolderTree(root, { depth: 2, ...wide })
+    expect(two.closedAtDepth).toBe(2)
+    expect(two.firstClosedAtDepth).toBe('a/b')
+    const one = planFolderTree(root, { depth: 1, ...wide })
+    expect(one.closedAtDepth).toBe(2)
+    expect(one.firstClosedAtDepth).toBe('a')
+    // Deep enough to open everything: nothing closed, no path.
+    const all = planFolderTree(root, { depth: 4, ...wide })
+    expect(all.closedAtDepth).toBe(0)
+    expect(all.firstClosedAtDepth).toBeUndefined()
+    // A folder closed only to save space is not counted here.
+    const tight = planFolderTree(root, { depth: 3, rootEntries: 50, folderEntries: 25, maxLines: 3 })
+    expect(tight.closedAtDepth).toBe(0)
+  })
 })
 
 describe('formatSize', () => {

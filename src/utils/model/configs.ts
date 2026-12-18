@@ -207,6 +207,18 @@ export function getProviderTier(provider: string): ProviderTier {
     return 'free'
   }
 
+  // A Copilot Free login cannot pick the pro tier's Opus; its saved plan says
+  // so. Read lazily like the settings above.
+  if (provider === 'copilot') {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const account = require('./copilotAccount.js') as { isCopilotFreePlan?: () => boolean }
+      if (account.isCopilotFreePlan?.()) return 'free'
+    } catch {
+      // Plan unknown: the default tier below.
+    }
+  }
+
   // Auto-detect from provider config default
   return PROVIDER_CONFIGS[provider]?.defaultTier ?? 'pro'
 }
@@ -313,21 +325,24 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     supportsStreaming: true,
     supportsToolCalling: true,
     defaultTier: 'pro',
+    // Copilot answers these on /chat/completions (2026-12-18). Free reaches
+    // only the base GPT-4.1 there; gpt-5-mini, claude-opus-4.7 and gpt-5.4
+    // are retired.
     tiers: {
       free: {
-        opus: 'gpt-5-mini',
-        sonnet: 'gpt-5-mini',
-        haiku: 'gpt-5-mini',
+        opus: 'gpt-4.1',
+        sonnet: 'gpt-4.1',
+        haiku: 'gpt-4.1',
       },
       pro: {
-        opus: process.env.COPILOT_MODEL_OPUS ?? 'claude-opus-4.7',
-        sonnet: process.env.COPILOT_MODEL_SONNET ?? 'gpt-5-mini',
-        haiku: process.env.COPILOT_MODEL_HAIKU ?? 'gpt-5-mini',
+        opus: process.env.COPILOT_MODEL_OPUS ?? 'claude-opus-5.5',
+        sonnet: process.env.COPILOT_MODEL_SONNET ?? 'gpt-4.1',
+        haiku: process.env.COPILOT_MODEL_HAIKU ?? 'gpt-4.1',
       },
       plus: {
-        opus: process.env.COPILOT_MODEL_OPUS ?? 'claude-opus-4.7',
-        sonnet: process.env.COPILOT_MODEL_SONNET ?? 'gpt-5.4',
-        haiku: process.env.COPILOT_MODEL_HAIKU ?? 'gpt-5-mini',
+        opus: process.env.COPILOT_MODEL_OPUS ?? 'claude-opus-5.5',
+        sonnet: process.env.COPILOT_MODEL_SONNET ?? 'claude-sonnet-5.5',
+        haiku: process.env.COPILOT_MODEL_HAIKU ?? 'gpt-4.1',
       },
     },
   },
