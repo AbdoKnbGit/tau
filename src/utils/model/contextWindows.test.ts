@@ -254,16 +254,17 @@ test('Argon resolves its full context before the picker or remote catalog is loa
     'Argon context must not invent limits for unrelated Gemini 4 models')
 })
 
-test('Neon, Carbon and Hydrogen resolve their full context on Antigravity only', () => {
+test('Neon, Carbon, Hydrogen and Helium resolve their full context on Antigravity only', () => {
   useCatalogue({})
-  // XHigh is Neon's and Hydrogen's alone.
+  // XHigh is Neon's, Hydrogen's and Helium's alone. Helium's ids have no "4".
   for (const [family, levels] of [
-    ['neon', ['low', 'medium', 'high', 'xhigh']],
-    ['carbon', ['low', 'medium', 'high']],
-    ['hydrogen', ['low', 'medium', 'high', 'xhigh']],
+    ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
+    ['gemini-4-carbon', ['low', 'medium', 'high']],
+    ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
+    ['gemini-helium', ['low', 'medium', 'high', 'xhigh']],
   ] as const) {
     for (const level of levels) {
-      const id = `gemini-4-${family}-${level}`
+      const id = `${family}-${level}`
       for (const model of [id, `models/${id}`, `antigravity-${id}`, id.toUpperCase()]) {
         assert(getProviderCatalogContextWindow(model, 'antigravity') === 1_048_576,
           `${model} must have the 1,048,576-token window`)
@@ -274,8 +275,8 @@ test('Neon, Carbon and Hydrogen resolve their full context on Antigravity only',
           `${provider}/${id} took Antigravity's window`)
       }
     }
-    const notRows = [`gemini-4-${family}`, `gemini-4-${family}-max`, `google/gemini-4-${family}`,
-      ...((levels as readonly string[]).includes('xhigh') ? [] : [`gemini-4-${family}-xhigh`])]
+    const notRows = [family, `${family}-max`, `${family}-minimal`, `google/${family}`,
+      ...((levels as readonly string[]).includes('xhigh') ? [] : [`${family}-xhigh`])]
     for (const model of notRows) {
       assert(getProviderCatalogContextWindow(model, 'antigravity') === undefined,
         `${model} is not an Antigravity row and must not take its window`)

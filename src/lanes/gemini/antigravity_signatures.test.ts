@@ -373,6 +373,7 @@ await test('every Gemini 4 row gets thought summaries and keeps its text signatu
   const gemini4 = [
     ...['argon', 'carbon', 'hydrogen', 'neon'].flatMap(family => ['low', 'medium', 'high'].map(level => `gemini-4-${family}-${level}`)),
     'gemini-4-hydrogen-xhigh', 'gemini-4-neon-xhigh',
+    ...['low', 'medium', 'high', 'xhigh'].map(level => `gemini-helium-${level}`),
   ]
   for (const model of gemini4) {
     // Request: summaries on by default, kept through the Gemini 4 wire rewrite.
@@ -402,6 +403,10 @@ await test('every Gemini 4 row gets thought summaries and keeps its text signatu
     const other = /-x?high$/.test(model) ? model.replace(/-x?high$/, '-low') : model.replace(/-(low|medium)$/, '-high')
     assert.equal(JSON.stringify(partsFor(other)).includes('thoughtSignature'), false, `${model}: signature leaked to ${other}`)
     assert.equal(JSON.stringify(partsFor('gemini-3.8-flash-high')).includes('thoughtSignature'), false, `${model}: signature leaked to 3.8`)
+    // Helium and Hydrogen share their levels; switching between them is still another model.
+    const sibling = model.startsWith('gemini-helium-') ? model.replace('gemini-helium-', 'gemini-4-hydrogen-')
+      : model.startsWith('gemini-4-hydrogen-') ? model.replace('gemini-4-hydrogen-', 'gemini-helium-') : null
+    if (sibling) assert.equal(JSON.stringify(partsFor(sibling)).includes('thoughtSignature'), false, `${model}: signature leaked to ${sibling}`)
   }
 })
 

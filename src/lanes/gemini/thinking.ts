@@ -51,9 +51,9 @@ function antigravityClaudeThinkingBudget(maxOutputTokens: number | undefined): n
  * Build the right shape of `thinkingConfig` for the target model.
  *
  * Gemini 3.x and Gemini 4 Antigravity models use LEVEL-based thinking ("low",
- * "medium", "high", and "xhigh" on Gemini 4 Neon and Hydrogen) via the model
- * registry. For those models, keep the reasoning level and stream the thought
- * summaries (see shouldIncludeGeminiThoughts).
+ * "medium", "high", and "xhigh" on Gemini 4 Neon, Hydrogen and Helium) via the
+ * model registry. For those models, keep the reasoning level and stream the
+ * thought summaries (see shouldIncludeGeminiThoughts).
  */
 export function resolveThinkingConfig(
   model: string,

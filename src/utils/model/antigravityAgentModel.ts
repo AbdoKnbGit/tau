@@ -10,7 +10,8 @@ export const ANTIGRAVITY_OPUS_46_MODEL = 'claude-opus-4-6-thinking'
 export const ANTIGRAVITY_SONNET_46_MODEL = 'claude-sonnet-4-6'
 // Keep the automatic Gemini agent model fixed across parent model changes,
 // so resumed subagents retain their model-specific prompt cache identity.
-export const ANTIGRAVITY_FAST_AGENT_MODEL = 'gemini-3.8-flash-low'
+// Hydrogen is on every plan, the free one included.
+export const ANTIGRAVITY_FAST_AGENT_MODEL = 'gemini-4-hydrogen-xhigh'
 // Aliases spawned from a Claude parent stay on Claude. Paid Google AI Pro and
 // Ultra plans get Sonnet 5.5 at its lowest level; the free plan has only 4.6.
 export const ANTIGRAVITY_PAID_CLAUDE_AGENT_MODEL = 'claude-sonnet-5-5-low'
@@ -53,9 +54,9 @@ export function resolveAntigravityOpus46AgentModel(
   // A subagent that names no model of its own (inherit, or a tier alias such
   // as an Explore agent's `haiku`) runs on the provider's agent model for the
   // parent's family: Claude parents on the plan's Sonnet, Gemini parents on
-  // 3.8 Flash Low. Inheriting an Opus 5.5 or Gemini High parent would spend
-  // quota at its rates on work the user wants cheap. Concrete ids, from an
-  // agent file or the Agent tool's model_id, are explicit and pass through.
+  // Hydrogen XHigh. Inheriting an Opus 5.5 parent would spend quota at its
+  // rates on work the user wants cheap. Concrete ids, from an agent file or
+  // the Agent tool's model_id, are explicit and pass through.
   if (model === 'inherit' || isModelAlias(model)) {
     return normalizedModelId(parentModel).includes('claude')
       ? claudeAgentModel(parentModel, plan)

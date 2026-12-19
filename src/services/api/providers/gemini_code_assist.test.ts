@@ -217,6 +217,7 @@ async function main(): Promise<void> {
       ['gemini-4-neon', ['xhigh', 'high', 'medium', 'low']],
       ['gemini-4-carbon', ['high', 'medium', 'low']],
       ['gemini-4-argon', ['high', 'medium', 'low']],
+      ['gemini-helium', ['xhigh', 'high', 'medium', 'low']],
       ['gemini-4-hydrogen', ['xhigh', 'high', 'medium', 'low']],
       ['gemini-3.8-flash', ['high', 'medium', 'low']],
     ].flatMap(([model, levels]) => (levels as string[]).map(level => `${model}-${level}`))
@@ -240,20 +241,24 @@ async function main(): Promise<void> {
 
   // Antigravity's own level ids and catalog names (agy 1.5.18, 2026-11-26):
   // Neon and Hydrogen add XHigh, which Antigravity's app labels Extra.
+  // Helium (2026-12-18) has Hydrogen's four levels, and its ids and catalog
+  // names have no "4" (gemini-helium-high, "Gemini Helium (High)").
   const gemini4Levels = {
     neon: ['low', 'medium', 'high', 'xhigh'],
     carbon: ['low', 'medium', 'high'],
     argon: ['low', 'medium', 'high'],
+    helium: ['low', 'medium', 'high', 'xhigh'],
     hydrogen: ['low', 'medium', 'high', 'xhigh'],
   } as const
   const gemini4Families = Object.keys(gemini4Levels) as (keyof typeof gemini4Levels)[]
   const levelNames = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh' } as const
+  const familyId = (family: string) => family === 'helium' ? 'gemini-helium' : `gemini-4-${family}`
   const gemini4Rows = gemini4Families.flatMap(family =>
     gemini4Levels[family].map(level => ({
       family,
       level,
-      id: `gemini-4-${family}-${level}`,
-      name: `Gemini 4 ${family[0]!.toUpperCase()}${family.slice(1)} (${levelNames[level]})`,
+      id: `${familyId(family)}-${level}`,
+      name: `Gemini ${family === 'helium' ? '' : '4 '}${family[0]!.toUpperCase()}${family.slice(1)} (${levelNames[level]})`,
       paidPlansOnly: family === 'neon' || family === 'carbon',
     })))
   // The wire thinking config each level sends when the lane asked for none.
@@ -263,7 +268,7 @@ async function main(): Promise<void> {
         : { includeThoughts, thinkingBudget: -1 }
 
   await test('Gemini 4 tiers use the upstream thinking format without changing the prompt prefix', () => {
-    assert(JSON.stringify(ANTIGRAVITY_MODELS.filter(model => model.id.startsWith('gemini-4-')).map(model => model.id).sort())
+    assert(JSON.stringify(ANTIGRAVITY_MODELS.filter(model => /^gemini-(?:4|helium)-/.test(model.id)).map(model => model.id).sort())
       === JSON.stringify(gemini4Rows.map(row => row.id).sort()), 'Gemini 4 registry rows changed')
     for (const { family, level, id, name, paidPlansOnly } of gemini4Rows) {
       const row = ANTIGRAVITY_PICKER_MODELS.find(model => model.id === id)
@@ -331,9 +336,9 @@ async function main(): Promise<void> {
       for (const [selected, thinking, expected] of familyCases) {
         const input = { generationConfig: { thinkingConfig: { ...thinking, includeThoughts: true } } }
         const before = JSON.stringify(input)
-        const wrapped = wrapForCodeAssist(`gemini-4-${family}-${selected}`, 'project', input)
+        const wrapped = wrapForCodeAssist(`${familyId(family)}-${selected}`, 'project', input)
         const config = (wrapped.request.generationConfig as any).thinkingConfig
-        assert(wrapped.model === `gemini-4-${family}-${expected}`, `${family} ${selected}/${before}: wire tier ${wrapped.model}`)
+        assert(wrapped.model === `${familyId(family)}-${expected}`, `${family} ${selected}/${before}: wire tier ${wrapped.model}`)
         assert(config.includeThoughts === true, 'explicit thoughts lost')
         assert(expected === 'high'
           ? config.thinkingLevel === 'high' && !('thinkingBudget' in config)
@@ -343,9 +348,9 @@ async function main(): Promise<void> {
         assert(JSON.stringify(input) === before, 'normalization mutated caller config')
       }
       for (const tier of gemini4Levels[family]) {
-        const wrapped = wrapForCodeAssist(`gemini-4-${family}-${tier}`, 'project', {})
+        const wrapped = wrapForCodeAssist(`${familyId(family)}-${tier}`, 'project', {})
         const config = (wrapped.request.generationConfig as any)?.thinkingConfig
-        assert(wrapped.model === `gemini-4-${family}-${tier}`, `${family} ${tier}: wire id changed`)
+        assert(wrapped.model === `${familyId(family)}-${tier}`, `${family} ${tier}: wire id changed`)
         if (tier === 'xhigh') {
           // The level is in the id; there is nothing else to send.
           assert(config === undefined, `${family} xhigh: sent a thinking config of its own: ${JSON.stringify(config)}`)
@@ -358,7 +363,7 @@ async function main(): Promise<void> {
     }
     // An xhigh level with nothing else leaves no empty config behind, and the
     // caller's request keeps its own.
-    for (const id of ['gemini-4-neon-xhigh', 'gemini-4-hydrogen-xhigh']) {
+    for (const id of ['gemini-4-neon-xhigh', 'gemini-helium-xhigh', 'gemini-4-hydrogen-xhigh']) {
       const input = { generationConfig: { topP: 0.95, thinkingConfig: { thinkingLevel: 'xhigh' } } }
       const before = JSON.stringify(input)
       const wrapped = wrapForCodeAssist(id, 'project', input)
@@ -369,13 +374,15 @@ async function main(): Promise<void> {
 
   await test('Gemini 4 images reach the wire as inline data, and other Gemini 4 ids stay off the per-level path', () => {
     const image = { inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgo=' } }
-    for (const id of ['gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-low']) {
+    for (const id of ['gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-high', 'gemini-helium-xhigh', 'gemini-helium-low', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-low']) {
       const request = { contents: [{ role: 'user', parts: [{ text: 'What is in this screenshot?' }, image] }] }
       const wrapped = wrapForCodeAssist(id, 'project', request)
       assert(JSON.stringify(wrapped.request.contents) === JSON.stringify(request.contents), `${id} dropped or rewrote the image`)
     }
     // An id outside a family's levels is not a Gemini 4 row and keeps its text.
-    for (const id of ['gemini-4-argon-xhigh', 'gemini-4-carbon-xhigh', 'gemini-4-neon-max', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen-extra']) {
+    // Helium's Minimal level is API only, and its -tiered ids are not picker rows.
+    for (const id of ['gemini-4-argon-xhigh', 'gemini-4-carbon-xhigh', 'gemini-4-neon-max', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen-extra',
+      'gemini-helium', 'gemini-helium-minimal', 'gemini-helium-tiered-high', 'gemini-4-helium-high']) {
       assert(!isAntigravityModelId(id), `${id} must not be registered`)
       assert(resolveAntigravityWireModel(id) === id, `${id} must pass through untouched`)
       const wrapped = wrapForCodeAssist(id, 'project', { generationConfig: { thinkingConfig: { thinkingLevel: 'low' } } })

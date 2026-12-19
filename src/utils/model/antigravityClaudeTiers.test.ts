@@ -147,7 +147,7 @@ test('every plan lists Claude 4.6, and only paid plans list Claude 5.5', () => {
   assert(ids(null).length === ANTIGRAVITY_PICKER_MODELS.length, 'unknown plan lists everything')
 })
 
-test('Gemini 4 Neon and Carbon are listed for paid plans only; Hydrogen and Argon for every plan', () => {
+test('Gemini 4 Neon and Carbon are listed for paid plans only; Hydrogen, Helium and Argon for every plan', () => {
   const ids = (tier: string | null) => antigravityPickerModelsForPlan(tier).map(m => m.id)
   const paidOnly = [
     ...['xhigh', 'high', 'medium', 'low'].map(level => `gemini-4-neon-${level}`),
@@ -155,6 +155,7 @@ test('Gemini 4 Neon and Carbon are listed for paid plans only; Hydrogen and Argo
   ]
   const everyPlan = [
     ...['xhigh', 'high', 'medium', 'low'].map(level => `gemini-4-hydrogen-${level}`),
+    ...['xhigh', 'high', 'medium', 'low'].map(level => `gemini-helium-${level}`),
     ...['high', 'medium', 'low'].map(level => `gemini-4-argon-${level}`),
   ]
   for (const tier of ['g1-pro-tier', 'g1-ultra-tier', 'standard-tier', null]) {

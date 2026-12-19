@@ -36,7 +36,7 @@ try {
   delete process.env.TAU_GEMINI_INCLUDE_THOUGHTS
   globalThis.fetch = (async (_url, init) => {
     assert.ok(String(_url).startsWith(codeAssist.ANTIGRAVITY_GENERATION_BASE + ':'), 'generation left the Antigravity host')
-    assert.equal(new Headers(init?.headers).get('user-agent'), 'antigravity/hub/2.35.2 darwin/arm64', 'an older Hub identity can hide Gemini 4 models upstream')
+    assert.equal(new Headers(init?.headers).get('user-agent'), 'antigravity/hub/2.42.0 darwin/arm64', 'an older Hub identity can hide Gemini 4 models upstream')
     payloads.push(JSON.parse(String(init?.body)))
     const response = { candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] } }], usageMetadata: { promptTokenCount: 19_803, cachedContentTokenCount: 16_353, candidatesTokenCount: 1 } }
     return String(_url).includes('streamGenerateContent')
@@ -47,10 +47,14 @@ try {
     neon: ['low', 'medium', 'high', 'xhigh'],
     carbon: ['low', 'medium', 'high'],
     argon: ['low', 'medium', 'high'],
+    helium: ['low', 'medium', 'high', 'xhigh'],
     hydrogen: ['low', 'medium', 'high', 'xhigh'],
   }
+  // Helium's ids have no "4": gemini-helium-high.
+  const gemini4Id = (family: string, level: string) =>
+    family === 'helium' ? `gemini-helium-${level}` : `gemini-4-${family}-${level}`
   const gemini4Models = Object.entries(gemini4Levels).flatMap(([family, levels]) =>
-    levels.map(level => `gemini-4-${family}-${level}`))
+    levels.map(level => gemini4Id(family, level)))
   // High names its level; Low and Medium send dynamic thinking; XHigh, which
   // is in the id alone, sends no level or budget.
   const gemini4WireThinking = (tier: string) => tier === 'high'
@@ -100,7 +104,7 @@ try {
           assert.deepEqual(envelope.request.tools, tools, 'stable tool prefix changed')
           assert.deepEqual(envelope.request.contents, contents, 'conversation prefix changed')
           assert.deepEqual(envelope.request.generationConfig, { thinkingConfig:
-            model.startsWith('gemini-4-')
+            gemini4Models.includes(model)
               ? gemini4WireThinking(level)
               : { thinkingLevel: level, includeThoughts: true },
           })
@@ -133,7 +137,7 @@ try {
         ['xhigh', 'off', 'low'],
       ] as const : []),
     ] as const) {
-      const model = `gemini-4-${family}-${level}`
+      const model = gemini4Id(family, level)
       if (override === undefined) delete process.env.TAU_GEMINI_THINKING
       else process.env.TAU_GEMINI_THINKING = override
       const stream = new GeminiLane().streamAsProvider({
@@ -145,7 +149,7 @@ try {
       })
       for await (const _event of stream) { /* exercise the real lane and transport */ }
       const envelope = payloads.at(-1)
-      assert.equal(envelope.model, `gemini-4-${family}-${tier}`)
+      assert.equal(envelope.model, gemini4Id(family, tier))
       assert.deepEqual(envelope.request.generationConfig.thinkingConfig, gemini4WireThinking(tier))
     }
   }
@@ -170,7 +174,7 @@ try {
     assert.ok(parts.some((part: any) => part.inlineData?.mimeType === 'image/png' && part.inlineData.data === png),
       `${model}: the image did not reach the wire as inline data`)
   }
-  console.log('Antigravity cache transport passed: all Gemini 4 levels (XHigh included) and Flash 3.8 Low; streaming/non-streaming main/agent turns preserve prefix, reasoning and affinity; Gemini 4 images reach the wire')
+  console.log('Antigravity cache transport passed: all Gemini 4 levels (Helium and XHigh included) and Flash 3.8 Low; streaming/non-streaming main/agent turns preserve prefix, reasoning and affinity; Gemini 4 images reach the wire')
 } finally {
   globalThis.fetch = originalFetch
   ;(geminiApi as any).antigravityOAuthToken = previousToken

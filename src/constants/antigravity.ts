@@ -6,9 +6,10 @@
 // (CLIProxyAPI #6627). Carbon (2026-11-10) and Hydrogen (2026-11-12) launched
 // while 2.31 was the shipping Hub. Neon (2026-11-18) is in the model catalog
 // for a 2.34.0 client and was left out for an older one (wbunting/CLIProxyAPI
-// #3), so this is the Hub's own release from its update manifest
-// (latest-arm64-mac.yml, read 2026-11-26).
-export const ANTIGRAVITY_API_VERSION = '2.35.2'
+// #3). Helium (2026-12-18) launched while 2.42.0 was the shipping Hub, so
+// this is the Hub's own release from its update manifest
+// (latest-arm64-mac.yml, read 2026-12-19).
+export const ANTIGRAVITY_API_VERSION = '2.42.0'
 export const ANTIGRAVITY_HUB_USER_AGENT =
   `antigravity/hub/${ANTIGRAVITY_API_VERSION} darwin/arm64`
 // Primary generation channel. The non-sandbox daily endpoint is what the

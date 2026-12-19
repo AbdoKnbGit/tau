@@ -85,7 +85,7 @@ const OPUS_55 = 'claude-opus-5-5-high'
 const SONNET_46 = 'claude-sonnet-4-6'
 const SONNET_55_LOW = 'claude-sonnet-5-5-low'
 const GEMINI_HIGH = 'gemini-3.8-flash-high'
-const GEMINI_LOW = 'gemini-3.8-flash-low'
+const GEMINI_AGENT = 'gemini-4-hydrogen-xhigh'
 const GEMINI_MEDIUM = 'gemini-3.8-flash-medium'
 const SOL = 'gpt-6.1-sol'
 const LUNA = 'gpt-6-luna'
@@ -159,7 +159,7 @@ test('built-in agents carry the setting scope; the fork never does', () => {
 test('Auto keeps the routing every provider had before the setting', () => {
   const { general, explore, plan, statusline } = runtime.builtins
   onProvider('antigravity', () => {
-    for (const [parent, agentModel] of [[OPUS_46, SONNET_46], [OPUS_55, SONNET_55_LOW], [GEMINI_HIGH, GEMINI_LOW]]) {
+    for (const [parent, agentModel] of [[OPUS_46, SONNET_46], [OPUS_55, SONNET_55_LOW], [GEMINI_HIGH, GEMINI_AGENT]]) {
       for (const agent of [general, explore, plan, statusline, file(undefined)]) {
         for (const caller of [undefined, ...TIERS]) {
           assert.equal(resolveFor(agent, parent, caller), agentModel, `${agent.agentType}/${parent}/${caller}`)

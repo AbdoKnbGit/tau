@@ -59,7 +59,7 @@ test('an ownerless legacy project is rediscovered using the request credential',
   expect(loads).toEqual(['account-A'])
 })
 
-test.each([undefined, 'antigravity/hub/2.8.1 darwin/arm64', 'antigravity/hub/2.23.0 darwin/arm64', 'antigravity/hub/2.31.2 darwin/arm64'])(
+test.each([undefined, 'antigravity/hub/2.8.1 darwin/arm64', 'antigravity/hub/2.23.0 darwin/arm64', 'antigravity/hub/2.31.2 darwin/arm64', 'antigravity/hub/2.35.2 darwin/arm64'])(
   'discovery from an old Hub identity (%s) is refreshed once', async userAgent => {
     mkdirSync(cacheDir, { recursive: true })
     writeFileSync(cacheFile, JSON.stringify({
@@ -96,13 +96,14 @@ test('one listed level names every level of its Gemini 4 model as usable', async
   writeFileSync(cacheFile, JSON.stringify({
     version: 7, credentialKey: createHash('sha256').update('account-A').digest('hex'),
     userAgent: ANTIGRAVITY_HUB_USER_AGENT, projectId: 'saved-project', onboardedAt: Date.now(),
-    entitledModelIds: ['gemini-4-carbon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-medium'],
+    entitledModelIds: ['gemini-4-carbon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-medium', 'gemini-helium-high'],
   }))
   expect(await ensureCodeAssistReady('account-A', 'antigravity')).toBe('saved-project')
   const listed = [
     ...['low', 'medium', 'high'].map(level => `gemini-4-carbon-${level}`),
     ...['hydrogen', 'neon'].flatMap(family =>
       ['low', 'medium', 'high', 'xhigh'].map(level => `gemini-4-${family}-${level}`)),
+    ...['low', 'medium', 'high', 'xhigh'].map(level => `gemini-helium-${level}`),
   ]
   const gap = describeAntigravityEntitlementGap('gemini-3.8-flash-low')
   expect(gap).toContain('not entitled to gemini-3.8-flash-low')
@@ -139,12 +140,13 @@ test('Gemini 4 entitlement follows the account plan, never the production quota 
 
   const levels = (family: string) => [
     ...['low', 'medium', 'high'],
-    ...(family === 'neon' || family === 'hydrogen' ? ['xhigh'] : []),
-  ].map(level => `gemini-4-${family}-${level}`)
+    ...(family === 'neon' || family === 'hydrogen' || family === 'helium' ? ['xhigh'] : []),
+  ].map(level => family === 'helium' ? `gemini-helium-${level}` : `gemini-4-${family}-${level}`)
   for (const account of ['pro-account', 'ultra-account', 'ultra-lite-account', 'business-account', 'unknown-plan-account', 'starter-account', 'legacy-account']) {
     await ensureCodeAssistReady(account, 'antigravity')
     // A 429 on these is throttling, never "not entitled", on every plan.
-    for (const model of [...levels('argon'), ...levels('hydrogen')]) {
+    // Helium, like Hydrogen, is on every plan, the free one included.
+    for (const model of [...levels('argon'), ...levels('hydrogen'), ...levels('helium')]) {
       expect(describeAntigravityEntitlementGap(model)).toBeNull()
     }
     // Google lists Neon and Carbon for paid Pro, Ultra and business plans.

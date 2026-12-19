@@ -44,8 +44,8 @@ function main(): void {
 
   test('Flash and Gemini 4 variants preserve their Antigravity thinking level', () => {
     // Preserve the chosen level for both shared and per-level wire models.
-    for (const family of ['3.6-flash', '3.7-flash', '3.8-flash', '4-argon', '4-carbon', '4-hydrogen', '4-neon'] as const) {
-      const levels = family === '4-hydrogen' || family === '4-neon'
+    for (const family of ['3.6-flash', '3.7-flash', '3.8-flash', '4-argon', '4-carbon', '4-hydrogen', '4-neon', 'helium'] as const) {
+      const levels = family === '4-hydrogen' || family === '4-neon' || family === 'helium'
         ? ['low', 'medium', 'high', 'xhigh'] as const
         : ['low', 'medium', 'high'] as const
       for (const level of levels) {
@@ -61,7 +61,7 @@ function main(): void {
   test('Gemini 4 respects existing explicit thought and level overrides', () => {
     const previous = process.env.TAU_GEMINI_THINKING
     try {
-      const cases = ['gemini-4-argon-high', 'gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'].flatMap(model =>
+      const cases = ['gemini-4-argon-high', 'gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-helium-high', 'gemini-helium-xhigh'].flatMap(model =>
         [['medium', 'medium'], ['off', 'low']].map(([override, expected]) => ({ model, override, expected })))
       for (const { model, override, expected } of cases) {
         process.env.TAU_GEMINI_THINKING = override

@@ -202,9 +202,9 @@ export function antigravityGenerationHostCount(_model: string | undefined): numb
 export const ANTIGRAVITY_MODELS: readonly ModelInfo[] = [
   // Google lists Neon and Carbon for paid Google AI Pro (Pro trials only with
   // an eligible premium device), Ultra and business plans, not for the free
-  // and Google AI Plus plans. Hydrogen is on every plan. XHigh is the Extra
-  // level of Neon and Hydrogen. Neon has the 1,048,576-token window the rest
-  // of Gemini 4 has, as Antigravity's model catalog lists it.
+  // and Google AI Plus plans. Hydrogen and Helium are on every plan. XHigh is
+  // the Extra level of Neon, Helium and Hydrogen. Neon has the 1,048,576-token
+  // window the rest of Gemini 4 has, as Antigravity's model catalog lists it.
   { id: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)', contextWindow: 1048576, tags: ['pro-ultra'] },
   { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', contextWindow: 1048576, tags: ['pro-ultra'] },
   { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)', contextWindow: 1048576, tags: ['pro-ultra'] },
@@ -215,6 +215,12 @@ export const ANTIGRAVITY_MODELS: readonly ModelInfo[] = [
   { id: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)', contextWindow: 1048576 },
   { id: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)', contextWindow: 1048576 },
   { id: 'gemini-4-argon-low', name: 'Gemini 4 Argon (Low)', contextWindow: 1048576 },
+  // Helium (2026-12-18) succeeds Hydrogen. Google dropped the "4" from its
+  // name, so its ids and catalog names carry none.
+  { id: 'gemini-helium-xhigh', name: 'Gemini Helium (XHigh)', contextWindow: 1048576 },
+  { id: 'gemini-helium-high', name: 'Gemini Helium (High)', contextWindow: 1048576 },
+  { id: 'gemini-helium-medium', name: 'Gemini Helium (Medium)', contextWindow: 1048576 },
+  { id: 'gemini-helium-low', name: 'Gemini Helium (Low)', contextWindow: 1048576 },
   { id: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)', contextWindow: 1048576 },
   { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)', contextWindow: 1048576 },
   { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', contextWindow: 1048576 },
@@ -271,11 +277,11 @@ export const ANTIGRAVITY_PICKER_MODELS: readonly ModelInfo[] =
   ANTIGRAVITY_MODELS.filter(model => !isHiddenAntigravityPickerModel(model.id))
 
 /**
- * The picker's rows for the account's plan. Every plan lists Claude 4.6 and
- * Gemini 4 Hydrogen. Only paid Google AI Pro and Ultra plans list the rows
- * tagged `pro-ultra` (Claude 5.5, Gemini 4 Neon and Carbon), which answer the
- * free plan with 404. With the plan still unknown (no project discovered yet)
- * every row stays listed.
+ * The picker's rows for the account's plan. Every plan lists Claude 4.6,
+ * Gemini 4 Hydrogen and Gemini Helium. Only paid Google AI Pro and Ultra plans
+ * list the rows tagged `pro-ultra` (Claude 5.5, Gemini 4 Neon and Carbon),
+ * which answer the free plan with 404. With the plan still unknown (no project
+ * discovered yet) every row stays listed.
  */
 export function antigravityPickerModelsForPlan(
   tier: string | null,
@@ -328,25 +334,28 @@ export function getAntigravityModelDisplayName(model: string): string | null {
 
 /**
  * Gemini 4 models Antigravity serves one id per effort level: the level is
- * part of the id, and there is no shared `-tiered` form. Neon and Hydrogen
- * add `xhigh`, the level Antigravity's catalog names XHigh and its app Extra.
+ * part of the id, and there is no shared `-tiered` form. Neon, Helium and
+ * Hydrogen add `xhigh`, the level Antigravity's catalog names XHigh and its
+ * app Extra. Helium is a Gemini 4 model whose ids have no "4".
  */
 const ANTIGRAVITY_GEMINI_4_LEVELS: ReadonlyMap<string, readonly string[]> = new Map([
   ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
   ['gemini-4-carbon', ['low', 'medium', 'high']],
   ['gemini-4-argon', ['low', 'medium', 'high']],
+  ['gemini-helium', ['low', 'medium', 'high', 'xhigh']],
   ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
 ])
 
 /**
  * The family and level of a Gemini 4 per-level id such as
- * `gemini-4-neon-xhigh`, or null for any other id, including a level the
- * family does not have. Expects a lowercase id without a `models/` prefix.
+ * `gemini-4-neon-xhigh` or `gemini-helium-low`, or null for any other id,
+ * including a level the family does not have. Expects a lowercase id without
+ * a `models/` prefix.
  */
 export function parseAntigravityGemini4LevelId(
   model: string,
 ): { family: string; level: 'low' | 'medium' | 'high' | 'xhigh' } | null {
-  const match = /^(gemini-4-[a-z]+)-([a-z]+)$/.exec(model)
+  const match = /^(gemini-(?:4-)?[a-z]+)-([a-z]+)$/.exec(model)
   if (!match || !ANTIGRAVITY_GEMINI_4_LEVELS.get(match[1]!)?.includes(match[2]!)) return null
   return { family: match[1]!, level: match[2]! as 'low' | 'medium' | 'high' | 'xhigh' }
 }
@@ -513,7 +522,7 @@ export function describeAntigravityEntitlementGap(model: string): string | null 
   // and business plans (antigravity.google/docs/models, 2026-11-26). Nothing
   // in a plan id tells a Pro trial from a paid Pro plan, and Google AI Plus
   // has no known id, so only the free and legacy plans are known to lack
-  // them. Argon and Hydrogen make no claim.
+  // them. Argon, Hydrogen and Helium make no claim.
   if (parseAntigravityGemini4LevelId(normalized)) {
     const row = ANTIGRAVITY_MODELS.find(candidate => candidate.id === normalized)
     const plan = getGeminiTier('antigravity')
@@ -532,7 +541,7 @@ export function describeAntigravityEntitlementGap(model: string): string | null 
   // a whole Gemini 4 family (only High for Argon). The levels are one model,
   // so one listed level covers them all.
   const gemini4Family = (id: string): string | undefined => {
-    const family = id.match(/^(gemini-4-[a-z]+)-(?:low|medium|high|xhigh)$/)?.[1]
+    const family = id.match(/^(gemini-(?:4-)?[a-z]+)-(?:low|medium|high|xhigh)$/)?.[1]
     return family && ANTIGRAVITY_GEMINI_4_LEVELS.has(family) ? family : undefined
   }
   const entitledGemini4 = new Set([...entitledSet].map(gemini4Family).filter(Boolean))
