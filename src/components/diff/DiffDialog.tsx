@@ -19,6 +19,9 @@ type Props = {
   onDone: (result?: string, options?: {
     display?: CommandResultDisplay;
   }) => void;
+  /** Show one subagent's changes: the turns of its own conversation only,
+   *  no git diff of the folder (others write there too). Fixed per mount. */
+  agentLabel?: string;
 };
 type ViewMode = 'list' | 'detail';
 type DiffSource = {
@@ -53,12 +56,13 @@ function turnDiffToDiffData(turn: TurnDiff): DiffData {
   };
 }
 export function DiffDialog(t0) {
-  const $ = _c(73);
+  const $ = _c(75);
   const {
     messages,
-    onDone
+    onDone,
+    agentLabel
   } = t0;
-  const gitDiffData = useDiffData();
+  const gitDiffData = useDiffData(agentLabel === undefined);
   const turnDiffs = useTurnDiffs(messages);
   const [viewMode, setViewMode] = useState("list");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -73,9 +77,10 @@ export function DiffDialog(t0) {
     t1 = $[0];
   }
   let t2;
-  if ($[1] !== turnDiffs) {
-    t2 = [t1, ...turnDiffs.map(_temp)];
+  if ($[1] !== turnDiffs || $[73] !== agentLabel) {
+    t2 = agentLabel === undefined ? [t1, ...turnDiffs.map(_temp)] : turnDiffs.map(_temp);
     $[1] = turnDiffs;
+    $[73] = agentLabel;
     $[2] = t2;
   } else {
     t2 = $[2];
@@ -256,8 +261,8 @@ export function DiffDialog(t0) {
     t17 = $[39];
   }
   const subtitle = t17;
-  const headerTitle = currentTurn ? `Turn ${currentTurn.turnIndex}` : "Uncommitted changes";
-  const headerSubtitle = currentTurn ? currentTurn.userPromptPreview ? `"${currentTurn.userPromptPreview}"` : "" : "(git diff HEAD)";
+  const headerTitle = agentLabel !== undefined ? currentTurn ? `${agentLabel} · Turn ${currentTurn.turnIndex}` : `Changes by ${agentLabel}` : currentTurn ? `Turn ${currentTurn.turnIndex}` : "Uncommitted changes";
+  const headerSubtitle = currentTurn ? currentTurn.userPromptPreview ? `"${currentTurn.userPromptPreview}"` : "" : agentLabel !== undefined ? "" : "(git diff HEAD)";
   let t18;
   if ($[40] !== sourceIndex || $[41] !== sources) {
     t18 = sources.length > 1 ? <Box>{sourceIndex > 0 && <Text dimColor={true}>◀ </Text>}{sources.map((source, i) => {
@@ -281,6 +286,10 @@ export function DiffDialog(t0) {
     }
     if (currentTurn) {
       t19 = "No file changes in this turn";
+      break bb0;
+    }
+    if (agentLabel !== undefined) {
+      t19 = "No file changes recorded for this agent";
       break bb0;
     }
     if (diffData.stats && diffData.stats.filesCount > 0 && diffData.files.length === 0) {
@@ -354,8 +363,9 @@ export function DiffDialog(t0) {
     t24 = $[65];
   }
   let t25;
-  if ($[66] !== handleCancel || $[67] !== sourceSelector || $[68] !== subtitle || $[69] !== t23 || $[70] !== t24 || $[71] !== title) {
-    t25 = <Dialog title={title} onCancel={handleCancel} color="background" inputGuide={t23}>{sourceSelector}{subtitle}{t24}</Dialog>;
+  if ($[66] !== handleCancel || $[67] !== sourceSelector || $[68] !== subtitle || $[69] !== t23 || $[70] !== t24 || $[71] !== title || $[74] !== agentLabel) {
+    t25 = <Dialog title={title} onCancel={handleCancel} color="background" inputGuide={t23}>{sourceSelector}{subtitle}{t24}{agentLabel !== undefined && <Box marginTop={1}><Text dimColor={true}>Only changes made with file-editing tools are listed. Shell commands this agent ran may have changed other files.</Text></Box>}</Dialog>;
+    $[74] = agentLabel;
     $[66] = handleCancel;
     $[67] = sourceSelector;
     $[68] = subtitle;

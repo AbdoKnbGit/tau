@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { useIsOverlayActive } from '../context/overlayContext.js'
 import { KeyboardEvent } from '../ink/events/keyboard-event.js'
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- backward-compat bridge until REPL wires handleKeyDown to <Box onKeyDown>
 import { useInput } from '../ink.js'
@@ -72,6 +73,9 @@ export function useBackgroundTaskNavigation(options?: {
   const viewingAgentTaskId = useAppState(s => s.viewingAgentTaskId)
   const selectedIPAgentIndex = useAppState(s => s.selectedIPAgentIndex)
   const setAppState = useSetAppState()
+  // A dialog open over the view (e.g. /tasks) owns Escape: it closes the
+  // dialog, and must not also leave the view or interrupt the agent.
+  const isOverlayActive = useIsOverlayActive()
 
   // Filter to running teammates and sort alphabetically to match TeammateSpinnerTree display
   const teammateTasks = getRunningTeammatesSorted(tasks)
@@ -145,7 +149,7 @@ export function useBackgroundTaskNavigation(options?: {
     // Escape in viewing mode:
     // - If teammate is running: abort current work only (stops current turn, teammate stays alive)
     // - If teammate is not running (completed/killed/failed): exit the view back to leader
-    if (e.key === 'escape' && viewSelectionMode === 'viewing-agent') {
+    if (e.key === 'escape' && viewSelectionMode === 'viewing-agent' && !isOverlayActive) {
       e.preventDefault()
       const taskId = viewingAgentTaskId
       if (taskId) {
@@ -162,7 +166,7 @@ export function useBackgroundTaskNavigation(options?: {
     }
 
     // Escape in selection mode: exit selection without aborting leader
-    if (e.key === 'escape' && viewSelectionMode === 'selecting-agent') {
+    if (e.key === 'escape' && viewSelectionMode === 'selecting-agent' && !isOverlayActive) {
       e.preventDefault()
       setAppState(prev => ({
         ...prev,

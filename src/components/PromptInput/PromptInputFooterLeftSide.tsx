@@ -364,6 +364,16 @@ function ModeIndicator({
     parts.push(<Text dimColor key="esc-return">
         <KeyboardShortcutHint shortcut={escShortcut} action="return to team lead" />
       </Text>);
+  } else if (viewSelectionMode === 'viewing-agent' && isPanelAgentTask(viewedTask)) {
+    // Viewing a subagent: Esc goes back to the main conversation (it does
+    // not interrupt), and these two commands act on the viewed agent.
+    parts.push(<Text dimColor key="agent-view">
+        <Byline>
+          <KeyboardShortcutHint shortcut={escShortcut} action="return" />
+          {viewedTask.status === 'running' && <Text>/stop to stop it</Text>}
+          <Text>/diff for its changes</Text>
+        </Byline>
+      </Text>);
   } else if ((feature('PROACTIVE') || feature('KAIROS')) && hasNextTick) {
     parts.push(<ProactiveCountdown key="proactive" />);
   } else if (!hasTeammatePills && showHint) {

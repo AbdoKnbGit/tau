@@ -26,6 +26,27 @@ export function SubAgentProvider(t0) {
   }
   return t1;
 }
+/** Marks (or, with active=false, explicitly unmarks) a subagent's messages.
+ *  A provider that is always mounted keeps the tree stable when a list
+ *  switches between the main conversation and an agent's. */
+export function SubAgentScope({
+  active,
+  children
+}: {
+  active: boolean;
+  children: React.ReactNode;
+}): React.ReactNode {
+  return <SubAgentContext.Provider value={active}>{children}</SubAgentContext.Provider>;
+}
+
+/** True while rendering a subagent's messages. */
+export function useIsInSubAgent(): boolean {
+  return useContext(SubAgentContext);
+}
+
+/** Opens an agent's conversation, inside a message list whose Agent results
+ *  open (the live conversation; not transcript mode or an export). */
+export const OpenAgentContext = React.createContext<((agentId: string) => void) | undefined>(undefined);
 export function CtrlOToExpand() {
   const $ = _c(2);
   const isInSubAgent = useContext(SubAgentContext);

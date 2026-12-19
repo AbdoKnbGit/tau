@@ -17,6 +17,8 @@ import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js';
 import type { Screen } from '../screens/REPL.js';
 import type { Tools } from '../Tool.js';
 import { findToolByName } from '../Tool.js';
+import { agentIdOfToolResult, isAgentToolName } from '../utils/agentConversations.js';
+import { OpenAgentContext } from './CtrlOToExpand.js';
 import type { AgentDefinitionsResult } from '../tools/AgentTool/loadAgentsDir.js';
 import type { Message as MessageType, NormalizedMessage, ProgressMessage as ProgressMessageType, RenderableMessage } from '../types/message.js';
 import { type AdvisorBlock, isAdvisorBlock } from '../utils/advisor.js';
@@ -274,6 +276,9 @@ type Props = {
    *  (start === 0); later chunks are mid-stream continuations.
    *  Measured Mar 2026: 538-msg session, 20 slices → −55% plateau RSS. */
   renderRange?: readonly [start: number, end: number];
+  /** Fullscreen: a click on an Agent tool result opens that agent's
+   *  conversation. Must be a stable reference (the memo compares it). */
+  onOpenAgent?: (agentId: string) => void;
 };
 const MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE = 30;
 
@@ -372,7 +377,8 @@ const MessagesImpl = ({
   cursor = null,
   setCursor,
   cursorNavRef,
-  renderRange
+  renderRange,
+  onOpenAgent
 }: Props): React.ReactNode => {
   const {
     columns
@@ -570,25 +576,43 @@ const MessagesImpl = ({
   // rows) expand together; falls back to uuid for groups/thinking. Stale keys
   // are harmless — they never match anything in renderableMessages.
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // Read through refs so the click callbacks below stay stable.
+  const onOpenAgentRef = useRef(onOpenAgent);
+  onOpenAgentRef.current = onOpenAgent;
+  const lookupsRef = useRef(lookups_0);
+  lookupsRef.current = lookups_0;
+  // The agent an Agent tool result started, when a click can open it.
+  const openableAgentId = useCallback((msg_7: RenderableMessage): string | undefined => {
+    if (!onOpenAgentRef.current || msg_7.type !== 'user') return undefined;
+    const b_1 = msg_7.message.content[0];
+    if (b_1?.type !== 'tool_result' || b_1.is_error) return undefined;
+    if (!isAgentToolName(lookupsRef.current.toolUseByToolUseID.get(b_1.tool_use_id)?.name)) return undefined;
+    return agentIdOfToolResult(msg_7.toolUseResult);
+  }, []);
   const onItemClick = useCallback((msg_4: RenderableMessage) => {
+    const agentId = openableAgentId(msg_4);
+    if (agentId) {
+      onOpenAgentRef.current?.(agentId);
+      return;
+    }
     const k = expandKey(msg_4);
     setExpandedKeys(prev => {
       const next = new Set(prev);
       if (next.has(k)) next.delete(k);else next.add(k);
       return next;
     });
-  }, []);
+  }, [openableAgentId]);
   const isItemExpanded = useCallback((msg_5: RenderableMessage) => expandedKeys.size > 0 && expandedKeys.has(expandKey(msg_5)), [expandedKeys]);
   // Only hover/click messages where the verbose toggle reveals more:
   // collapsed read/search groups, or tool results that self-report truncation
-  // via isResultTruncated. Callback must be stable across message updates: if
+  // via isResultTruncated, and Agent results that open their agent. Callback
+  // must be stable across message updates: if
   // its identity (or return value) flips during streaming, onMouseEnter
   // attaches after the mouse is already inside → hover never fires. tools is
   // session-stable; lookups is read via ref so the callback doesn't churn on
   // every new message.
-  const lookupsRef = useRef(lookups_0);
-  lookupsRef.current = lookups_0;
   const isItemClickable = useCallback((msg_6: RenderableMessage): boolean => {
+    if (openableAgentId(msg_6)) return true;
     if (msg_6.type === 'collapsed_read_search') return true;
     if (msg_6.type === 'assistant') {
       const b = msg_6.message.content[0] as unknown as AdvisorBlock | undefined;
@@ -607,7 +631,7 @@ const MessagesImpl = ({
     } catch {
       return false;
     }
-  }, [tools]);
+  }, [tools, openableAgentId]);
   const canAnimate = (!toolJSX || !!toolJSX.shouldContinueAnimation) && !toolUseConfirmQueue.length && !isMessageSelectorVisible;
   const hasToolsInProgress = inProgressToolUseIDs.size > 0;
 
@@ -697,7 +721,7 @@ const MessagesImpl = ({
     searchTextCache.current.set(msg_9, lowered);
     return lowered;
   }, [tools, lookups_0]);
-  return <>
+  return <OpenAgentContext.Provider value={onOpenAgent}>
       {/* Logo */}
       {!hideLogo && !(renderRange && renderRange[0] > 0) && <LogoHeader agentDefinitions={agentDefinitions} />}
 
@@ -740,7 +764,7 @@ const MessagesImpl = ({
         thinking: streamingThinking.thinking
       }} addMargin={false} isTranscriptMode={true} verbose={verbose} hideInTranscript={false} />
         </Box>}
-    </>;
+    </OpenAgentContext.Provider>;
 };
 
 /** Key for click-to-expand: tool_use_id where available (so tool_use + its

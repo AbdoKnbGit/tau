@@ -2,7 +2,11 @@ import { c as _c } from "react/compiler-runtime";
 import type { ToolResultBlockParam, ToolUseBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
 import * as React from 'react';
 import { ConfigurableShortcutHint } from 'src/components/ConfigurableShortcutHint.js';
-import { CtrlOToExpand, SubAgentProvider } from 'src/components/CtrlOToExpand.js';
+import { CtrlOToExpand, OpenAgentContext, SubAgentProvider, useIsInSubAgent } from 'src/components/CtrlOToExpand.js';
+import type { ClickEvent } from '../../ink/events/click-event.js';
+import { agentIdOfToolResult } from '../../utils/agentConversations.js';
+import { InVirtualListContext } from 'src/components/messageActions.js';
+import { isFullscreenEnvEnabled, isMouseClicksDisabled } from '../../utils/fullscreen.js';
 import { Byline } from 'src/components/design-system/Byline.js';
 import { KeyboardShortcutHint } from 'src/components/design-system/KeyboardShortcutHint.js';
 import type { z } from 'zod/v4';
@@ -361,6 +365,7 @@ export function renderToolResultMessage(data: Output, progressMessagesForMessage
         {isTranscriptMode && prompt && <MessageResponse>
             <AgentPromptDisplay prompt={prompt} theme={theme} />
           </MessageResponse>}
+        {!isTranscriptMode && <AgentOpenHint />}
       </Box>;
   }
   if (data.status !== 'completed') {
@@ -404,10 +409,76 @@ export function renderToolResultMessage(data: Output, progressMessagesForMessage
       <MessageResponse height={1}>
         <MessageComponent message={finalAssistantMessage} lookups={EMPTY_LOOKUPS} addMargin={false} tools={tools} commands={[]} verbose={verbose} inProgressToolUseIDs={new Set()} progressMessagesForMessage={[]} shouldAnimate={false} shouldShowDot={false} isTranscriptMode={false} isStatic={true} />
       </MessageResponse>
-      {!isTranscriptMode && <Text dimColor>
-          {'  '}
-          <CtrlOToExpand />
-        </Text>}
+      {!isTranscriptMode && <AgentOpenHint withExpand />}
+    </Box>;
+}
+
+/**
+ * How to open an agent's conversation from its result: a click in fullscreen,
+ * else /tasks. Only in a list where results open (the live conversation, not
+ * transcript mode or an export), and not inside an agent's own view, where
+ * its agents' results do not open. withExpand keeps the ctrl+o hint (or the
+ * empty line) this row had before.
+ */
+function AgentOpenHint({
+  withExpand = false,
+  several = false
+}: {
+  withExpand?: boolean;
+  /** Under a group of parallel agents: each line opens its own. */
+  several?: boolean;
+}): React.ReactNode {
+  const inSubAgent = useIsInSubAgent();
+  const openAgent = React.useContext(OpenAgentContext);
+  const inVirtualList = React.useContext(InVirtualListContext);
+  const showExpand = withExpand && !inSubAgent && !inVirtualList;
+  const open = !openAgent || inSubAgent ? undefined : canClickToOpen() ? several ? 'click an agent to open it' : 'click to open' : '/tasks to open';
+  if (!open && !withExpand) return null;
+  return <Text dimColor>
+      {'  '}
+      {showExpand && <CtrlOToExpand />}
+      {showExpand && open ? ' · ' : ''}
+      {open}
+    </Text>;
+}
+
+/** Clicks reach messages only in fullscreen, unless switched off. */
+function canClickToOpen(): boolean {
+  return isFullscreenEnvEnabled() && !isMouseClicksDisabled();
+}
+
+/** The agent one entry of a parallel group started: from its result, or
+ *  while it runs, from its progress. */
+function agentIdOfGroupedUse(result: {
+  output: Output;
+} | undefined, progressMessages: ProgressMessage<Progress>[]): string | undefined {
+  const fromResult = agentIdOfToolResult(result?.output);
+  if (fromResult) return fromResult;
+  for (const pm of progressMessages) {
+    if (hasProgressMessage(pm.data) && typeof pm.data.agentId === 'string' && pm.data.agentId !== '') {
+      return pm.data.agentId;
+    }
+  }
+  return undefined;
+}
+
+/** One agent's line in a group of parallel agents: a click opens that agent. */
+function OpenableAgentLine({
+  agentId,
+  children
+}: {
+  agentId: string | undefined;
+  children: React.ReactNode;
+}): React.ReactNode {
+  const openAgent = React.useContext(OpenAgentContext);
+  const inSubAgent = useIsInSubAgent();
+  if (!agentId || !openAgent || inSubAgent || !canClickToOpen()) return children;
+  return <Box flexDirection="column" onClick={(event: ClickEvent) => {
+    if (event.cellIsBlank) return;
+    event.stopImmediatePropagation();
+    openAgent(agentId);
+  }}>
+      {children}
     </Box>;
 }
 export function renderToolUseMessage({
@@ -714,6 +785,7 @@ export function renderGroupedAgentToolUse(toolUses: Array<{
     const name = parsedInput.success ? parsedInput.data.name : undefined;
     return {
       id: param.id,
+      agentId: agentIdOfGroupedUse(result, progressMessages),
       agentType,
       description,
       toolUseCount: stats.toolUseCount,
@@ -757,7 +829,10 @@ export function renderGroupedAgentToolUse(toolUses: Array<{
         </Text>
         {!allAsync && <CtrlOToExpand />}
       </Box>
-      {agentStats.map((stat, index) => <AgentProgressLine key={stat.id} agentType={stat.agentType} description={stat.description} descriptionColor={stat.descriptionColor} taskDescription={stat.taskDescription} toolUseCount={stat.toolUseCount} tokens={stat.tokens} color={stat.color} isLast={index === agentStats.length - 1} isResolved={stat.isResolved} isError={stat.isError} isAsync={stat.isAsync} shouldAnimate={shouldAnimate} lastToolInfo={stat.lastToolInfo} hideType={allSameType} name={stat.name} />)}
+      {agentStats.map((stat, index) => <OpenableAgentLine key={stat.id} agentId={stat.agentId}>
+          <AgentProgressLine agentType={stat.agentType} description={stat.description} descriptionColor={stat.descriptionColor} taskDescription={stat.taskDescription} toolUseCount={stat.toolUseCount} tokens={stat.tokens} color={stat.color} isLast={index === agentStats.length - 1} isResolved={stat.isResolved} isError={stat.isError} isAsync={stat.isAsync} shouldAnimate={shouldAnimate} lastToolInfo={stat.lastToolInfo} hideType={allSameType} name={stat.name} />
+        </OpenableAgentLine>)}
+      <AgentOpenHint several />
     </Box>;
 }
 export function userFacingName(input: Partial<{

@@ -47,6 +47,7 @@ import type { ToolPermissionContext } from '../../Tool.js';
 import { getRunningTeammatesSorted } from '../../tasks/InProcessTeammateTask/InProcessTeammateTask.js';
 import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/types.js';
 import { isPanelAgentTask, type LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
+import { agentViewName } from '../../utils/agentConversations.js';
 import { isBackgroundTask } from '../../tasks/types.js';
 import { AGENT_COLOR_TO_THEME_COLOR, AGENT_COLORS, type AgentColorName } from '../../tools/AgentTool/agentColorManager.js';
 import type { AgentDefinition } from '../../tools/AgentTool/loadAgentsDir.js';
@@ -109,7 +110,7 @@ import { ModelPicker } from '../ModelPicker.js';
 import { QuickOpenDialog } from '../QuickOpenDialog.js';
 import TextInput from '../TextInput.js';
 import { ThinkingToggle } from '../ThinkingToggle.js';
-import { BackgroundTasksDialog } from '../tasks/BackgroundTasksDialog.js';
+import { BackgroundTasksDialog, type TasksDialogChangesTarget } from '../tasks/BackgroundTasksDialog.js';
 import { shouldHideTasksFooter } from '../tasks/taskStatusUtils.js';
 import { TeamsDialog } from '../teams/TeamsDialog.js';
 import VimTextInput from '../VimTextInput.js';
@@ -163,8 +164,8 @@ type Props = {
   setPastedContents: React.Dispatch<React.SetStateAction<Record<number, PastedContent>>>;
   vimMode: VimMode;
   setVimMode: (mode: VimMode) => void;
-  showBashesDialog: string | boolean;
-  setShowBashesDialog: (show: string | boolean) => void;
+  showBashesDialog: string | boolean | TasksDialogChangesTarget;
+  setShowBashesDialog: (show: string | boolean | TasksDialogChangesTarget) => void;
   onExit: () => void;
   getToolUseContext: (messages: Message[], newMessages: Message[], abortController: AbortController, mainLoopModel: string) => ProcessUserInputContext;
   onSubmit: (input: string, helpers: PromptInputHelpers, speculationAccept?: {
@@ -198,6 +199,8 @@ type Props = {
 // Bottom slot has maxHeight="50%"; reserve lines for footer, border, status.
 const PROMPT_FOOTER_LINES = 5;
 const MIN_INPUT_VIEWPORT_LINES = 3;
+// Stable empty list: what the typeahead completes while a subagent is viewed.
+const NO_TYPEAHEAD_COMMANDS: Command[] = [];
 function PromptInput({
   debug,
   ideSelection,
@@ -336,7 +339,10 @@ function PromptInput({
   const isFastMode = useAppState(s => isFastModeEnabled() ? s.fastMode : false);
   const effortValue = useAppState(s => s.effortValue);
   const viewedTeammate = getViewedTeammateTask(store.getState());
-  const viewingAgentName = viewedTeammate?.identity.agentName;
+  // A viewed subagent goes by its spawn name, else its type ("Message @name…").
+  const agentNameRegistry = useAppState(s => s.agentNameRegistry);
+  const viewedTask = viewingAgentTaskId ? tasks[viewingAgentTaskId] : undefined;
+  const viewingAgentName = viewedTeammate?.identity.agentName ?? (isPanelAgentTask(viewedTask) ? agentViewName(viewedTask, agentNameRegistry) : undefined);
   // identity.color is typed as `string | undefined` (not AgentColorName) because
   // teammate identity comes from file-based config. Validate before casting to
   // ensure we only use valid color names (falls back to cyan if invalid).
@@ -1128,7 +1134,10 @@ function PromptInput({
     inlineGhostText,
     maxColumnWidth
   } = useTypeahead({
-    commands,
+    // In a subagent's view, input goes to the agent as text and no command
+    // runs (only /diff and /stop act, on submit). Completing commands there
+    // would only rewrite what was typed, e.g. /stop into another command.
+    commands: isPanelAgentTask(viewedTask) ? NO_TYPEAHEAD_COMMANDS : commands,
     onInputChange: trackAndSetInput,
     onSubmit,
     setCursorOffset,
@@ -2170,7 +2179,7 @@ function PromptInput({
   const autoModeOptInDialog = useMemo(() => feature('TRANSCRIPT_CLASSIFIER') && showAutoModeOptIn ? <AutoModeOptInDialog onAccept={handleAutoModeOptInAccept} onDecline={handleAutoModeOptInDecline} /> : null, [showAutoModeOptIn, handleAutoModeOptInAccept, handleAutoModeOptInDecline]);
   useSetPromptOverlayDialog(isFullscreenEnvEnabled() ? autoModeOptInDialog : null);
   if (showBashesDialog) {
-    return <BackgroundTasksDialog onDone={() => setShowBashesDialog(false)} toolUseContext={getToolUseContext(messages, [], new AbortController(), mainLoopModel)} initialDetailTaskId={typeof showBashesDialog === 'string' ? showBashesDialog : undefined} />;
+    return <BackgroundTasksDialog onDone={() => setShowBashesDialog(false)} toolUseContext={getToolUseContext(messages, [], new AbortController(), mainLoopModel)} initialDetailTaskId={typeof showBashesDialog === 'string' ? showBashesDialog : typeof showBashesDialog === 'object' ? showBashesDialog.taskId : undefined} initialView={typeof showBashesDialog === 'object' ? showBashesDialog.view : undefined} />;
   }
   if (isAgentSwarmsEnabled() && showTeamsDialog) {
     return <TeamsDialog initialTeams={cachedTeams} onDone={() => {

@@ -5,7 +5,10 @@ import { getSystemPrompt } from '../../constants/prompts.js'
 import { isCoordinatorMode } from '../../coordinator/coordinatorMode.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { ToolUseContext } from '../../Tool.js'
-import { registerAsyncAgent } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
+import {
+  appendMessageIfViewed,
+  registerAsyncAgent,
+} from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { assembleToolPool } from '../../tools.js'
 import { asAgentId } from '../../types/ids.js'
 import { runWithAgentContext } from '../../utils/agentContext.js'
@@ -236,12 +239,10 @@ export async function resumeAgentBackground({
 
   // The mods' turn.start for the resumed run carries the message that woke it.
   noteModAgentTurnText(agentId, prompt)
+  const resumePromptMessage = createUserMessage({ content: prompt })
   const runAgentParams: Parameters<typeof runAgent>[0] = {
     agentDefinition: selectedAgent,
-    promptMessages: [
-      ...resumedMessages,
-      createUserMessage({ content: prompt }),
-    ],
+    promptMessages: [...resumedMessages, resumePromptMessage],
     toolUseContext,
     canUseTool,
     isAsync: true,
@@ -282,6 +283,10 @@ export async function resumeAgentBackground({
     setAppState: rootSetAppState,
     toolUseId: toolUseContext.toolUseId,
   })
+  // An open view of this agent shows the message that woke it, whoever sent
+  // it. Same object (and uuid) the run records, so a later disk bootstrap
+  // does not show it twice.
+  appendMessageIfViewed(agentId, resumePromptMessage, rootSetAppState)
 
   const metadata = {
     prompt,

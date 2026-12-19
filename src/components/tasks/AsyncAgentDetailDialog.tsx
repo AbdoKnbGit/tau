@@ -23,6 +23,8 @@ type Props = {
   onKillAgent?: () => void;
   onBack?: () => void;
   onForeground?: () => void;
+  /** Open the agent's own file changes. */
+  onShowChanges?: () => void;
 };
 export function AsyncAgentDetailDialog(t0) {
   const $ = _c(54);
@@ -31,7 +33,8 @@ export function AsyncAgentDetailDialog(t0) {
     onDone,
     onKillAgent,
     onBack,
-    onForeground
+    onForeground,
+    onShowChanges
   } = t0;
   const [theme] = useTheme();
   let t1;
@@ -42,7 +45,7 @@ export function AsyncAgentDetailDialog(t0) {
     t1 = $[0];
   }
   const tools = t1;
-  const elapsedTime = useElapsedTime(agent.startTime, agent.status === "running", 1000, agent.totalPausedMs ?? 0);
+  const elapsedTime = useElapsedTime(agent.startTime, agent.status === "running", 1000, agent.totalPausedMs ?? 0, agent.status === "running" ? undefined : agent.endTime);
   let t2;
   if ($[1] !== onDone) {
     t2 = {
@@ -75,6 +78,9 @@ export function AsyncAgentDetailDialog(t0) {
           if (e.key === "f" && onForeground) {
             e.preventDefault();
             onForeground();
+          } else if (e.key === "d" && onShowChanges) {
+            e.preventDefault();
+            onShowChanges();
           } else if (e.key === "x" && agent.status === "running" && onKillAgent) {
             e.preventDefault();
             onKillAgent();
@@ -82,19 +88,21 @@ export function AsyncAgentDetailDialog(t0) {
         }
       }
     };
+  // The prompt it was delegated, not a later follow-up that resumed it.
+  const shownPrompt = agent.delegationPrompt ?? agent.prompt;
   let t5;
-  if ($[9] !== agent.prompt) {
-    t5 = extractTag(agent.prompt, "plan");
-    $[9] = agent.prompt;
+  if ($[9] !== shownPrompt) {
+    t5 = extractTag(shownPrompt, "plan");
+    $[9] = shownPrompt;
     $[10] = t5;
   } else {
     t5 = $[10];
   }
   const planContent = t5;
-  const displayPrompt = agent.prompt.length > 300 ? agent.prompt.substring(0, 297) + "\u2026" : agent.prompt;
+  const displayPrompt = shownPrompt.length > 300 ? shownPrompt.substring(0, 297) + "\u2026" : shownPrompt;
   const tokenCount = agent.result?.totalTokens ?? agent.progress?.tokenCount;
   const toolUseCount = agent.result?.totalToolUseCount ?? agent.progress?.toolUseCount;
-  const t6 = agent.selectedAgent?.agentType ?? "agent";
+  const t6 = agent.selectedAgent?.agentType ?? agent.agentType ?? "agent";
   const t7 = agent.description || "Async agent";
   let t8;
   if ($[11] !== t6 || $[12] !== t7) {
@@ -150,7 +158,7 @@ export function AsyncAgentDetailDialog(t0) {
     t13 = $[26];
   }
   const subtitle = t13;
-  const t14 = (exitState: ExitState) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{onForeground && <KeyboardShortcutHint shortcut="f" action="foreground" />}{agent.status === "running" && onKillAgent && <KeyboardShortcutHint shortcut="x" action="stop" />}</Byline>;
+  const t14 = (exitState: ExitState) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{onForeground && <KeyboardShortcutHint shortcut="f" action={agent.status === "running" ? "foreground" : "open"} />}{onShowChanges && <KeyboardShortcutHint shortcut="d" action="view changes" />}{agent.status === "running" && onKillAgent && <KeyboardShortcutHint shortcut="x" action="stop" />}</Byline>;
   let t15;
   if ($[31] !== agent.progress || $[32] !== agent.status || $[33] !== theme) {
     t15 = agent.status === "running" && agent.progress?.recentActivities && agent.progress.recentActivities.length > 0 && <Box flexDirection="column"><Text bold={true} dimColor={true}>Progress</Text>{agent.progress.recentActivities.map((activity, i) => <Text key={i} dimColor={i < agent.progress.recentActivities.length - 1} wrap="truncate-end">{i === agent.progress.recentActivities.length - 1 ? "\u203A " : "  "}{renderToolActivity(activity, tools, theme)}</Text>)}</Box>;

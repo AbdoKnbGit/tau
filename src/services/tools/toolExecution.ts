@@ -391,6 +391,16 @@ function getMcpServerBaseUrlFromToolName(
   return getLoggingSafeMcpBaseUrl(serverConnection.config)
 }
 
+/** A file edit by the tool's own declaration: it acts on a path and this call is not read-only. */
+function changesFilesByDeclaration(tool: Tool, input: unknown): boolean {
+  if (tool.getPath === undefined) return false
+  try {
+    return !tool.isReadOnly(input as never)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Turn an image block bound for an error tool_result into a saved-file
  * reference.
@@ -2390,18 +2400,26 @@ async function checkPermissionsAndCallTool(
         }
       }
 
+      // A subagent's result is stored without toolUseResult, as before:
+      // request code reads that field (isHumanTurn), so it must not change.
+      // A file edit keeps the value as viewToolUseResult instead, which only
+      // the agent's conversation view and its list of changes read.
+      const dropsToolUseResult =
+        !!toolUseContext.agentId && !toolUseContext.preserveToolUseResults
+      const keepsViewResult =
+        dropsToolUseResult &&
+        toolUseResult !== undefined &&
+        changesFilesByDeclaration(tool, processedInput)
       resultingMessages.push({
         message: Object.assign(createUserMessage({
           content: contentBlocks,
           imagePasteIds: allowImageIds,
-          toolUseResult:
-            toolUseContext.agentId && !toolUseContext.preserveToolUseResults
-              ? undefined
-              : toolUseResult,
+          toolUseResult: dropsToolUseResult ? undefined : toolUseResult,
           mcpMeta: toolUseContext.agentId ? undefined : mcpMeta,
           sourceToolAssistantUUID: assistantMessage.uuid,
         }), hookClassifierContext ? { hookClassifierContext } : {},
-          toolOutputReplaced && tool.onResultReplaced ? { toolResultReplaced: true } : {}),
+          toolOutputReplaced && tool.onResultReplaced ? { toolResultReplaced: true } : {},
+          keepsViewResult ? { viewToolUseResult: toolUseResult } : {}),
         contextModifier: toolContextModifier
           ? {
               toolUseID: toolUseID,

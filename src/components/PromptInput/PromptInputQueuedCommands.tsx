@@ -72,6 +72,16 @@ function processQueuedCommands(queuedCommands: QueuedCommand[]): QueuedCommand[]
 function PromptInputQueuedCommandsImpl(): React.ReactNode {
   const queuedCommands = useCommandQueue();
   const viewingAgent = useAppState(s => !!s.viewingAgentTaskId);
+  // A viewed subagent's own queue: messages typed here (or sent by the
+  // parent) while it runs. They show until delivery puts them in its
+  // transcript, at the point it received them.
+  const agentQueue = useAppState(s => {
+    const task = s.viewingAgentTaskId ? s.tasks[s.viewingAgentTaskId] : undefined;
+    return task?.type === 'local_agent' && task.agentType !== 'main-session' ? task.pendingMessages : undefined;
+  });
+  const agentQueueMessages = useMemo(() => agentQueue && agentQueue.length > 0 ? normalizeMessages(agentQueue.map(text => createUserMessage({
+    content: text
+  }))) : null, [agentQueue]);
   // Brief layout: dim queue items + skip the paddingX (brief messages
   // already indent themselves). Gate mirrors the brief-spinner/message
   // check elsewhere — no teammate-view override needed since this
@@ -106,11 +116,12 @@ function PromptInputQueuedCommandsImpl(): React.ReactNode {
   }, [queuedCommands]);
 
   // Don't show leader's queued commands when viewing any agent's transcript
-  if (viewingAgent || messages === null) {
+  const shown = viewingAgent ? agentQueueMessages : messages;
+  if (shown === null) {
     return null;
   }
   return <Box marginTop={1} flexDirection="column">
-      {messages.map((message, i) => <QueuedMessageProvider key={i} isFirst={i === 0} useBriefLayout={useBriefLayout}>
+      {shown.map((message, i) => <QueuedMessageProvider key={i} isFirst={i === 0} useBriefLayout={useBriefLayout}>
           <Message message={message} lookups={EMPTY_LOOKUPS} addMargin={false} tools={[]} commands={[]} verbose={false} inProgressToolUseIDs={EMPTY_SET} progressMessagesForMessage={[]} shouldAnimate={false} shouldShowDot={false} isTranscriptMode={false} isStatic={true} />
         </QueuedMessageProvider>)}
     </Box>;

@@ -51,7 +51,13 @@ import { registerSandboxPermissionCallback } from '../hooks/useSwarmPermissionPo
 import { getTeamName, getAgentName } from '../utils/teammate.js';
 import { WorkerPendingPermission } from '../components/permissions/WorkerPendingPermission.js';
 import { injectUserMessageToTeammate, getAllInProcessTeammateTasks } from '../tasks/InProcessTeammateTask/InProcessTeammateTask.js';
-import { isLocalAgentTask, queuePendingMessage, appendMessageToLocalAgent, type LocalAgentTaskState } from '../tasks/LocalAgentTask/LocalAgentTask.js';
+import { isLocalAgentTask, queuePendingMessage, appendMessageToLocalAgent, type LocalAgentTaskState, isPanelAgentTask, LocalAgentTask, restoreFinishedAgentTask, drainPendingMessages } from '../tasks/LocalAgentTask/LocalAgentTask.js';
+import { enterAgentView } from '../state/agentViewHelpers.js';
+import { SubAgentScope } from '../components/CtrlOToExpand.js';
+import type { TasksDialogChangesTarget } from '../components/tasks/BackgroundTasksDialog.js';
+import { agentViewName, currentAgentStep, listConversationAgents, withViewToolResults } from '../utils/agentConversations.js';
+import { SubagentSpinnerLine } from '../components/Spinner/SubagentSpinnerLine.js';
+import { findToolByName } from '../Tool.js';
 import { registerLeaderToolUseConfirmQueue, unregisterLeaderToolUseConfirmQueue, registerLeaderSetToolPermissionContext, unregisterLeaderSetToolPermissionContext } from '../utils/swarm/leaderPermissionBridge.js';
 import { endInteractionSpan } from '../utils/telemetry/sessionTracing.js';
 import { useLogMessages } from '../hooks/useLogMessages.js';
@@ -154,7 +160,7 @@ import { getGlobalConfig, saveGlobalConfig, getGlobalConfigWriteCount } from '..
 import { hasConsoleBillingAccess } from '../utils/billing.js';
 import { logEvent, type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from 'src/services/analytics/index.js';
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js';
-import { textForResubmit, handleMessageFromStream, type StreamingToolUse, type StreamingThinking, isCompactBoundaryMessage, getMessagesAfterCompactBoundary, getContentText, createUserMessage, createAssistantMessage, createPlanFileRenamedMessage, createTurnDurationMessage, createAgentsKilledMessage, createApiMetricsMessage, createSystemMessage, createCommandInputMessage, formatCommandInputTags } from '../utils/messages.js';
+import { buildSubagentLookups, textForResubmit, handleMessageFromStream, type StreamingToolUse, type StreamingThinking, isCompactBoundaryMessage, getMessagesAfterCompactBoundary, getContentText, createUserMessage, createAssistantMessage, createPlanFileRenamedMessage, createTurnDurationMessage, createAgentsKilledMessage, createApiMetricsMessage, createSystemMessage, createCommandInputMessage, formatCommandInputTags } from '../utils/messages.js';
 import { generateSessionTitle } from '../utils/sessionTitle.js';
 import { pauseGoalForUserInterrupt } from '../services/goal/controller.js';
 import { takeGoalRestoreNotice } from '../services/goal/store.js';
@@ -166,7 +172,7 @@ import { handlePromptSubmit, type PromptInputHelpers } from '../utils/handleProm
 import { useQueueProcessor } from '../hooks/useQueueProcessor.js';
 import { useMailboxBridge } from '../hooks/useMailboxBridge.js';
 import { queryCheckpoint, logQueryProfileReport } from '../utils/queryProfiler.js';
-import type { Message as MessageType, UserMessage, ProgressMessage, HookResultMessage, PartialCompactDirection } from '../types/message.js';
+import type { Message as MessageType, UserMessage, ProgressMessage, HookResultMessage, PartialCompactDirection, AssistantMessage, NormalizedUserMessage } from '../types/message.js';
 import { query } from '../query.js';
 import { mergeClients, useMergedClients } from '../hooks/useMergedClients.js';
 import { getQuerySourceForREPL } from '../utils/promptCategory.js';
@@ -328,6 +334,9 @@ import { createAttachmentMessage, getQueuedCommandAttachments, restartMainSkillL
 // creating a new [] literal on every render in remote mode, which would
 // cause useEffect dependency changes and infinite re-render loops.
 const EMPTY_MCP_CLIENTS: MCPServerConnection[] = [];
+// Stable empties for a viewed subagent (no messages yet, no streaming tool uses).
+const EMPTY_AGENT_MESSAGES: MessageType[] = [];
+const NO_STREAMING_TOOL_USES: StreamingToolUse[] = [];
 
 // Stable stub for useAssistantHistory's non-KAIROS branch — avoids a new
 // function identity each render, which would break composedOnScroll's memo.
@@ -716,6 +725,22 @@ export function REPL({
       });
     });
   }, [viewingAgentTaskId, needsBootstrap, setAppState]);
+  // What a viewed subagent's conversation shows: its messages (file edits
+  // with their stored results for display), and its own unfinished tool
+  // calls rather than the main conversation's.
+  const viewedLocalAgentMessages = isPanelAgentTask(viewedLocalAgent) ? viewedLocalAgent.messages ?? EMPTY_AGENT_MESSAGES : undefined;
+  const viewedLocalAgentRunning = isPanelAgentTask(viewedLocalAgent) && viewedLocalAgent.status === 'running';
+  const viewedAgentDisplay = useMemo(() => {
+    if (!viewedLocalAgentMessages) return undefined;
+    const shown = withViewToolResults(viewedLocalAgentMessages) as MessageType[];
+    const inProgressToolUseIDs = viewedLocalAgentRunning ? buildSubagentLookups(shown.filter((m): m is AssistantMessage | NormalizedUserMessage => m.type === 'assistant' || m.type === 'user').map(message => ({
+      message
+    }))).inProgressToolUseIDs : new Set<string>();
+    return {
+      messages: shown,
+      inProgressToolUseIDs
+    };
+  }, [viewedLocalAgentMessages, viewedLocalAgentRunning]);
   const store = useAppStateStore();
   const terminal = useTerminalNotification();
   const mainLoopModel = useMainLoopModel();
@@ -893,6 +918,24 @@ export function REPL({
       allowedAgentTypes: resolved.allowedAgentTypes
     };
   }, [mainThreadAgentDefinition, mergedTools]);
+
+  // The spinner line of a running subagent's view: its current step, since when.
+  const viewedAgentStart = isPanelAgentTask(viewedLocalAgent) ? viewedLocalAgent.startTime : 0;
+  const viewedAgentTokens = isPanelAgentTask(viewedLocalAgent) ? viewedLocalAgent.progress?.tokenCount : undefined;
+  const viewedAgentStatus = useMemo(() => {
+    if (!viewedAgentDisplay || !viewedLocalAgentRunning) return undefined;
+    const step = currentAgentStep(viewedAgentDisplay.messages, viewedAgentDisplay.inProgressToolUseIDs, (name, input) => {
+      try {
+        return findToolByName(tools, name)?.getActivityDescription?.(input as never) ?? undefined;
+      } catch {
+        return undefined;
+      }
+    }, viewedAgentStart);
+    return {
+      ...step,
+      tokens: viewedAgentTokens
+    };
+  }, [viewedAgentDisplay, viewedLocalAgentRunning, tools, viewedAgentStart, viewedAgentTokens]);
 
   // Merge commands from local state, plugins, and MCP
   const commandsWithPlugins = useMergedCommands(localCommands, plugins.commands as Command[]);
@@ -1409,6 +1452,8 @@ export function REPL({
   const [frozenTranscriptState, setFrozenTranscriptState] = useState<{
     messagesLength: number;
     streamingToolUsesLength: number;
+    // The viewed subagent whose conversation the lengths measure, if any.
+    agentTaskId?: string;
   } | null>(null);
   // Initialize input with any early input that was captured before REPL was ready.
   // Using lazy initialization ensures cursor offset is set correctly in PromptInput.
@@ -1622,7 +1667,7 @@ export function REPL({
   }));
   const [haveShownCostDialog, setHaveShownCostDialog] = useState(getGlobalConfig().hasAcknowledgedCostThreshold);
   const [vimMode, setVimMode] = useState<VimMode>('INSERT');
-  const [showBashesDialog, setShowBashesDialog] = useState<string | boolean>(false);
+  const [showBashesDialog, setShowBashesDialog] = useState<string | boolean | TasksDialogChangesTarget>(false);
   const [isSearchingHistory, setIsSearchingHistory] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
 
@@ -4061,30 +4106,72 @@ export function REPL({
   // accumulating after #20174/#20175, all traced to this dep.
   mainLoopModel, pastedContents, ideSelection, setUserInputOnProcessing, setAbortController, addNotification, onQuery, stashedPrompt, setStashedPrompt, setAppState, onBeforeQuery, canUseTool, remoteSession, setMessages, awaitPendingHooks, repinScroll]);
 
+  // Resume a stopped subagent with a message, on its own conversation (the
+  // path SendMessage takes too). While one resume is starting, a second
+  // message joins the agent's queue instead of starting a second run of the
+  // same agent; the run picks it up, or it is delivered when the run ends.
+  const resumingAgentsRef = useRef(new Set<string>());
+  const resumeLocalAgent = useCallback((agentId: string, prompt: string) => {
+    if (resumingAgentsRef.current.has(agentId)) {
+      queuePendingMessage(agentId, prompt, setAppState);
+      return;
+    }
+    resumingAgentsRef.current.add(agentId);
+    void resumeAgentBackground({
+      agentId,
+      prompt,
+      toolUseContext: getToolUseContext(messagesRef.current, [], new AbortController(), mainLoopModel),
+      canUseTool
+    }).catch(err => {
+      logForDebugging(`resumeAgentBackground failed: ${errorMessage(err)}`);
+      addNotification({
+        key: `resume-agent-failed-${agentId}`,
+        jsx: <Text color="error">
+              Failed to resume agent: {errorMessage(err)}
+            </Text>,
+        priority: 'low'
+      });
+    }).finally(() => {
+      resumingAgentsRef.current.delete(agentId);
+    });
+  }, [setAppState, getToolUseContext, canUseTool, mainLoopModel, addNotification]);
+
   // Callback for when user submits input while viewing a teammate's transcript
   const onAgentSubmit = useCallback(async (input: string, task: InProcessTeammateTaskState | LocalAgentTaskState, helpers: PromptInputHelpers) => {
     if (isLocalAgentTask(task)) {
-      appendMessageToLocalAgent(task.id, createUserMessage({
-        content: input
-      }), setAppState);
-      if (task.status === 'running') {
+      // /diff and /stop act on a viewed subagent (not the backgrounded main session).
+      const isSubagent = task.agentType !== 'main-session';
+      const command = isSubagent ? input.trim() : '';
+      if (command === '/diff') {
+        // The viewed agent's own file changes, not a message to it.
+        setShowBashesDialog({
+          taskId: task.id,
+          view: 'changes'
+        });
+      } else if (command === '/stop') {
+        // Stop the viewed agent only (Ctrl+C here stops every agent).
+        if (task.status === 'running') {
+          void LocalAgentTask.kill(task.id, setAppState);
+        } else {
+          addNotification({
+            key: `agent-view-stop-${task.id}`,
+            text: `@${agentViewName(task, store.getState().agentNameRegistry)} is not running`,
+            priority: 'immediate',
+            timeoutMs: 3000
+          });
+        }
+      } else if (task.status === 'running') {
+        // A subagent shows it as queued under the prompt until delivery puts
+        // it in the transcript (no second copy); others keep the echo.
+        if (!isSubagent) {
+          appendMessageToLocalAgent(task.id, createUserMessage({
+            content: input
+          }), setAppState);
+        }
         queuePendingMessage(task.id, input, setAppState);
       } else {
-        void resumeAgentBackground({
-          agentId: task.id,
-          prompt: input,
-          toolUseContext: getToolUseContext(messagesRef.current, [], new AbortController(), mainLoopModel),
-          canUseTool
-        }).catch(err => {
-          logForDebugging(`resumeAgentBackground failed: ${errorMessage(err)}`);
-          addNotification({
-            key: `resume-agent-failed-${task.id}`,
-            jsx: <Text color="error">
-                  Failed to resume agent: {errorMessage(err)}
-                </Text>,
-            priority: 'low'
-          });
-        });
+        // The resume shows the message in this view, with the uuid it records.
+        resumeLocalAgent(task.id, input);
       }
     } else {
       injectUserMessageToTeammate(task.id, input, setAppState);
@@ -4092,7 +4179,42 @@ export function REPL({
     setInputValue('');
     helpers.setCursorOffset(0);
     helpers.clearBuffer();
-  }, [setAppState, setInputValue, getToolUseContext, canUseTool, mainLoopModel, addNotification]);
+  }, [setAppState, setInputValue, addNotification, resumeLocalAgent, store]);
+
+  // A follow-up queued for a subagent whose run then ended without another
+  // tool round never reached it. Once that finish has been reported to the
+  // parent (notified), resume the agent with it. Only a run that completed:
+  // a stopped or failed agent keeps its queue until someone resumes it.
+  useEffect(() => {
+    for (const task of Object.values(tasks as AppState['tasks'])) {
+      if (!isPanelAgentTask(task) || task.status !== 'completed' || !task.notified || task.pendingMessages.length === 0) continue;
+      const followUps = drainPendingMessages(task.id, store.getState, setAppState);
+      if (followUps.length > 0) resumeLocalAgent(task.id, followUps.join('\n\n'));
+    }
+  }, [tasks, store, setAppState, resumeLocalAgent]);
+
+  // A click on an Agent result opens that agent's conversation. One the task
+  // registry already let go is registered again as finished, from this
+  // conversation's own record of it.
+  const openAgentConversation = useCallback((agentId: string) => {
+    if (!store.getState().tasks[agentId]) {
+      const agent = listConversationAgents(messagesRef.current).find(a => a.agentId === agentId);
+      if (!agent) return;
+      restoreFinishedAgentTask(agent, setAppState);
+    }
+    enterAgentView(agentId, setAppState);
+  }, [store, setAppState]);
+
+  // The Esc that leaves an agent's view also fires vim's INSERT→NORMAL switch,
+  // and a prompt in NORMAL mode looks frozen. Whenever the view changes, snap
+  // back to INSERT once both updates commit (as the Esc-cancel path does).
+  const lastViewedAgentIdRef = useRef(viewingAgentTaskId);
+  useEffect(() => {
+    if (lastViewedAgentIdRef.current === viewingAgentTaskId) return;
+    lastViewedAgentIdRef.current = viewingAgentTaskId;
+    const timer = setTimeout(setVimMode, 50, 'INSERT');
+    return () => clearTimeout(timer);
+  }, [viewingAgentTaskId]);
 
   // Handlers for auto-run /issue or /good-tau (defined after onSubmit)
   const handleAutoRunIssue = useCallback(() => {
@@ -4775,10 +4897,12 @@ export function REPL({
   // Callback to capture frozen state when entering transcript mode
   const handleEnterTranscript = useCallback(() => {
     setFrozenTranscriptState({
-      messagesLength: messages.length,
-      streamingToolUsesLength: streamingToolUses.length
+      // While a subagent is viewed, transcript mode shows its conversation.
+      messagesLength: viewedAgentDisplay ? viewedAgentDisplay.messages.length : messages.length,
+      streamingToolUsesLength: streamingToolUses.length,
+      agentTaskId: viewedAgentDisplay ? viewingAgentTaskId : undefined
     });
-  }, [messages.length, streamingToolUses.length]);
+  }, [messages.length, streamingToolUses.length, viewedAgentDisplay, viewingAgentTaskId]);
 
   // Callback to clear frozen state when exiting transcript mode
   const handleExitTranscript = useCallback(() => {
@@ -4969,9 +5093,12 @@ export function REPL({
     searchBarOpen: searchOpen
   };
 
-  // Use frozen lengths to slice arrays, avoiding memory overhead of cloning
-  const transcriptMessages = frozenTranscriptState ? deferredMessages.slice(0, frozenTranscriptState.messagesLength) : deferredMessages;
-  const transcriptStreamingToolUses = frozenTranscriptState ? streamingToolUses.slice(0, frozenTranscriptState.streamingToolUsesLength) : streamingToolUses;
+  // Use frozen lengths to slice arrays, avoiding memory overhead of cloning.
+  // A viewed subagent's transcript is its own conversation, not the main one.
+  const transcriptSourceMessages = viewedAgentDisplay ? viewedAgentDisplay.messages : deferredMessages;
+  const frozenForSource = frozenTranscriptState && frozenTranscriptState.agentTaskId === (viewedAgentDisplay ? viewingAgentTaskId : undefined) ? frozenTranscriptState : null;
+  const transcriptMessages = frozenForSource ? transcriptSourceMessages.slice(0, frozenForSource.messagesLength) : transcriptSourceMessages;
+  const transcriptStreamingToolUses = viewedAgentDisplay ? NO_STREAMING_TOOL_USES : frozenForSource ? streamingToolUses.slice(0, frozenForSource.streamingToolUsesLength) : streamingToolUses;
 
   // Handle shift+down for teammate navigation and background task management.
   // Guard onOpenBackgroundTasks when a local-jsx dialog (e.g. /mcp) is open —
@@ -4991,7 +5118,7 @@ export function REPL({
     // and transcript-mode are mutually exclusive (this early return), so
     // only one ScrollBox is ever mounted at a time.
     const transcriptScrollRef = isFullscreenEnvEnabled() && !disableVirtualScroll && !dumpMode ? scrollRef : undefined;
-    const transcriptMessagesElement = <Messages messages={transcriptMessages} tools={tools} commands={commands} verbose={true} toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={inProgressToolUseIDs} isMessageSelectorVisible={false} conversationId={conversationId} screen={screen} agentDefinitions={agentDefinitions} streamingToolUses={transcriptStreamingToolUses} showAllInTranscript={showAllInTranscript} onOpenRateLimitOptions={handleOpenRateLimitOptions} isLoading={isLoading} hidePastThinking={true} streamingThinking={streamingThinking} scrollRef={transcriptScrollRef} jumpRef={jumpRef} onSearchMatchesChange={onSearchMatchesChange} scanElement={scanElement} setPositions={setPositions} disableRenderCap={dumpMode} />;
+    const transcriptMessagesElement = <SubAgentScope active={!!viewedAgentDisplay}><Messages messages={transcriptMessages} tools={tools} commands={commands} verbose={true} toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={viewedAgentDisplay ? viewedAgentDisplay.inProgressToolUseIDs : inProgressToolUseIDs} isMessageSelectorVisible={false} conversationId={conversationId} screen={screen} agentDefinitions={agentDefinitions} streamingToolUses={transcriptStreamingToolUses} showAllInTranscript={showAllInTranscript} onOpenRateLimitOptions={handleOpenRateLimitOptions} isLoading={isLoading} hidePastThinking={true} streamingThinking={streamingThinking} scrollRef={transcriptScrollRef} jumpRef={jumpRef} onSearchMatchesChange={onSearchMatchesChange} scanElement={scanElement} setPositions={setPositions} disableRenderCap={dumpMode} /></SubAgentScope>;
     const transcriptToolJSX = toolJSX && <Box flexDirection="column" width="100%">
         {toolJSX.jsx}
       </Box>;
@@ -5097,7 +5224,7 @@ export function REPL({
   const usesSyncMessages = showStreamingText || !isLoading;
   // When viewing an agent, never fall through to leader — empty until
   // bootstrap/stream fills. Closes the see-leader-type-agent footgun.
-  const displayedMessages = viewedAgentTask ? viewedAgentTask.messages ?? [] : usesSyncMessages ? messages : deferredMessages;
+  const displayedMessages = viewedAgentDisplay && !viewedTeammateTask ? viewedAgentDisplay.messages : viewedAgentTask ? viewedAgentTask.messages ?? [] : usesSyncMessages ? messages : deferredMessages;
   // Show the placeholder until the real user message appears in
   // displayedMessages. userInputOnProcessing stays set for the whole turn
   // (cleared in resetLoadingState); this length check hides it once
@@ -5164,7 +5291,7 @@ export function REPL({
         jumpToNew(scrollRef.current);
       }} scrollable={<>
               <TeammateViewHeader />
-              <Messages messages={displayedMessages} tools={tools} commands={commands} verbose={verbose} toolJSX={toolJSX} toolUseConfirmQueue={toolUseConfirmQueue} inProgressToolUseIDs={viewedTeammateTask ? viewedTeammateTask.inProgressToolUseIDs ?? new Set() : inProgressToolUseIDs} isMessageSelectorVisible={isMessageSelectorVisible} conversationId={conversationId} screen={screen} streamingToolUses={streamingToolUses} showAllInTranscript={showAllInTranscript} agentDefinitions={agentDefinitions} onOpenRateLimitOptions={handleOpenRateLimitOptions} isLoading={isLoading} streamingText={isLoading && !viewedAgentTask ? visibleStreamingText : null} isBriefOnly={viewedAgentTask ? false : isBriefOnly} unseenDivider={viewedAgentTask ? undefined : unseenDivider} scrollRef={isFullscreenEnvEnabled() ? scrollRef : undefined} trackStickyPrompt={isFullscreenEnvEnabled() ? true : undefined} cursor={cursor} setCursor={setCursor} cursorNavRef={cursorNavRef} />
+              <SubAgentScope active={!!viewedAgentDisplay}><Messages messages={displayedMessages} tools={tools} commands={commands} verbose={verbose} toolJSX={toolJSX} toolUseConfirmQueue={toolUseConfirmQueue} inProgressToolUseIDs={viewedTeammateTask ? viewedTeammateTask.inProgressToolUseIDs ?? new Set() : viewedAgentDisplay ? viewedAgentDisplay.inProgressToolUseIDs : inProgressToolUseIDs} isMessageSelectorVisible={isMessageSelectorVisible} conversationId={conversationId} screen={screen} streamingToolUses={viewedAgentDisplay ? NO_STREAMING_TOOL_USES : streamingToolUses} showAllInTranscript={showAllInTranscript} agentDefinitions={agentDefinitions} onOpenRateLimitOptions={handleOpenRateLimitOptions} isLoading={isLoading} streamingText={isLoading && !viewedAgentTask ? visibleStreamingText : null} isBriefOnly={viewedAgentTask ? false : isBriefOnly} unseenDivider={viewedAgentTask ? undefined : unseenDivider} scrollRef={isFullscreenEnvEnabled() ? scrollRef : undefined} trackStickyPrompt={isFullscreenEnvEnabled() ? true : undefined} cursor={cursor} setCursor={setCursor} cursorNavRef={cursorNavRef} onOpenAgent={openAgentConversation} /></SubAgentScope>
               <AwsAuthStatusBox />
               {/* Hide the processing placeholder while a modal is showing —
                   it would sit at the last visible transcript row right above
@@ -5181,7 +5308,7 @@ export function REPL({
               {"external" === 'ant' && <TungstenLiveMonitor />}
               {feature('WEB_BROWSER_TOOL') ? WebBrowserPanelModule && <WebBrowserPanelModule.WebBrowserPanel /> : null}
               <Box flexGrow={1} />
-              {showSpinner && <SpinnerWithVerb mode={streamMode} spinnerTip={spinnerTip} responseLengthRef={responseLengthRef} apiMetricsRef={apiMetricsRef} overrideMessage={spinnerMessage} spinnerSuffix={stopHookSpinnerSuffix} verbose={verbose} loadingStartTimeRef={loadingStartTimeRef} totalPausedMsRef={totalPausedMsRef} pauseStartTimeRef={pauseStartTimeRef} overrideColor={spinnerColor} overrideShimmerColor={spinnerShimmerColor} hasActiveTools={inProgressToolUseIDs.size > 0} leaderIsIdle={!isLoading} />}
+              {viewedAgentStatus ? (!toolJSX || toolJSX.showSpinner === true) && toolUseConfirmQueue.length === 0 && promptQueue.length === 0 && <SubagentSpinnerLine activity={viewedAgentStatus.activity} since={viewedAgentStatus.since} tokens={viewedAgentStatus.tokens} /> : showSpinner && <SpinnerWithVerb mode={streamMode} spinnerTip={spinnerTip} responseLengthRef={responseLengthRef} apiMetricsRef={apiMetricsRef} overrideMessage={spinnerMessage} spinnerSuffix={stopHookSpinnerSuffix} verbose={verbose} loadingStartTimeRef={loadingStartTimeRef} totalPausedMsRef={totalPausedMsRef} pauseStartTimeRef={pauseStartTimeRef} overrideColor={spinnerColor} overrideShimmerColor={spinnerShimmerColor} hasActiveTools={inProgressToolUseIDs.size > 0} leaderIsIdle={!isLoading} />}
               {!showSpinner && !isLoading && !userInputOnProcessing && !hasRunningTeammates && isBriefOnly && !viewedAgentTask && <BriefIdleStatus />}
               {/* Tau's mascot (opt-in), a fixed-height band right above the
                   prompt. It steps aside for slash-command panels so they keep

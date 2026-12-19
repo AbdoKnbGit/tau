@@ -83,7 +83,8 @@ export function registerTask(task: TaskState, setAppState: SetAppState): void {
     // replaces the task; user's retain shouldn't reset). startTime keeps
     // the panel sort stable; messages + diskLoaded preserve the viewed
     // transcript across the replace (the user's just-appended prompt lives
-    // in messages and isn't on disk yet).
+    // in messages and isn't on disk yet). delegationPrompt keeps the prompt
+    // the agent was first given for display; `prompt` takes the resume's.
     const merged =
       existing && 'retain' in existing
         ? {
@@ -93,6 +94,14 @@ export function registerTask(task: TaskState, setAppState: SetAppState): void {
             messages: existing.messages,
             diskLoaded: existing.diskLoaded,
             pendingMessages: existing.pendingMessages,
+            delegationPrompt:
+              ('delegationPrompt' in existing &&
+              typeof existing.delegationPrompt === 'string'
+                ? existing.delegationPrompt
+                : undefined) ??
+              ('prompt' in existing && typeof existing.prompt === 'string'
+                ? existing.prompt
+                : undefined),
           }
         : task
     return { ...prev, tasks: { ...prev.tasks, [task.id]: merged } }

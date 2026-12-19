@@ -30,16 +30,19 @@ export type DiffData = {
 /**
  * Hook to fetch current git diff data on demand.
  * Fetches both stats and hunks when component mounts.
+ * With enabled=false (fixed for the component's life) nothing runs and the
+ * result is empty: a caller that shows other changes needs no git.
  */
-export function useDiffData(): DiffData {
+export function useDiffData(enabled = true): DiffData {
   const [diffResult, setDiffResult] = useState<GitDiffResult | null>(null)
   const [hunks, setHunks] = useState<Map<string, StructuredPatchHunk[]>>(
     new Map(),
   )
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(enabled)
 
   // Fetch diff data on mount
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
 
     async function loadDiffData() {
@@ -69,7 +72,7 @@ export function useDiffData(): DiffData {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [enabled])
 
   return useMemo(() => {
     if (!diffResult) {

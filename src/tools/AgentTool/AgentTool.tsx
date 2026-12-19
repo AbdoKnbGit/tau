@@ -12,7 +12,7 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/gr
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
 import { clearDumpState } from '../../services/api/dumpPrompts.js';
 import { beginAgentFileScope, endAgentFileScope } from '../../utils/agentFileClaims.js';
-import { completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, isLocalAgentTask, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
+import { appendMessageIfViewed, completeAgentTask as completeAsyncAgent, createActivityDescriptionResolver, createProgressTracker, enqueueAgentNotification, failAgentTask as failAsyncAgent, getProgressUpdate, getTokenCountFromTracker, isLocalAgentTask, killAsyncAgent, registerAgentForeground, registerAsyncAgent, unregisterAgentForeground, updateAgentProgress as updateAsyncAgentProgress, updateProgressFromMessage } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
 import { checkRemoteAgentEligibility, formatPreconditionError, getRemoteTaskSessionUrl, registerRemoteAgentTask } from '../../tasks/RemoteAgentTask/RemoteAgentTask.js';
 import { assembleToolPool } from '../../tools.js';
 import { asAgentId } from '../../types/ids.js';
@@ -967,6 +967,8 @@ export const AgentTool = buildTool({
                     for (let next = await pendingMessage; !next.done; next = await agentIterator.next()) {
                       const msg = next.value;
                       agentMessages.push(msg);
+                      // An open view of this agent keeps following the same run.
+                      appendMessageIfViewed(backgroundedTaskId, msg, rootSetAppState);
 
                       // Track progress for backgrounded agents
                       updateProgressFromMessage(tracker, msg, resolveActivity2, toolUseContext.options.tools);
@@ -1088,6 +1090,10 @@ export const AgentTool = buildTool({
             if (result.done) break;
             const message = result.value;
             agentMessages.push(message);
+            // Live updates for a user viewing this foreground agent.
+            if (foregroundTaskId) {
+              appendMessageIfViewed(foregroundTaskId, message, rootSetAppState);
+            }
 
             // Emit task_progress for the VS Code subagent panel
             updateProgressFromMessage(syncTracker, message, syncResolveActivity, toolUseContext.options.tools);
@@ -1187,7 +1193,13 @@ export const AgentTool = buildTool({
 
           // Unregister foreground task if agent completed without being backgrounded
           if (foregroundTaskId) {
-            unregisterAgentForeground(foregroundTaskId, rootSetAppState);
+            // How the run ended, for an entry kept because the user is
+            // viewing it: an interrupted run ends on a synthetic message.
+            const lastRunMessage = agentMessages.findLast(_ => _.type !== 'system' && _.type !== 'progress');
+            unregisterAgentForeground(foregroundTaskId, rootSetAppState, {
+              status: syncAgentError ? 'failed' : wasAborted || lastRunMessage && isSyntheticMessage(lastRunMessage) ? 'killed' : 'completed',
+              progress: getProgressUpdate(syncTracker)
+            });
             // Notify SDK consumers (e.g. VS Code subagent panel) that this
             // foreground agent is done. Goes through drainSdkEvents() — does
             // NOT trigger the print.ts XML task_notification parser or the LLM loop.

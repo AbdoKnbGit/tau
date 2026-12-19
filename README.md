@@ -150,6 +150,15 @@ Tau keeps snapshots of your working tree in a shadow git repo, separate from you
   <img src="docs/snapchot%202.PNG" alt="Restoring an older snapshot, then restoring back">
 </p>
 
+**`/rewind`** goes back within the session itself, one message at a time. Type `/rewind` (or `/checkpoint`), or press Esc twice on an empty prompt while Tau is idle, then pick the message to go back to:
+
+- **Restore code and conversation**: files and chat both return to the point just before that message.
+- **Restore conversation**: the chat goes back and your message returns to the prompt, ready to edit and send again. Files stay as they are.
+- **Restore code**: files go back and the chat stays.
+- **Summarize from here**: that message and everything after it become a summary, while the earlier messages stay word for word. You can add a note on what the summary should keep.
+
+Tau backs up each file before its edit tools change it, so the code options appear whenever Tau changed files after that message, and restoring puts those files back as they were. Changes made through shell commands are not tracked by `/rewind`; a snapshot covers the whole working tree, whatever changed it.
+
 ### Web search
 
 Web search works out of the box. Tau has a native MCP search built in as a tool, so there is no key to add and nothing to configure, and it is free with no limits. If you prefer Firecrawl, add your key through `/login`, then **Firecrawl Search**, and Tau will use the Firecrawl search backend instead. Their free plan includes 1,000 searches a month.
@@ -212,6 +221,10 @@ Here a named agent looks for bugs, gets a follow-up task after it has finished, 
 <p align="center">
   <img src="docs/Agent33.PNG" alt="The agent reporting back with the verified fixes">
 </p>
+
+### Open any subagent's conversation
+
+Every subagent has its own conversation, and you can open it while the agent works or after it is done. Click the agent's result in the chat, or pick it in `/tasks`, to see the task it was given, each tool it ran with its input and result, and its answer. Type to send it a follow-up: a running agent gets it at its next step, and a finished one picks up where it left off. `/stop` stops it, `/diff` shows the files it edited turn by turn, and Esc takes you back to the main chat. Agents started in parallel each open on their own, and finished agents stay in `/tasks` so you can come back to them. Opening an agent sends nothing to the model, so it costs no tokens and the prompt cache keeps working.
 
 ### Configurable sub-agent model
 
