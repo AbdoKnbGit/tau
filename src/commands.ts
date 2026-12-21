@@ -54,6 +54,7 @@ import share from './commands/share/index.js'
 import skills from './commands/skills/index.js'
 import status from './commands/status/index.js'
 import tasks from './commands/tasks/index.js'
+import children from './commands/children/index.js'
 import teleport from './commands/teleport/index.js'
 import toolsCommand from './commands/tools/index.js'
 import powerModeCommand from './commands/mode/index.js'
@@ -145,6 +146,7 @@ import agents from './commands/agents/index.js'
 import plugin from './commands/plugin/index.js'
 import reloadPlugins from './commands/reload-plugins/index.js'
 import rewind from './commands/rewind/index.js'
+import history from './commands/history/index.js'
 import tree from './commands/tree/index.js'
 import heapDump from './commands/heapdump/index.js'
 import mockLimits from './commands/mock-limits/index.js'
@@ -350,6 +352,7 @@ const COMMANDS = memoize((): Command[] => [
   review,
   ultrareview,
   rewind,
+  history,
   tree,
   safetest,
   securityReview,
@@ -386,6 +389,7 @@ const COMMANDS = memoize((): Command[] => [
   passes,
   peersCmd,
   tasks,
+  children,
   toolsCommand,
   powerModeCommand,
   ...(workflowsCmd ? [workflowsCmd] : []),

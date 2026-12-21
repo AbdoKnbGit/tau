@@ -39,3 +39,22 @@ export function antigravityAcceptedSystemText(text: string): string {
   }
   return accepted
 }
+
+/**
+ * Gemini on Antigravity writes source files from Eval (Python `open(...,
+ * "w")`, `Path.write_text`) far more than any other model, so those changes
+ * never show as diffs: not in the chat, /diff or the Ctrl+O navigator. This
+ * block sends them to the file tools, by the names this lane gives them. It
+ * goes out only when Eval and a file tool are both in the request.
+ * Static text, so the cached prefix stays the same from turn to turn.
+ */
+export const ANTIGRAVITY_FILE_WRITE_RULES = `<FILE_WRITES>
+Create or change source, config and text files with write_file (a whole file; what these instructions call Write) or replace (an edit; what they call Edit), never from Eval with Python (open(..., "w"), Path.write_text, shutil, os.replace). The user reviews file-tool changes as diffs; Eval writes stay hidden from them. Use Eval to compute, inspect and test; output that code generates (data, images) may still be saved from Eval.
+</FILE_WRITES>
+`
+
+/** The file-write rules for a request with these declared tools, or ''. */
+export function antigravityFileWriteRules(declaredToolNames: readonly string[]): string {
+  const names = new Set(declaredToolNames)
+  return names.has('Eval') && (names.has('write_file') || names.has('replace')) ? ANTIGRAVITY_FILE_WRITE_RULES : ''
+}

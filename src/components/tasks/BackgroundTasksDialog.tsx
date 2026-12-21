@@ -63,8 +63,14 @@ type Props = {
   initialDetailTaskId?: string;
   /** With initialDetailTaskId: open that agent's changes instead of its detail. */
   initialView?: 'changes';
+  /** /children: subagents only, running then finished, every finished one listed. */
+  agentsOnly?: boolean;
 };
 
+/** Opens the dialog as /children: subagents only. */
+export type TasksDialogAgentsTarget = {
+  agentsOnly: true;
+};
 /** Opens the dialog straight on one agent's file changes. */
 export type TasksDialogChangesTarget = {
   taskId: string;
@@ -79,7 +85,7 @@ const MAX_FINISHED_AGENTS = 10;
  * first: finished ones still registered, then the ones the registry let go
  * (read back from the conversation's Agent results).
  */
-function getFinishedAgents(tasks: Record<string, TaskState>, conversationAgents: readonly ConversationAgent[]): {
+function getFinishedAgents(tasks: Record<string, TaskState>, conversationAgents: readonly ConversationAgent[], limit = MAX_FINISHED_AGENTS): {
   items: ListItem[];
   more: number;
   released: Map<string, ConversationAgent>;
@@ -92,7 +98,7 @@ function getFinishedAgents(tasks: Record<string, TaskState>, conversationAgents:
     finished.push(finishedAgentTaskState(agent));
   }
   finished.sort((a, b) => b.startTime - a.startTime);
-  const items = finished.slice(0, MAX_FINISHED_AGENTS).map((task): ListItem => ({
+  const items = finished.slice(0, limit).map((task): ListItem => ({
     id: task.id,
     type: 'local_agent',
     label: task.description,
@@ -179,8 +185,13 @@ export function BackgroundTasksDialog({
   onDone,
   toolUseContext,
   initialDetailTaskId,
-  initialView
+  initialView,
+  agentsOnly = false
 }: Props): React.ReactNode {
+  const {
+    rows: terminalRows
+  } = useTerminalSize();
+  const dismissed = agentsOnly ? 'Subagent list dismissed' : 'Background tasks dialog dismissed';
   const tasks = useAppState(s => s.tasks);
   const agentNameRegistry = useAppState(s => s.agentNameRegistry);
   const setAppState = useSetAppState();
@@ -239,7 +250,7 @@ export function BackgroundTasksDialog({
     allSelectableItems
   } = useMemo(() => {
     // Filter to only show running/pending background tasks, matching the status bar count
-    const backgroundTasks = Object.values(typedTasks ?? {}).filter(isTaskDialogItem);
+    const backgroundTasks = Object.values(typedTasks ?? {}).filter(isTaskDialogItem).filter(task => !agentsOnly || task.type === 'local_agent');
     const allItems_0 = backgroundTasks.map(toListItem);
     const sorted = allItems_0.sort((a, b) => {
       const aStatus = a.status;
@@ -265,7 +276,7 @@ export function BackgroundTasksDialog({
       status: 'running'
     }] : [];
     // Rendered last, after the running tasks.
-    const finished = getFinishedAgents(typedTasks ?? {}, conversationAgents);
+    const finished = getFinishedAgents(typedTasks ?? {}, conversationAgents, agentsOnly ? Infinity : MAX_FINISHED_AGENTS);
     return {
       bashTasks: bash,
       remoteSessions: remote,
@@ -280,7 +291,7 @@ export function BackgroundTasksDialog({
       // visually downward.
       allSelectableItems: [...leaderItem, ...teammates, ...bash, ...monitorMcp, ...remote, ...agent, ...workflows, ...dreamTasks, ...finished.items]
     };
-  }, [typedTasks, conversationAgents]);
+  }, [typedTasks, conversationAgents, agentsOnly]);
   const finishedAgentIds = useMemo(() => new Set(finishedAgents.items.map(item => item.id)), [finishedAgents]);
 
   // Open an agent's conversation; a finished one the registry let go is
@@ -332,7 +343,7 @@ export function BackgroundTasksDialog({
     if (viewState.mode !== 'list') return;
     if (e.key === 'left') {
       e.preventDefault();
-      onDone('Background tasks dialog dismissed', {
+      onDone(dismissed, {
         display: 'system'
       });
       return;
@@ -364,7 +375,8 @@ export function BackgroundTasksDialog({
         }
       }
     }
-    if (e.key === 'f') {
+    // o (open) does for an agent what f does; f stays for teammates and the leader.
+    if (e.key === 'f' || e.key === 'o' && currentSelection_0.type === 'local_agent') {
       if ((currentSelection_0.type === 'in_process_teammate' || currentSelection_0.type === 'local_agent') && currentSelection_0.status === 'running') {
         e.preventDefault();
         enterAgentView(currentSelection_0.id, setAppState);
@@ -413,7 +425,7 @@ export function BackgroundTasksDialog({
         // Task was removed or is no longer a background task (e.g. killed).
         // If we skipped the list on mount, close the dialog entirely.
         if (skippedListOnMount.current) {
-          onDoneEvent('Background tasks dialog dismissed', {
+          onDoneEvent(dismissed, {
             display: 'system'
           });
         } else {
@@ -435,7 +447,7 @@ export function BackgroundTasksDialog({
   // then a second task started, 'back' should show the list — not close.
   const goBackToList = () => {
     if (skippedListOnMount.current && allSelectableItems.length <= 1) {
-      onDone('Background tasks dialog dismissed', {
+      onDone(dismissed, {
         display: 'system'
       });
     } else {
@@ -466,7 +478,7 @@ export function BackgroundTasksDialog({
             itemId
           });
         } else {
-          onDone('Background tasks dialog dismissed', {
+          onDone(dismissed, {
             display: 'system'
           });
         }
@@ -499,7 +511,7 @@ export function BackgroundTasksDialog({
         if (!MonitorMcpDetailDialog) return null;
         return <MonitorMcpDetailDialog task={task_0} onKill={task_0.status === 'running' && killMonitorMcp ? () => killMonitorMcp(task_0.id, setAppState) : undefined} onBack={goBackToList} key={`monitor-mcp-${task_0.id}`} />;
       case 'dream':
-        return <DreamDetailDialog task={task_0} onDone={() => onDone('Background tasks dialog dismissed', {
+        return <DreamDetailDialog task={task_0} onDone={() => onDone(dismissed, {
           display: 'system'
         })} onBack={goBackToList} onKill={task_0.status === 'running' ? () => void killDreamTask(task_0.id) : undefined} key={`dream-${task_0.id}`} />;
     }
@@ -517,8 +529,8 @@ export function BackgroundTasksDialog({
               {runningAgentCount}{' '}
               {runningAgentCount !== 1 ? 'active agents' : 'active agent'}
             </Text>] : [])], index => <Text key={`separator-${index}`}> · </Text>);
-  const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...((currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...(currentSelection?.type === 'local_agent' && finishedAgentIds.has(currentSelection.id) ? [<KeyboardShortcutHint key="open" shortcut="f" action="open" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'dream' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
-  const handleCancel = () => onDone('Background tasks dialog dismissed', {
+  const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...(currentSelection?.type === 'in_process_teammate' && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...(currentSelection?.type === 'local_agent' && (currentSelection.status === 'running' || finishedAgentIds.has(currentSelection.id)) ? [<KeyboardShortcutHint key="open" shortcut="o" action="open" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'dream' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
+  const handleCancel = () => onDone(dismissed, {
     display: 'system'
   });
   function renderInputGuide(exitState: ExitState): React.ReactNode {
@@ -528,8 +540,8 @@ export function BackgroundTasksDialog({
     return <Byline>{actions}</Byline>;
   }
   return <Box flexDirection="column" tabIndex={0} autoFocus onKeyDown={handleKeyDown}>
-      <Dialog title="Background tasks" subtitle={<>{subtitle}</>} onCancel={handleCancel} color="background" inputGuide={renderInputGuide}>
-        {allSelectableItems.length === 0 ? <Text dimColor>No tasks currently running</Text> : <Box flexDirection="column">
+      <Dialog title={agentsOnly ? 'Subagents' : 'Background tasks'} subtitle={<>{subtitle}</>} onCancel={handleCancel} color="background" inputGuide={renderInputGuide}>
+        {allSelectableItems.length === 0 ? <Text dimColor>{agentsOnly ? 'No subagents in this session yet' : 'No tasks currently running'}</Text> : agentsOnly ? <AgentsOnlyList running={agentTasks} finished={finishedAgents.items} selectedId={currentSelection?.id} rows={Math.max(3, terminalRows - AGENTS_LIST_RESERVED_ROWS)} /> : <Box flexDirection="column">
             {teammateTasks.length > 0 && <Box flexDirection="column">
                 {(bashTasks.length > 0 || remoteSessions.length > 0 || agentTasks.length > 0) && <Text dimColor>
                     <Text bold>{'  '}Agents</Text> (
@@ -605,6 +617,64 @@ export function BackgroundTasksDialog({
               </Box>}
           </Box>}
       </Dialog>
+    </Box>;
+}
+// Rows /children's dialog takes around its list: frame, title, subtitle,
+// section lines, the scroll marks, the key guide.
+const AGENTS_LIST_RESERVED_ROWS = 12;
+/**
+ * /children's list: running subagents, then every finished one, in a window
+ * that keeps the selected agent in view however many there are.
+ */
+function AgentsOnlyList({
+  running,
+  finished,
+  selectedId,
+  rows
+}: {
+  running: ListItem[];
+  finished: ListItem[];
+  selectedId: string | undefined;
+  rows: number;
+}): React.ReactNode {
+  type Row = {
+    kind: 'header';
+    text: string;
+  } | {
+    kind: 'item';
+    item: ListItem;
+  };
+  const all: Row[] = [...(running.length > 0 ? [{
+    kind: 'header' as const,
+    text: `Running (${running.length})`
+  }] : []), ...running.map(item => ({
+    kind: 'item' as const,
+    item
+  })), ...(finished.length > 0 ? [{
+    kind: 'header' as const,
+    text: `Finished (${finished.length})`
+  }] : []), ...finished.map(item => ({
+    kind: 'item' as const,
+    item
+  }))];
+  const start = React.useRef(0);
+  const visible = Math.max(1, rows);
+  const selectedRow = Math.max(0, all.findIndex(row => row.kind === 'item' && row.item.id === selectedId));
+  let first = Math.min(start.current, Math.max(0, all.length - visible));
+  if (selectedRow < first) first = selectedRow;
+  if (selectedRow >= first + visible) first = selectedRow - visible + 1;
+  // Show a section's header with its first row.
+  if (first > 0 && all[first - 1]?.kind === 'header' && selectedRow === first) first--;
+  first = Math.max(0, first);
+  start.current = first;
+  const shown = all.slice(first, first + visible);
+  const below = Math.max(0, all.length - first - visible);
+  return <Box flexDirection="column">
+      {first > 0 && <Text dimColor>{'    '}↑ {first} more</Text>}
+      {shown.map((row, index) => row.kind === 'header' ? <Text key={`header-${first + index}`} dimColor>
+            <Text bold>{'  '}{row.text}</Text>
+          </Text> : <Item key={row.item.id} item={row.item} isSelected={row.item.id === selectedId} />)}
+      {below > 0 && <Text dimColor>{'    '}↓ {below} more</Text>}
     </Box>;
 }
 function toListItem(task: BackgroundTaskState): ListItem {

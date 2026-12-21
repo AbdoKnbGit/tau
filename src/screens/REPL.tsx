@@ -54,7 +54,7 @@ import { injectUserMessageToTeammate, getAllInProcessTeammateTasks } from '../ta
 import { isLocalAgentTask, queuePendingMessage, appendMessageToLocalAgent, type LocalAgentTaskState, isPanelAgentTask, LocalAgentTask, restoreFinishedAgentTask, drainPendingMessages } from '../tasks/LocalAgentTask/LocalAgentTask.js';
 import { enterAgentView } from '../state/agentViewHelpers.js';
 import { SubAgentScope } from '../components/CtrlOToExpand.js';
-import type { TasksDialogChangesTarget } from '../components/tasks/BackgroundTasksDialog.js';
+import type { TasksDialogAgentsTarget, TasksDialogChangesTarget } from '../components/tasks/BackgroundTasksDialog.js';
 import { agentViewName, currentAgentStep, listConversationAgents, withViewToolResults } from '../utils/agentConversations.js';
 import { SubagentSpinnerLine } from '../components/Spinner/SubagentSpinnerLine.js';
 import { findToolByName } from '../Tool.js';
@@ -112,6 +112,8 @@ import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js';
 import { getShortcutDisplay } from '../keybindings/shortcutFormat.js';
 import { CancelRequestHandler } from '../hooks/useCancelRequest.js';
 import { useBackgroundTaskNavigation } from '../hooks/useBackgroundTaskNavigation.js';
+import { useScrollClaimed } from '../hooks/useScrollClaim.js';
+import { type NavigatorView, TranscriptNavigator, TranscriptNavigatorFooter } from '../components/transcript/TranscriptNavigator.js';
 import { useSwarmInitialization } from '../hooks/useSwarmInitialization.js';
 import { useAgentViewAutoExit } from '../hooks/useAgentViewAutoExit.js';
 import { errorMessage } from '../utils/errors.js';
@@ -374,6 +376,18 @@ function median(values: number[]): number {
  * Small component to display transcript mode footer with dynamic keybinding.
  * Must be rendered inside KeybindingSetup to access keybinding context.
  */
+/** Ctrl+O opens the navigator on the latest turn, its last item selected. */
+const NAVIGATOR_START: {
+  kind: 'navigator';
+  view: NavigatorView;
+} = {
+  kind: 'navigator',
+  view: {
+    level: 'turn',
+    turn: null,
+    item: null
+  }
+};
 function TranscriptModeFooter(t0) {
   const $ = _c(9);
   const {
@@ -381,12 +395,13 @@ function TranscriptModeFooter(t0) {
     virtualScroll,
     searchBadge,
     suppressShowAll: t1,
-    status
+    status,
+    navigatorHint
   } = t0;
   const suppressShowAll = t1 === undefined ? false : t1;
   const toggleShortcut = useShortcutDisplay("app:toggleTranscript", "Global", "ctrl+o");
   const showAllShortcut = useShortcutDisplay("transcript:toggleShowAll", "Transcript", "ctrl+e");
-  const t2 = searchBadge ? " \xB7 n/N to navigate" : virtualScroll ? ` · ${figures.arrowUp}${figures.arrowDown} scroll · home/end top/bottom` : suppressShowAll ? "" : ` · ${showAllShortcut} to ${showAllInTranscript ? "collapse" : "show all"}`;
+  const t2 = (navigatorHint ? " \xB7 esc for the navigator" : "") + (searchBadge ? " \xB7 n/N to navigate" : virtualScroll ? ` · ${figures.arrowUp}${figures.arrowDown} scroll · home/end top/bottom` : suppressShowAll ? "" : ` · ${showAllShortcut} to ${showAllInTranscript ? "collapse" : "show all"}`);
   let t3;
   if ($[0] !== t2 || $[1] !== toggleShortcut) {
     t3 = <Text dimColor={true}>Showing detailed transcript · {toggleShortcut} to toggle{t2}</Text>;
@@ -780,6 +795,9 @@ export function REPL({
     setDynamicMcpConfig(config);
   }, [setDynamicMcpConfig]);
   const [screen, setScreen] = useState<Screen>('prompt');
+  // A view with its own scrolling (a diff, a navigator list) holds the
+  // wheel and page keys while it shows; the screen scroll stands down.
+  const scrollClaimed = useScrollClaimed();
   const [showAllInTranscript, setShowAllInTranscript] = useState(false);
   // [ forces the dump-to-scrollback path inside transcript mode. Separate
   // from CLAUDE_CODE_NO_FLICKER=0 (which is process-lifetime) — this is
@@ -1455,6 +1473,19 @@ export function REPL({
     // The viewed subagent whose conversation the lengths measure, if any.
     agentTaskId?: string;
   } | null>(null);
+  // Which Ctrl+O screen shows: the navigator, or the full transcript with the
+  // navigator screen to go back to when it was opened from there.
+  const [transcriptPage, setTranscriptPage] = useState<{
+    kind: 'navigator';
+    view: NavigatorView;
+  } | {
+    kind: 'full';
+    back: NavigatorView | null;
+  }>(NAVIGATOR_START);
+  const transcriptPageRef = useRef(transcriptPage);
+  transcriptPageRef.current = transcriptPage;
+  // /history opens the navigator; set once the transcript handlers exist.
+  const openTranscriptNavigatorRef = useRef<() => void>(() => {});
   // Initialize input with any early input that was captured before REPL was ready.
   // Using lazy initialization ensures cursor offset is set correctly in PromptInput.
   const [inputValue, setInputValueRaw] = useState(() => consumeEarlyInput());
@@ -1667,7 +1698,7 @@ export function REPL({
   }));
   const [haveShownCostDialog, setHaveShownCostDialog] = useState(getGlobalConfig().hasAcknowledgedCostThreshold);
   const [vimMode, setVimMode] = useState<VimMode>('INSERT');
-  const [showBashesDialog, setShowBashesDialog] = useState<string | boolean | TasksDialogChangesTarget>(false);
+  const [showBashesDialog, setShowBashesDialog] = useState<string | boolean | TasksDialogChangesTarget | TasksDialogAgentsTarget>(false);
   const [isSearchingHistory, setIsSearchingHistory] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
 
@@ -2746,6 +2777,7 @@ export function REPL({
           setIsMessageSelectorVisible(true);
         }
       },
+      openTranscriptNavigator: () => openTranscriptNavigatorRef.current(),
       onChangeAPIKey: reverify,
       readFileState: readFileState.current,
       setToolJSX,
@@ -4160,6 +4192,14 @@ export function REPL({
             timeoutMs: 3000
           });
         }
+      } else if (command === '/children' || command === '/tasks') {
+        // The agent lists open here; typed in this view they are not a message to the agent.
+        setShowBashesDialog(command === '/children' ? {
+          agentsOnly: true
+        } : true);
+      } else if (command === '/history') {
+        // The navigator, over this agent's own conversation.
+        openTranscriptNavigatorRef.current();
       } else if (task.status === 'running') {
         // A subagent shows it as queued under the prompt until delivery puts
         // it in the transcript (no second copy); others keep the echo.
@@ -4215,6 +4255,16 @@ export function REPL({
     const timer = setTimeout(setVimMode, 50, 'INSERT');
     return () => clearTimeout(timer);
   }, [viewingAgentTaskId]);
+  // The same on coming back from Ctrl+O's screens (navigator, full
+  // transcript): the prompt returns in INSERT, whatever mode it was left in.
+  const lastScreenRef = useRef(screen);
+  useEffect(() => {
+    const previous = lastScreenRef.current;
+    lastScreenRef.current = screen;
+    if (previous !== 'transcript' || screen === 'transcript') return;
+    const timer = setTimeout(setVimMode, 50, 'INSERT');
+    return () => clearTimeout(timer);
+  }, [screen]);
 
   // Handlers for auto-run /issue or /good-tau (defined after onSubmit)
   const handleAutoRunIssue = useCallback(() => {
@@ -4907,7 +4957,81 @@ export function REPL({
   // Callback to clear frozen state when exiting transcript mode
   const handleExitTranscript = useCallback(() => {
     setFrozenTranscriptState(null);
+    setTranscriptPage(NAVIGATOR_START);
   }, []);
+
+  // Ctrl+O inside the navigator shows the full transcript; on the full
+  // transcript it closes, as it always did. Esc (and q, ctrl+c) go one step
+  // back: an item to its turn, a turn to the list, the list closes, the full
+  // transcript returns to the navigator it was opened from.
+  const handleTranscriptToggleKey = useCallback((): boolean => {
+    const page = transcriptPageRef.current;
+    if (page.kind !== 'navigator') return false;
+    // Inside an opened step (a diff, an output) Ctrl+O does nothing: Esc
+    // goes back to the list, where Ctrl+O opens the full transcript.
+    if (page.view.level === 'item') return true;
+    setTranscriptPage({
+      kind: 'full',
+      back: page.view
+    });
+    return true;
+  }, []);
+  const handleTranscriptBack = useCallback((): boolean => {
+    const page = transcriptPageRef.current;
+    if (page.kind === 'full') {
+      if (!page.back) return false;
+      setTranscriptPage({
+        kind: 'navigator',
+        view: page.back
+      });
+      return true;
+    }
+    const view = page.view;
+    if (view.level === 'item') {
+      setTranscriptPage({
+        kind: 'navigator',
+        view: {
+          ...view,
+          level: 'turn'
+        }
+      });
+      return true;
+    }
+    if (view.level === 'turn') {
+      setTranscriptPage({
+        kind: 'navigator',
+        view: {
+          ...view,
+          level: 'turns',
+          item: null
+        }
+      });
+      return true;
+    }
+    return false;
+  }, []);
+  // Leave the transcript screen the way its exit key does.
+  const exitTranscriptScreen = useCallback(() => {
+    setScreen('prompt');
+    setShowAllInTranscript(false);
+    handleExitTranscript();
+  }, [handleExitTranscript]);
+  // /history: the navigator's list of every message you sent.
+  openTranscriptNavigatorRef.current = () => {
+    setTranscriptPage({
+      kind: 'navigator',
+      view: {
+        level: 'turns',
+        turn: null,
+        item: null
+      }
+    });
+    if (screen !== 'transcript') {
+      handleEnterTranscript();
+      setShowAllInTranscript(false);
+      setScreen('transcript');
+    }
+  };
 
   // Props for GlobalKeybindingHandlers component (rendered inside KeybindingSetup)
   const virtualScrollActive = isFullscreenEnvEnabled() && !disableVirtualScroll;
@@ -4952,7 +5076,7 @@ export function REPL({
   // Search needs virtual scroll (jumpRef drives VirtualMessageList). [
   // kills it, so !dumpMode — after [ there's nothing to jump in.
   {
-    isActive: screen === 'transcript' && virtualScrollActive && !searchOpen && !dumpMode
+    isActive: screen === 'transcript' && virtualScrollActive && !searchOpen && !dumpMode && transcriptPage.kind === 'full'
   });
   const {
     setQuery: setHighlight,
@@ -5048,7 +5172,7 @@ export function REPL({
   // a command. No !dumpMode here — v should work after [ (the [ handler
   // guards itself inline).
   {
-    isActive: screen === 'transcript' && virtualScrollActive && !searchOpen
+    isActive: screen === 'transcript' && virtualScrollActive && !searchOpen && transcriptPage.kind === 'full'
   });
 
   // Fresh `less` per transcript entry. Prevents stale highlights matching
@@ -5083,6 +5207,8 @@ export function REPL({
     messageCount: messages.length,
     onEnterTranscript: handleEnterTranscript,
     onExitTranscript: handleExitTranscript,
+    onTranscriptToggle: handleTranscriptToggleKey,
+    onTranscriptBack: handleTranscriptBack,
     virtualScrollActive,
     // Bar-open is a mode (owns keystrokes — j/k type, Esc cancels).
     // Navigating (query set, bar closed) is NOT — Esc exits transcript,
@@ -5119,6 +5245,19 @@ export function REPL({
     // only one ScrollBox is ever mounted at a time.
     const transcriptScrollRef = isFullscreenEnvEnabled() && !disableVirtualScroll && !dumpMode ? scrollRef : undefined;
     const transcriptMessagesElement = <SubAgentScope active={!!viewedAgentDisplay}><Messages messages={transcriptMessages} tools={tools} commands={commands} verbose={true} toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={viewedAgentDisplay ? viewedAgentDisplay.inProgressToolUseIDs : inProgressToolUseIDs} isMessageSelectorVisible={false} conversationId={conversationId} screen={screen} agentDefinitions={agentDefinitions} streamingToolUses={transcriptStreamingToolUses} showAllInTranscript={showAllInTranscript} onOpenRateLimitOptions={handleOpenRateLimitOptions} isLoading={isLoading} hidePastThinking={true} streamingThinking={streamingThinking} scrollRef={transcriptScrollRef} jumpRef={jumpRef} onSearchMatchesChange={onSearchMatchesChange} scanElement={scanElement} setPositions={setPositions} disableRenderCap={dumpMode} /></SubAgentScope>;
+    const navigatorPage = transcriptPage.kind === 'navigator' ? transcriptPage : null;
+    // An opened item is drawn the way the full transcript draws it.
+    const renderNavigatorMessages = (itemMessages: MessageType[], {
+      showThinking
+    }: {
+      showThinking: boolean;
+    }) => <SubAgentScope active={!!viewedAgentDisplay}><Messages messages={itemMessages} tools={tools} commands={commands} verbose={true} toolJSX={null} toolUseConfirmQueue={[]} inProgressToolUseIDs={viewedAgentDisplay ? viewedAgentDisplay.inProgressToolUseIDs : inProgressToolUseIDs} isMessageSelectorVisible={false} conversationId={conversationId} screen={screen} agentDefinitions={agentDefinitions} streamingToolUses={NO_STREAMING_TOOL_USES} showAllInTranscript={true} onOpenRateLimitOptions={handleOpenRateLimitOptions} isLoading={false} hidePastThinking={!showThinking} scrollRef={transcriptScrollRef} /></SubAgentScope>;
+    const transcriptBodyElement = navigatorPage ? <SubAgentScope active={!!viewedAgentDisplay}><TranscriptNavigator messages={transcriptMessages} view={navigatorPage.view} onView={view => setTranscriptPage({
+      kind: 'navigator',
+      view
+    })} onBack={() => {
+      if (!handleTranscriptBack()) exitTranscriptScreen();
+    }} tools={tools} renderMessages={renderNavigatorMessages} scrollRef={transcriptScrollRef} /></SubAgentScope> : transcriptMessagesElement;
     const transcriptToolJSX = toolJSX && <Box flexDirection="column" width="100%">
         {toolJSX.jsx}
       </Box>;
@@ -5134,7 +5273,7 @@ export function REPL({
       <ScrollKeybindingHandler scrollRef={scrollRef}
       // Yield wheel/ctrl+u/d to UltraplanChoiceDialog's own scroll
       // handler while the modal is showing.
-      isActive={focusedInputDialog !== 'ultraplan-choice'}
+      isActive={focusedInputDialog !== 'ultraplan-choice' && !scrollClaimed}
       // g/G/j/k/ctrl+u/ctrl+d would eat keystrokes the search bar
       // wants. Off while searching.
       isModal={!searchOpen}
@@ -5145,10 +5284,10 @@ export function REPL({
       onScroll={() => jumpRef.current?.disarmSearch()} /> : null}
         <CancelRequestHandler {...cancelRequestProps} />
         {transcriptScrollRef ? <FullscreenLayout scrollRef={scrollRef} scrollable={<>
-                {transcriptMessagesElement}
+                {transcriptBodyElement}
                 {transcriptToolJSX}
                 <SandboxViolationExpandedView />
-              </>} bottom={searchOpen ? <TranscriptSearchBar jumpRef={jumpRef}
+              </>} bottom={navigatorPage ? <TranscriptNavigatorFooter level={navigatorPage.view.level} /> : searchOpen ? <TranscriptSearchBar jumpRef={jumpRef}
       // Seed was tried (c01578c8) — broke /hello muscle
       // memory (cursor lands after 'foo', /hello → foohello).
       // Cancel-restore handles the 'don't lose prior search'
@@ -5181,14 +5320,14 @@ export function REPL({
         jumpRef.current?.setSearchQuery('');
         jumpRef.current?.setSearchQuery(searchQuery);
         setHighlight(searchQuery);
-      }} setHighlight={setHighlight} /> : <TranscriptModeFooter showAllInTranscript={showAllInTranscript} virtualScroll={true} status={editorStatus || undefined} searchBadge={searchQuery && searchCount > 0 ? {
+      }} setHighlight={setHighlight} /> : <TranscriptModeFooter navigatorHint={transcriptPage.kind === 'full' && !!transcriptPage.back} showAllInTranscript={showAllInTranscript} virtualScroll={true} status={editorStatus || undefined} searchBadge={searchQuery && searchCount > 0 ? {
         current: searchCurrent,
         count: searchCount
       } : undefined} />} /> : <>
-            {transcriptMessagesElement}
+            {transcriptBodyElement}
             {transcriptToolJSX}
             <SandboxViolationExpandedView />
-            <TranscriptModeFooter showAllInTranscript={showAllInTranscript} virtualScroll={false} suppressShowAll={dumpMode} status={editorStatus || undefined} />
+            {navigatorPage ? <TranscriptNavigatorFooter level={navigatorPage.view.level} /> : <TranscriptModeFooter navigatorHint={transcriptPage.kind === 'full' && !!transcriptPage.back} showAllInTranscript={showAllInTranscript} virtualScroll={false} suppressShowAll={dumpMode} status={editorStatus || undefined} />}
           </>}
       </KeybindingSetup>;
     // The virtual-scroll branch (FullscreenLayout above) needs
@@ -5282,7 +5421,7 @@ export function REPL({
           onScroll
           stays suppressed while a modal is showing so scroll doesn't
           stamp divider/pill state. */}
-      <ScrollKeybindingHandler scrollRef={centeredModal ? modalScrollRef : scrollRef} isActive={isFullscreenEnvEnabled() && (centeredModal != null || !focusedInputDialog || focusedInputDialog === 'tool-permission')} onScroll={centeredModal || toolPermissionOverlay || viewedAgentTask ? undefined : composedOnScroll} />
+      <ScrollKeybindingHandler scrollRef={centeredModal ? modalScrollRef : scrollRef} isActive={isFullscreenEnvEnabled() && !scrollClaimed && (centeredModal != null || !focusedInputDialog || focusedInputDialog === 'tool-permission')} onScroll={centeredModal || toolPermissionOverlay || viewedAgentTask ? undefined : composedOnScroll} />
       {feature('MESSAGE_ACTIONS') && isFullscreenEnvEnabled() && !disableMessageActions ? <MessageActionsKeybindings handlers={messageActionHandlers} isActive={cursor !== null} /> : null}
       <CancelRequestHandler {...cancelRequestProps} />
       <MCPConnectionManager key={remountKey} dynamicMcpConfig={dynamicMcpConfig} isStrictMcpConfig={strictMcpConfig}>

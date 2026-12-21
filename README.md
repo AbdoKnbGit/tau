@@ -159,6 +159,12 @@ Tau keeps snapshots of your working tree in a shadow git repo, separate from you
 
 Tau backs up each file before its edit tools change it, so the code options appear whenever Tau changed files after that message, and restoring puts those files back as they were. Changes made through shell commands are not tracked by `/rewind`; a snapshot covers the whole working tree, whatever changed it.
 
+### Conversation navigator
+
+Ctrl+O opens what happened for your last message, one line per step: your message, the thinking, each answer, each tool call, and every edit with the lines it added and removed (`+12 −3`). Press Enter, or click, to open a step in full. An edit opens as a diff that scrolls with the arrows, PgUp/PgDn, `g`/`G`, the mouse wheel, and `n`/`p` between changes, however long it is. Esc goes back one level: from the step to its message, then to the list of every message you sent with the files each one changed, then back to the chat.
+
+Press Ctrl+O again on the navigator's lists for the full transcript, exactly as before, and Esc to come back. Leaving the navigator puts the prompt back in insert mode, ready to type. `/history` opens the list of messages directly. The navigator works the same inside a subagent's conversation, keeps working after a compaction (the summary is listed as an entry of its own), and sends nothing to the model.
+
 ### Web search
 
 Web search works out of the box. Tau has a native MCP search built in as a tool, so there is no key to add and nothing to configure, and it is free with no limits. If you prefer Firecrawl, add your key through `/login`, then **Firecrawl Search**, and Tau will use the Firecrawl search backend instead. Their free plan includes 1,000 searches a month.
@@ -224,7 +230,7 @@ Here a named agent looks for bugs, gets a follow-up task after it has finished, 
 
 ### Open any subagent's conversation
 
-Every subagent has its own conversation, and you can open it while the agent works or after it is done. Click the agent's result in the chat, or pick it in `/tasks`, to see the task it was given, each tool it ran with its input and result, and its answer. Type to send it a follow-up: a running agent gets it at its next step, and a finished one picks up where it left off. `/stop` stops it, `/diff` shows the files it edited turn by turn, and Esc takes you back to the main chat. Agents started in parallel each open on their own, and finished agents stay in `/tasks` so you can come back to them. Opening an agent sends nothing to the model, so it costs no tokens and the prompt cache keeps working.
+Every subagent has its own conversation, and you can open it while the agent works or after it is done. Click the agent in the chat, or open `/children` (every subagent of the session, running and finished) and press `o`, to see the task it was given, each tool it ran with its input and result, and its answer. `/children` and `/tasks` open even while Tau is working, and when only finished agents are left, the `agents done` pill under the prompt leads to them (↓, then Enter). Type to send an agent a follow-up: a running agent gets it at its next step, and a finished one picks up where it left off. `/stop` stops it, `/diff` shows the files it edited turn by turn in a diff you can scroll, and Esc takes you back to the main chat. Agents started in parallel each open on their own. Opening an agent sends nothing to the model, so it costs no tokens and the prompt cache keeps working.
 
 ### Configurable sub-agent model
 

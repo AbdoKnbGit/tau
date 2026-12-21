@@ -22,6 +22,12 @@ type Props = {
   messageCount: number;
   onEnterTranscript?: () => void;
   onExitTranscript?: () => void;
+  /** Ctrl+O while the transcript shows: true when the screen handled it
+   *  (the navigator moving to the full transcript) and should stay open. */
+  onTranscriptToggle?: () => boolean;
+  /** The exit keys while the transcript shows: true when the screen went one
+   *  step back instead of closing. */
+  onTranscriptBack?: () => boolean;
   virtualScrollActive?: boolean;
   searchBarOpen?: boolean;
 };
@@ -41,6 +47,8 @@ export function GlobalKeybindingHandlers({
   messageCount,
   onEnterTranscript,
   onExitTranscript,
+  onTranscriptToggle,
+  onTranscriptBack,
   virtualScrollActive,
   searchBarOpen = false
 }: Props): null {
@@ -115,6 +123,7 @@ export function GlobalKeybindingHandlers({
         return;
       }
     }
+    if (screen === 'transcript' && onTranscriptToggle?.()) return;
     const isEnteringTranscript = screen !== 'transcript';
     logEvent('tengu_toggle_transcript', {
       is_entering: isEnteringTranscript,
@@ -129,7 +138,7 @@ export function GlobalKeybindingHandlers({
     if (!isEnteringTranscript && onExitTranscript) {
       onExitTranscript();
     }
-  }, [screen, setScreen, isBriefOnly, showAllInTranscript, setShowAllInTranscript, messageCount, setAppState, onEnterTranscript, onExitTranscript]);
+  }, [screen, setScreen, isBriefOnly, showAllInTranscript, setShowAllInTranscript, messageCount, setAppState, onEnterTranscript, onExitTranscript, onTranscriptToggle]);
 
   // Toggle showing all messages in transcript mode (ctrl+e)
   const handleToggleShowAll = useCallback(() => {
@@ -142,6 +151,7 @@ export function GlobalKeybindingHandlers({
 
   // Exit transcript mode (ctrl+c or escape)
   const handleExitTranscript = useCallback(() => {
+    if (onTranscriptBack?.()) return;
     logEvent('tengu_transcript_exit', {
       show_all: showAllInTranscript,
       message_count: messageCount
@@ -151,7 +161,7 @@ export function GlobalKeybindingHandlers({
     if (onExitTranscript) {
       onExitTranscript();
     }
-  }, [setScreen, showAllInTranscript, setShowAllInTranscript, messageCount, onExitTranscript]);
+  }, [setScreen, showAllInTranscript, setShowAllInTranscript, messageCount, onExitTranscript, onTranscriptBack]);
 
   // Toggle brief-only view (ctrl+shift+b). Pure display filter toggle —
   // does not touch opt-in state. Asymmetric gate (mirrors /brief): OFF

@@ -47,7 +47,7 @@ import type { ToolPermissionContext } from '../../Tool.js';
 import { getRunningTeammatesSorted } from '../../tasks/InProcessTeammateTask/InProcessTeammateTask.js';
 import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/types.js';
 import { isPanelAgentTask, type LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
-import { agentViewName } from '../../utils/agentConversations.js';
+import { agentViewName, listConversationAgents } from '../../utils/agentConversations.js';
 import { isBackgroundTask } from '../../tasks/types.js';
 import { AGENT_COLOR_TO_THEME_COLOR, AGENT_COLORS, type AgentColorName } from '../../tools/AgentTool/agentColorManager.js';
 import type { AgentDefinition } from '../../tools/AgentTool/loadAgentsDir.js';
@@ -110,7 +110,8 @@ import { ModelPicker } from '../ModelPicker.js';
 import { QuickOpenDialog } from '../QuickOpenDialog.js';
 import TextInput from '../TextInput.js';
 import { ThinkingToggle } from '../ThinkingToggle.js';
-import { BackgroundTasksDialog, type TasksDialogChangesTarget } from '../tasks/BackgroundTasksDialog.js';
+import { BackgroundTasksDialog, type TasksDialogAgentsTarget, type TasksDialogChangesTarget } from '../tasks/BackgroundTasksDialog.js';
+import { FinishedAgentCountContext } from '../tasks/BackgroundTaskStatus.js';
 import { shouldHideTasksFooter } from '../tasks/taskStatusUtils.js';
 import { TeamsDialog } from '../teams/TeamsDialog.js';
 import VimTextInput from '../VimTextInput.js';
@@ -164,8 +165,8 @@ type Props = {
   setPastedContents: React.Dispatch<React.SetStateAction<Record<number, PastedContent>>>;
   vimMode: VimMode;
   setVimMode: (mode: VimMode) => void;
-  showBashesDialog: string | boolean | TasksDialogChangesTarget;
-  setShowBashesDialog: (show: string | boolean | TasksDialogChangesTarget) => void;
+  showBashesDialog: string | boolean | TasksDialogChangesTarget | TasksDialogAgentsTarget;
+  setShowBashesDialog: (show: string | boolean | TasksDialogChangesTarget | TasksDialogAgentsTarget) => void;
   onExit: () => void;
   getToolUseContext: (messages: Message[], newMessages: Message[], abortController: AbortController, mainLoopModel: string) => ProcessUserInputContext;
   onSubmit: (input: string, helpers: PromptInputHelpers, speculationAccept?: {
@@ -471,7 +472,16 @@ function PromptInput({
   // Panel shows retained-completed agents too (getVisibleAgentTasks), so the
   // pill must stay navigable whenever the panel has rows — not just when
   // something is running.
-  const tasksFooterVisible = (runningTaskCount > 0 || "external" === 'ant' && coordinatorTaskCount > 0) && !shouldHideTasksFooter(tasks, showSpinnerTree);
+  // Subagents this conversation started that no longer run: with nothing
+  // running, the pill stays and leads to them (/children).
+  const conversationAgents = useMemo(() => listConversationAgents(messages), [messages]);
+  const finishedAgentCount = useMemo(() => count(conversationAgents, agent => {
+    const status = tasks[agent.agentId]?.status;
+    return status !== 'running' && status !== 'pending';
+  }), [conversationAgents, tasks]);
+  // Not inside an agent's own view: that screen has its own hints.
+  const finishedAgentsPill = runningTaskCount === 0 && finishedAgentCount > 0 && !viewedTask;
+  const tasksFooterVisible = (runningTaskCount > 0 || "external" === 'ant' && coordinatorTaskCount > 0) && !shouldHideTasksFooter(tasks, showSpinnerTree) || finishedAgentsPill;
   const teamsFooterVisible = cachedTeams.length > 0;
   const footerItems = useMemo(() => [tasksFooterVisible && 'tasks', tmuxFooterVisible && 'tmux', bagelFooterVisible && 'bagel', teamsFooterVisible && 'teams', bridgeFooterVisible && 'bridge', companionFooterVisible && 'companion'].filter(Boolean) as FooterItem[], [tasksFooterVisible, tmuxFooterVisible, bagelFooterVisible, teamsFooterVisible, bridgeFooterVisible, companionFooterVisible]);
 
@@ -1849,7 +1859,9 @@ function PromptInput({
             if (selectedTaskId) {
               enterAgentView(selectedTaskId, setAppState);
             } else {
-              setShowBashesDialog(true);
+              setShowBashesDialog(finishedAgentsPill ? {
+                agentsOnly: true
+              } : true);
               selectFooterItem(null);
             }
           }
@@ -1908,7 +1920,9 @@ function PromptInput({
     // Skip all input handling when a full-screen dialog is open. These dialogs
     // render via early return, but hooks run unconditionally — so without this
     // guard, Escape inside a dialog leaks to the double-press message-selector.
-    if (showTeamsDialog || showQuickOpen || showGlobalSearch || showHistoryPicker) {
+    // The task list (showBashesDialog) also renders in the prompt's place: an
+    // Esc there must not also count toward the empty prompt's Esc Esc (/rewind).
+    if (showTeamsDialog || showQuickOpen || showGlobalSearch || showHistoryPicker || showBashesDialog) {
       return;
     }
 
@@ -2054,7 +2068,9 @@ function PromptInput({
     });
     setCursorOffset(offset);
   }, [input, textInputColumns, isSearchingHistory, cursorOffset, maxVisibleLines]);
-  const handleOpenTasksDialog = useCallback((taskId?: string) => setShowBashesDialog(taskId ?? true), [setShowBashesDialog]);
+  const handleOpenTasksDialog = useCallback((taskId?: string) => setShowBashesDialog(taskId ?? (finishedAgentsPill ? {
+    agentsOnly: true
+  } : true)), [setShowBashesDialog, finishedAgentsPill]);
   const placeholder = showPromptSuggestion && promptSuggestion ? promptSuggestion : defaultPlaceholder;
 
   // Calculate if input has multiple lines
@@ -2179,7 +2195,7 @@ function PromptInput({
   const autoModeOptInDialog = useMemo(() => feature('TRANSCRIPT_CLASSIFIER') && showAutoModeOptIn ? <AutoModeOptInDialog onAccept={handleAutoModeOptInAccept} onDecline={handleAutoModeOptInDecline} /> : null, [showAutoModeOptIn, handleAutoModeOptInAccept, handleAutoModeOptInDecline]);
   useSetPromptOverlayDialog(isFullscreenEnvEnabled() ? autoModeOptInDialog : null);
   if (showBashesDialog) {
-    return <BackgroundTasksDialog onDone={() => setShowBashesDialog(false)} toolUseContext={getToolUseContext(messages, [], new AbortController(), mainLoopModel)} initialDetailTaskId={typeof showBashesDialog === 'string' ? showBashesDialog : typeof showBashesDialog === 'object' ? showBashesDialog.taskId : undefined} initialView={typeof showBashesDialog === 'object' ? showBashesDialog.view : undefined} />;
+    return <BackgroundTasksDialog onDone={() => setShowBashesDialog(false)} toolUseContext={getToolUseContext(messages, [], new AbortController(), mainLoopModel)} initialDetailTaskId={typeof showBashesDialog === 'string' ? showBashesDialog : typeof showBashesDialog === 'object' && 'taskId' in showBashesDialog ? showBashesDialog.taskId : undefined} initialView={typeof showBashesDialog === 'object' && 'view' in showBashesDialog ? showBashesDialog.view : undefined} agentsOnly={typeof showBashesDialog === 'object' && 'agentsOnly' in showBashesDialog} />;
   }
   if (isAgentSwarmsEnabled() && showTeamsDialog) {
     return <TeamsDialog initialTeams={cachedTeams} onDone={() => {
@@ -2337,7 +2353,7 @@ function PromptInput({
             {textInputElement}
           </PromptInputFrame>
         </>}
-      <PromptInputFooter apiKeyStatus={apiKeyStatus} debug={debug} exitMessage={exitMessage} vimMode={isVimModeEnabled() ? vimMode : undefined} mode={mode} hiddenBashInput={mode === 'bash' && isHiddenBashInput(displayedValue)} autoUpdaterResult={autoUpdaterResult} isAutoUpdating={isAutoUpdating} verbose={verbose} onAutoUpdaterResult={onAutoUpdaterResult} onChangeIsUpdating={setIsAutoUpdating} suggestions={suggestions} selectedSuggestion={selectedSuggestion} maxColumnWidth={maxColumnWidth} toolPermissionContext={effectiveToolPermissionContext} helpOpen={helpOpen} suppressHint={input.length > 0} isLoading={isLoading} tasksSelected={tasksSelected} teamsSelected={teamsSelected} bridgeSelected={bridgeSelected} tmuxSelected={tmuxSelected} teammateFooterIndex={teammateFooterIndex} ideSelection={ideSelection} mcpClients={mcpClients} isPasting={isPasting} isInputWrapped={isInputWrapped} messages={messages} isSearching={isSearchingHistory} historyQuery={historyQuery} setHistoryQuery={setHistoryQuery} historyFailedMatch={historyFailedMatch} onOpenTasksDialog={isFullscreenEnvEnabled() ? handleOpenTasksDialog : undefined} />
+      <FinishedAgentCountContext.Provider value={finishedAgentsPill ? finishedAgentCount : 0}><PromptInputFooter apiKeyStatus={apiKeyStatus} debug={debug} exitMessage={exitMessage} vimMode={isVimModeEnabled() ? vimMode : undefined} mode={mode} hiddenBashInput={mode === 'bash' && isHiddenBashInput(displayedValue)} autoUpdaterResult={autoUpdaterResult} isAutoUpdating={isAutoUpdating} verbose={verbose} onAutoUpdaterResult={onAutoUpdaterResult} onChangeIsUpdating={setIsAutoUpdating} suggestions={suggestions} selectedSuggestion={selectedSuggestion} maxColumnWidth={maxColumnWidth} toolPermissionContext={effectiveToolPermissionContext} helpOpen={helpOpen} suppressHint={input.length > 0} isLoading={isLoading} tasksSelected={tasksSelected} teamsSelected={teamsSelected} bridgeSelected={bridgeSelected} tmuxSelected={tmuxSelected} teammateFooterIndex={teammateFooterIndex} ideSelection={ideSelection} mcpClients={mcpClients} isPasting={isPasting} isInputWrapped={isInputWrapped} messages={messages} isSearching={isSearchingHistory} historyQuery={historyQuery} setHistoryQuery={setHistoryQuery} historyFailedMatch={historyFailedMatch} onOpenTasksDialog={isFullscreenEnvEnabled() ? handleOpenTasksDialog : undefined} /></FinishedAgentCountContext.Provider>
       <PromptInputStatusBar messages={messages} columns={promptContentColumns} />
       {isFullscreenEnvEnabled() ? null : autoModeOptInDialog}
       {isFullscreenEnvEnabled() ?

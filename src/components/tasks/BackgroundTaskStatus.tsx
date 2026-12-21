@@ -15,6 +15,8 @@ import { AGENT_COLOR_TO_THEME_COLOR, AGENT_COLORS, type AgentColorName } from '.
 import type { Theme } from '../../utils/theme.js';
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { shouldHideTasksFooter } from './taskStatusUtils.js';
+/** Finished subagents /children lists, for the pill when nothing runs. */
+export const FinishedAgentCountContext = React.createContext(0);
 type Props = {
   tasksSelected: boolean;
   isViewingTeammate?: boolean;
@@ -33,6 +35,7 @@ export function BackgroundTaskStatus(t0) {
   } = t0;
   const teammateFooterIndex = t1 === undefined ? 0 : t1;
   const isLeaderIdle = t2 === undefined ? false : t2;
+  const finishedAgentCount = React.useContext(FinishedAgentCountContext);
   const setAppState = useSetAppState();
   const {
     columns
@@ -193,7 +196,8 @@ export function BackgroundTaskStatus(t0) {
     return null;
   }
   if (runningTasks.length === 0) {
-    return null;
+    // Nothing runs: the pill still leads to the finished subagents (/children).
+    return finishedAgentCount > 0 ? <><SummaryPill selected={tasksSelected} onClick={onOpenDialog}>{finishedAgentCount} {finishedAgentCount === 1 ? 'agent' : 'agents'} done</SummaryPill><Text dimColor={true}> · {figures.arrowDown} to view</Text></> : null;
   }
   let t8;
   if ($[37] !== runningTasks) {

@@ -75,7 +75,7 @@ export function AsyncAgentDetailDialog(t0) {
           e.preventDefault();
           onBack();
         } else {
-          if (e.key === "f" && onForeground) {
+          if ((e.key === "f" || e.key === "o") && onForeground) {
             e.preventDefault();
             onForeground();
           } else if (e.key === "d" && onShowChanges) {
@@ -158,7 +158,7 @@ export function AsyncAgentDetailDialog(t0) {
     t13 = $[26];
   }
   const subtitle = t13;
-  const t14 = (exitState: ExitState) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{onForeground && <KeyboardShortcutHint shortcut="f" action={agent.status === "running" ? "foreground" : "open"} />}{onShowChanges && <KeyboardShortcutHint shortcut="d" action="view changes" />}{agent.status === "running" && onKillAgent && <KeyboardShortcutHint shortcut="x" action="stop" />}</Byline>;
+  const t14 = (exitState: ExitState) => exitState.pending ? <Text>Press {exitState.keyName} again to exit</Text> : <Byline>{onBack && <KeyboardShortcutHint shortcut={"\u2190"} action="go back" />}<KeyboardShortcutHint shortcut="Esc/Enter/Space" action="close" />{onForeground && <KeyboardShortcutHint shortcut="o" action="open" />}{onShowChanges && <KeyboardShortcutHint shortcut="d" action="view changes" />}{agent.status === "running" && onKillAgent && <KeyboardShortcutHint shortcut="x" action="stop" />}</Byline>;
   let t15;
   if ($[31] !== agent.progress || $[32] !== agent.status || $[33] !== theme) {
     t15 = agent.status === "running" && agent.progress?.recentActivities && agent.progress.recentActivities.length > 0 && <Box flexDirection="column"><Text bold={true} dimColor={true}>Progress</Text>{agent.progress.recentActivities.map((activity, i) => <Text key={i} dimColor={i < agent.progress.recentActivities.length - 1} wrap="truncate-end">{i === agent.progress.recentActivities.length - 1 ? "\u203A " : "  "}{renderToolActivity(activity, tools, theme)}</Text>)}</Box>;

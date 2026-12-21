@@ -52,6 +52,12 @@ Set the compaction threshold, the context cap, and **Preserve recent context**. 
 /compact-settings reset     restore the defaults
 ```
 
+**`/history`**
+Browse the conversation one message at a time: the navigator Ctrl+O opens, starting on the list of every message you sent with the files each one changed. Enter opens a message, Enter again opens a step in full, and an edit opens as a diff you can scroll (arrows, PgUp/PgDn, `g`/`G`, `n`/`p` between changes). Esc goes back one level; on the lists, Ctrl+O shows the full transcript.
+
+**`/children`**
+List the subagents of this session, running and finished, and open one with `o`. Enter shows an agent's details, where `d` opens its file changes. It opens even while Tau is working, and when only finished agents are left, the `agents done` pill under the prompt opens it too (↓, then Enter).
+
 **`/files`**
 List the files Tau counts as read in this session: files the model opened, @-mentioned, edited or wrote, plus the CLAUDE.md and memory files loaded at startup. Use it when Edit says a file has not been read yet. Files read through shell commands or by subagents are not listed, and the limit is 100 files.
 

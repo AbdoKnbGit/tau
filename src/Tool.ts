@@ -261,6 +261,8 @@ export type ToolUseContext = {
   onCompactProgress?: (event: CompactProgressEvent) => void
   setSDKStatus?: (status: SDKStatus) => void
   openMessageSelector?: () => void
+  /** Opens the Ctrl+O navigator on its list of the messages you sent. */
+  openTranscriptNavigator?: () => void
   updateFileHistoryState: (
     updater: (prev: FileHistoryState) => FileHistoryState,
   ) => void

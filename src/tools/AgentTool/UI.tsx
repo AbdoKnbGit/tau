@@ -632,7 +632,10 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
     lookups: subagentLookups,
     inProgressToolUseIDs: collapsedInProgressIDs
   } = buildSubagentLookups(progressMessages.filter((pm): pm is ProgressMessage<AgentToolProgress> => hasProgressMessage(pm.data)).map(pm => pm.data));
+  // A running agent opens like a finished one: click its lines, or /tasks.
+  const runningAgentId = agentIdOfGroupedUse(undefined, progressMessages);
   return <MessageResponse>
+      <OpenableAgentLine agentId={runningAgentId}>
       <Box flexDirection="column">
         <SubAgentProvider>
           {isTranscriptMode && prompt && <Box marginBottom={1}>
@@ -657,7 +660,9 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
             +{hiddenToolUseCount} more tool{' '}
             {hiddenToolUseCount === 1 ? 'use' : 'uses'} <CtrlOToExpand />
           </Text>}
+        {!isTranscriptMode && runningAgentId && <AgentOpenHint />}
       </Box>
+      </OpenableAgentLine>
     </MessageResponse>;
 }
 export function renderToolUseRejectedMessage(_input: {

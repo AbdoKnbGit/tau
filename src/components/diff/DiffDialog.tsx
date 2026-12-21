@@ -200,9 +200,8 @@ export function DiffDialog(t0) {
   let t13;
   if ($[25] !== viewMode) {
     t13 = () => {
-      if (viewMode === "list") {
-        setSelectedIndex(_temp3);
-      }
+      if (viewMode !== "list") return false;
+      setSelectedIndex(_temp3);
     };
     $[25] = viewMode;
     $[26] = t13;
@@ -212,9 +211,8 @@ export function DiffDialog(t0) {
   let t14;
   if ($[27] !== diffData.files.length || $[28] !== viewMode) {
     t14 = () => {
-      if (viewMode === "list") {
-        setSelectedIndex(prev_2 => Math.min(diffData.files.length - 1, prev_2 + 1));
-      }
+      if (viewMode !== "list") return false;
+      setSelectedIndex(prev_2 => Math.min(diffData.files.length - 1, prev_2 + 1));
     };
     $[27] = diffData.files.length;
     $[28] = viewMode;
@@ -345,37 +343,13 @@ export function DiffDialog(t0) {
   } else {
     t23 = $[54];
   }
-  let t24;
-  if ($[55] !== diffData.files || $[56] !== emptyMessage || $[57] !== selectedFile?.isBinary || $[58] !== selectedFile?.isLargeFile || $[59] !== selectedFile?.isTruncated || $[60] !== selectedFile?.isUntracked || $[61] !== selectedFile?.path || $[62] !== selectedHunks || $[63] !== selectedIndex || $[64] !== viewMode) {
-    t24 = diffData.files.length === 0 ? <Box marginTop={1}><Text dimColor={true}>{emptyMessage}</Text></Box> : viewMode === "list" ? <Box flexDirection="column" marginTop={1}><DiffFileList files={diffData.files} selectedIndex={selectedIndex} /></Box> : <Box flexDirection="column" marginTop={1}><DiffDetailView filePath={selectedFile?.path || ""} hunks={selectedHunks} isLargeFile={selectedFile?.isLargeFile} isBinary={selectedFile?.isBinary} isTruncated={selectedFile?.isTruncated} isUntracked={selectedFile?.isUntracked} /></Box>;
-    $[55] = diffData.files;
-    $[56] = emptyMessage;
-    $[57] = selectedFile?.isBinary;
-    $[58] = selectedFile?.isLargeFile;
-    $[59] = selectedFile?.isTruncated;
-    $[60] = selectedFile?.isUntracked;
-    $[61] = selectedFile?.path;
-    $[62] = selectedHunks;
-    $[63] = selectedIndex;
-    $[64] = viewMode;
-    $[65] = t24;
-  } else {
-    t24 = $[65];
-  }
-  let t25;
-  if ($[66] !== handleCancel || $[67] !== sourceSelector || $[68] !== subtitle || $[69] !== t23 || $[70] !== t24 || $[71] !== title || $[74] !== agentLabel) {
-    t25 = <Dialog title={title} onCancel={handleCancel} color="background" inputGuide={t23}>{sourceSelector}{subtitle}{t24}{agentLabel !== undefined && <Box marginTop={1}><Text dimColor={true}>Only changes made with file-editing tools are listed. Shell commands this agent ran may have changed other files.</Text></Box>}</Dialog>;
-    $[74] = agentLabel;
-    $[66] = handleCancel;
-    $[67] = sourceSelector;
-    $[68] = subtitle;
-    $[69] = t23;
-    $[70] = t24;
-    $[71] = title;
-    $[72] = t25;
-  } else {
-    t25 = $[72];
-  }
+  // Rows the dialog takes around a file: title, source and stats lines with
+  // their gaps, the gap above the file, the key guide, one spare. The file
+  // view adds its own header and the frame outside a modal.
+  const detailReservedRows = 1 + (sources.length > 1 ? 2 : 0) + (diffData.stats ? 2 : 0) + 2 + 2 + 1;
+  const t24 = diffData.files.length === 0 ? <Box marginTop={1}><Text dimColor={true}>{emptyMessage}</Text></Box> : viewMode === "list" ? <Box flexDirection="column" marginTop={1}><DiffFileList files={diffData.files} selectedIndex={selectedIndex} /></Box> : <Box flexDirection="column" marginTop={1}><DiffDetailView filePath={selectedFile?.path || ""} hunks={selectedHunks} isLargeFile={selectedFile?.isLargeFile} isBinary={selectedFile?.isBinary} isTruncated={selectedFile?.isTruncated} isUntracked={selectedFile?.isUntracked} reservedRows={detailReservedRows} /></Box>;
+  // The attribution note belongs to the file list; inside a file the rows go to the diff.
+  const t25 = <Dialog title={title} onCancel={handleCancel} color="background" inputGuide={t23}>{sourceSelector}{subtitle}{t24}{agentLabel !== undefined && viewMode === "list" && <Box marginTop={1}><Text dimColor={true}>Only changes made with file-editing tools are listed. Shell commands this agent ran may have changed other files.</Text></Box>}</Dialog>;
   return t25;
 }
 function _temp3(prev_1) {

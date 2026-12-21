@@ -92,6 +92,14 @@ function renderColorDiff(patch: StructuredPatchHunk, firstLine: string | null, f
   perHunk.set(key, entry);
   return entry;
 }
+
+/** One hunk's rendered rows at `width`, from the same cache StructuredDiff
+ *  draws: a view that shows a slice of them looks exactly like the whole.
+ *  Null when the color module is off; the caller draws plain rows then. */
+export type RenderedHunkRows = CachedRender;
+export function renderHunkRows(patch: StructuredPatchHunk, firstLine: string | null, filePath: string, fileContent: string | null, theme: string, width: number, dim: boolean): RenderedHunkRows | null {
+  return renderColorDiff(patch, firstLine, filePath, fileContent, theme, Math.max(1, Math.floor(width)), dim, isFullscreenEnvEnabled());
+}
 export const StructuredDiff = memo(function StructuredDiff(t0) {
   const $ = _c(26);
   const {

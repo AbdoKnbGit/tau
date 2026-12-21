@@ -103,7 +103,7 @@ import { geminiSafeToolName } from '../shared/gemini_schema.js'
 import { describeUnsendableMedia } from '../shared/media_blocks.js'
 import { isOutputCapTruncation, laneStopReason } from '../shared/truncation.js'
 import { parseAntigravityClaudeTier } from '../../utils/model/antigravityClaudeTiers.js'
-import { antigravityAcceptedSystemText } from './antigravity_system_text.js'
+import { antigravityAcceptedSystemText, antigravityFileWriteRules } from './antigravity_system_text.js'
 import { selectGeminiToolsForRequest } from './lazy_tools.js'
 import {
   resolveThinkingBudget as resolveGeminiThinkingBudget,
@@ -328,6 +328,8 @@ export class GeminiLane implements Lane {
       thinkingBudget,
       thinking,
       cacheName,
+      // Gemini on Antigravity: file changes go through the file tools.
+      extraToolRules: isAntigravityGemini ? antigravityFileWriteRules(functionDeclarations.map(d => d.name)) : undefined,
     })
     // Signatures that arrive on a part of their own are kept for the next
     // request (see signature_carrier.ts): Claude's whenever it thinks with a
@@ -1848,6 +1850,8 @@ interface GeminiRequestConfig {
   thinking?: LaneProviderCallParams['thinking']
   /** Server-side cache name from cachedContents API (if hit). */
   cacheName?: string | null
+  /** Rules sent right after the tool-usage rules (Antigravity only). */
+  extraToolRules?: string
 }
 
 function buildGeminiRequest(config: GeminiRequestConfig): Record<string, unknown> {
@@ -1860,6 +1864,7 @@ function buildGeminiRequest(config: GeminiRequestConfig): Record<string, unknown
     thinkingBudget,
     thinking,
     cacheName,
+    extraToolRules = '',
   } = config
 
   const hasTools = functionDeclarations.length > 0
@@ -1868,7 +1873,7 @@ function buildGeminiRequest(config: GeminiRequestConfig): Record<string, unknown
   // and stops emitting empty-args tool calls. Byte cost is ~400; big
   // quality win on Flash-class models that ignore the schema otherwise.
   const systemTextWithRules = hasTools
-    ? `${GEMINI_TOOL_USAGE_RULES}\n${systemText}`
+    ? `${GEMINI_TOOL_USAGE_RULES}${extraToolRules}\n${systemText}`
     : systemText
 
   // Antigravity pro/flash models (gemini-3.x family) expose a LEVEL-based

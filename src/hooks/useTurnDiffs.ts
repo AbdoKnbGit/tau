@@ -67,6 +67,44 @@ function countHunkLines(hunks: StructuredPatchHunk[]): {
   return { added, removed }
 }
 
+export type FileEditChange = {
+  filePath: string
+  hunks: StructuredPatchHunk[]
+  isNewFile: boolean
+  added: number
+  removed: number
+}
+
+/**
+ * The file change one Edit or Write result made, counted the way /diff
+ * counts it: the result's patch, or for a new file with no patch, every line
+ * of its content as added. Null for any other tool result.
+ */
+export function fileEditOfToolResult(result: unknown): FileEditChange | null {
+  if (!isFileEditResult(result)) return null
+  const { filePath, structuredPatch } = result
+  const isNewFile = 'type' in result && result.type === 'create'
+  if (isNewFile && structuredPatch.length === 0 && isFileWriteOutput(result)) {
+    const lines = result.content.split('\n')
+    const syntheticHunk: StructuredPatchHunk = {
+      oldStart: 0,
+      oldLines: 0,
+      newStart: 1,
+      newLines: lines.length,
+      lines: lines.map(l => '+' + l),
+    }
+    return {
+      filePath,
+      hunks: [syntheticHunk],
+      isNewFile,
+      added: lines.length,
+      removed: 0,
+    }
+  }
+  const { added, removed } = countHunkLines(structuredPatch)
+  return { filePath, hunks: structuredPatch, isNewFile, added, removed }
+}
+
 function getUserPromptPreview(message: Message): string {
   if (message.type !== 'user') return ''
   const content = message.message.content
@@ -144,53 +182,28 @@ export function useTurnDiffs(messages: Message[]): TurnDiff[] {
         }
       } else if (c.currentTurn && message.toolUseResult) {
         // Collect file edits from tool results
-        const result = message.toolUseResult
-        if (isFileEditResult(result)) {
-          const { filePath, structuredPatch } = result
-          const isNewFile = 'type' in result && result.type === 'create'
-
+        const change = fileEditOfToolResult(message.toolUseResult)
+        if (change) {
           // Get or create file entry
-          let fileEntry = c.currentTurn.files.get(filePath)
+          let fileEntry = c.currentTurn.files.get(change.filePath)
           if (!fileEntry) {
             fileEntry = {
-              filePath,
+              filePath: change.filePath,
               hunks: [],
-              isNewFile,
+              isNewFile: change.isNewFile,
               linesAdded: 0,
               linesRemoved: 0,
             }
-            c.currentTurn.files.set(filePath, fileEntry)
+            c.currentTurn.files.set(change.filePath, fileEntry)
           }
 
-          // For new files, generate synthetic hunk from content
-          if (
-            isNewFile &&
-            structuredPatch.length === 0 &&
-            isFileWriteOutput(result)
-          ) {
-            const content = result.content
-            const lines = content.split('\n')
-            const syntheticHunk: StructuredPatchHunk = {
-              oldStart: 0,
-              oldLines: 0,
-              newStart: 1,
-              newLines: lines.length,
-              lines: lines.map(l => '+' + l),
-            }
-            fileEntry.hunks.push(syntheticHunk)
-            fileEntry.linesAdded += lines.length
-          } else {
-            // Append hunks (same file may be edited multiple times in a turn)
-            fileEntry.hunks.push(...structuredPatch)
-
-            // Update line counts
-            const { added, removed } = countHunkLines(structuredPatch)
-            fileEntry.linesAdded += added
-            fileEntry.linesRemoved += removed
-          }
+          // Append hunks (same file may be edited multiple times in a turn)
+          fileEntry.hunks.push(...change.hunks)
+          fileEntry.linesAdded += change.added
+          fileEntry.linesRemoved += change.removed
 
           // If file was created and then edited, it's still a new file
-          if (isNewFile) {
+          if (change.isNewFile) {
             fileEntry.isNewFile = true
           }
         }
