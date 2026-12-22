@@ -1001,6 +1001,24 @@ export function saveGlobalConfig(
   }
 }
 
+/**
+ * For what Tau only notes down for itself: its first start, how many there were,
+ * an id. The file can be busy for a moment (a second Tau starting, a virus
+ * scanner) or read-only, and a start that throws here ends without a word. A
+ * later start notes it.
+ */
+export function tryToSaveGlobalConfig(
+  updater: (currentConfig: GlobalConfig) => GlobalConfig,
+): void {
+  try {
+    saveGlobalConfig(updater)
+  } catch (error) {
+    logForDebugging(`Global config not saved, going on without: ${error}`, {
+      level: 'error',
+    })
+  }
+}
+
 // Cache for global config
 let globalConfigCache: { config: GlobalConfig | null; mtime: number } = {
   config: null,
@@ -1901,22 +1919,28 @@ export function getAutoUpdaterDisabledReason(): AutoUpdaterDisabledReason | null
   return null
 }
 
+// Made by this session, which keeps it also if the file does not take it.
+let newUserID: string | undefined
+
 export function getOrCreateUserID(): string {
   const config = getGlobalConfig()
   if (config.userID) {
     return config.userID
   }
 
-  const userID = randomBytes(32).toString('hex')
-  saveGlobalConfig(current => ({ ...current, userID }))
-  return userID
+  if (!newUserID) {
+    const userID = randomBytes(32).toString('hex')
+    newUserID = userID
+    tryToSaveGlobalConfig(current => ({ ...current, userID }))
+  }
+  return newUserID
 }
 
 export function recordFirstStartTime(): void {
   const config = getGlobalConfig()
   if (!config.firstStartTime) {
     const firstStartTime = new Date().toISOString()
-    saveGlobalConfig(current => ({
+    tryToSaveGlobalConfig(current => ({
       ...current,
       firstStartTime: current.firstStartTime ?? firstStartTime,
     }))

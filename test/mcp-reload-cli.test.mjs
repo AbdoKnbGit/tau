@@ -198,17 +198,34 @@ const probeTools = request => request.tools.filter(name => name.startsWith('mcp_
 
 async function interactive(pty, lab, scenario) {
   let raw = '', exited = false
+  const { Terminal } = createRequire(import.meta.url)('@xterm/headless')
+  const view = new Terminal({ cols: 140, rows: 45, allowProposedApi: true })
+  /** What the prompt box holds: the last row with its pointer. */
+  const box = () => {
+    const { active } = view.buffer
+    return Array.from({ length: active.length }, (_, row) => active.getLine(row).translateToString(true))
+      .findLast(line => line.includes('❯'))?.split('❯')[1].replace(/│\s*$/, '').trim()
+  }
   const details = () => JSON.stringify({
     failures: lab.failures,
     requests: lab.requests.map(r => ({ step: r.step, main: r.main, probe: probeTools(r) })),
     servers: lab.starts().map(s => ({ ...s, alive: alive(s.pid) })),
     screen: stripVTControlCharacters(raw).slice(-2500),
   }, null, 1)
+  // With no TERM, Windows draws the figures in plain ASCII.
   const term = pty.spawn(process.execPath, [cli, '--model', 'claude-sonnet-4-6'],
-    { name: 'xterm-256color', cols: 140, rows: 45, cwd: lab.project, env: lab.env })
-  term.onData(value => { raw += value })
+    { name: 'xterm-256color', cols: 140, rows: 45, cwd: lab.project, env: { ...lab.env, TERM: 'xterm-256color' } })
+  term.onData(value => { raw += value; view.write(value) })
   term.onExit(() => { exited = true })
-  const submit = async text => { term.write(text); await pause(300); term.write('\r') }
+  // Enter once the text shows, and nothing more before it is taken: a busy
+  // machine that reads Enter together with the next words takes them for a
+  // pasted line break.
+  const submit = async text => {
+    term.write(text)
+    await waitFor(() => box() === text, `${text} in the prompt box`, 20_000, details)
+    term.write('\r')
+    await waitFor(() => exited || box() !== text, `${text} to be taken`, 20_000, details)
+  }
   const mainAfter = step => lab.requests.filter(r => r.main && r.step === step)
   try {
     const ready = replStartupReady(term)

@@ -52,7 +52,7 @@ import { runOutsideProviderScope } from './utils/forcedProvider.js';
 import { count, uniq } from './utils/array.js';
 import { installAsciicastRecorder } from './utils/asciicast.js';
 import { getSubscriptionType, isClaudeAISubscriber, prefetchAwsCredentialsAndBedRockInfoIfSafe, prefetchGcpCredentialsIfSafe, validateForceLoginOrg } from './utils/auth.js';
-import { checkHasTrustDialogAccepted, getGlobalConfig, getRemoteControlAtStartup, isAutoUpdaterDisabled, saveGlobalConfig } from './utils/config.js';
+import { checkHasTrustDialogAccepted, getGlobalConfig, getRemoteControlAtStartup, isAutoUpdaterDisabled, saveGlobalConfig, tryToSaveGlobalConfig } from './utils/config.js';
 import { seedEarlyInput, stopCapturingEarlyInput } from './utils/earlyInput.js';
 import { getInitialEffortSetting, parseEffortValue } from './utils/effort.js';
 import { getInitialFastModeSetting, isFastModeEnabled, prefetchFastModeStatus, resolveFastModeStatusFromCache } from './utils/fastMode.js';
@@ -1059,7 +1059,14 @@ async function run(): Promise<CommanderCommand> {
     if ((Array.isArray(pluginDir) && pluginDir.length) || (Array.isArray(pluginUrl) && pluginUrl.length)) {
       clearPluginCache('preAction: session plugin flags');
     }
-    runMigrations();
+    try {
+      runMigrations();
+    } catch (error) {
+      // The next start runs them again: which ones ran is saved last.
+      logForDebugging(`Migrations not finished, going on without: ${error}`, {
+        level: 'error'
+      });
+    }
     profileCheckpoint('preAction_after_migrations');
 
     // Load remote managed settings for enterprise customers (non-blocking)
@@ -2540,7 +2547,7 @@ async function run(): Promise<CommanderCommand> {
         resolveFastModeStatusFromCache();
       }
       if (bgRefreshThrottleMs > 0) {
-        saveGlobalConfig(current => ({
+        tryToSaveGlobalConfig(current => ({
           ...current,
           startupPrefetchedAt: Date.now()
         }));
@@ -3181,7 +3188,7 @@ async function run(): Promise<CommanderCommand> {
     // Increment numStartups synchronously — first-render readers like
     // shouldShowEffortCallout (via useState initializer) need the updated
     // value before setImmediate fires. Defer only telemetry.
-    saveGlobalConfig(current => ({
+    tryToSaveGlobalConfig(current => ({
       ...current,
       numStartups: (current.numStartups ?? 0) + 1
     }));

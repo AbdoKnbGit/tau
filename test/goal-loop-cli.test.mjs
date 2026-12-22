@@ -289,8 +289,29 @@ async function runSession(pty, { reply, drive, args = [], root: givenRoot }) {
   let raw = ''
   let lastOutputAt = Date.now()
   let exited = false
-  const screen = () => stripVTControlCharacters(raw).replace(/\s+/g, '')
-  const shows = text => screen().includes(text.replace(/\s+/g, ''))
+  // Letters that already stand where they belong are not drawn again: the raw
+  // output can lack some of a text that the terminal shows whole.
+  const { Terminal } = createRequire(import.meta.url)('@xterm/headless')
+  const view = new Terminal({ cols: 160, rows: 50, allowProposedApi: true })
+  const rows = () => {
+    const { active } = view.buffer
+    return Array.from({ length: active.length }, (_, row) =>
+      active.getLine(row).translateToString(true),
+    )
+  }
+  const visible = () => rows().join('')
+  // The prompt box, once it holds this text and no paste is on its way in:
+  // until then Enter is not taken. With no TERM, Windows draws a plain pointer.
+  const boxHolds = text => {
+    const drawn = rows()
+    const pointer = /^\s*│\s*[❯>]\s*/
+    const box = drawn.slice(drawn.findLastIndex(row => pointer.test(row))).join('')
+    return box.replace(pointer, '').startsWith(text) && !box.includes('Pasting text')
+  }
+  const shows = text =>
+    [stripVTControlCharacters(raw), visible()].some(drawn =>
+      drawn.replace(/\s+/g, '').includes(text.replace(/\s+/g, '')),
+    )
   const details = () =>
     JSON.stringify({
       failures,
@@ -322,7 +343,7 @@ async function runSession(pty, { reply, drive, args = [], root: givenRoot }) {
     async type(text, { settle = true } = {}) {
       if (settle) await this.settle()
       term.write(`\x1b[200~${text}\x1b[201~`)
-      await pause(500)
+      await waitFor(() => boxHolds(text), `"${text}" in the prompt box`, 45_000, details)
       term.write('\r')
     },
     async press(keys, { settle = true } = {}) {
@@ -353,6 +374,7 @@ async function runSession(pty, { reply, drive, args = [], root: givenRoot }) {
     )
     term.onData(value => {
       raw += value
+      view.write(value)
       lastOutputAt = Date.now()
     })
     term.onExit(() => {

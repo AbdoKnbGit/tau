@@ -300,6 +300,9 @@ export function parseMultipleKeypresses(
         const resynthesized = '\x1b' + token.value
         const mouse = parseMouseEvent(resynthesized)
         keys.push(mouse ?? parseKeypress(resynthesized))
+      } else if (/^[\t\r]+$/.test(token.value)) {
+        // Enter or Tab, pressed again while the machine was busy.
+        for (const key of token.value) keys.push(parseKeypress(key))
       } else {
         keys.push(parseKeypress(token.value))
       }
@@ -631,7 +634,24 @@ function parseMouseEvent(s: string): ParsedMouse | null {
   }
 }
 
-function parseKeypress(s: string = ''): ParsedKey {
+/**
+ * The keys that text read in one piece was typed with. Text has no place for
+ * Backspace or Ctrl+U: such a character was a key, pressed while the machine
+ * was busy, and so were Enters and Tabs at the end. Other line breaks and tabs
+ * are those of a paste, in a terminal that doesn't mark pastes. Backspaces in a
+ * row stay together, a text field takes them in one go.
+ */
+export function splitTypedKeys(text: string): string[] {
+  const parts =
+    // eslint-disable-next-line no-control-regex
+    text.match(/\x7f+|[\x00-\x08\x0b\x0c\x0e-\x1f]|[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g) ?? []
+  return parts.flatMap(part => {
+    const [, typed = part, last = ''] = /^([^\t\r\n]*)([\t\r]+)$/.exec(part) ?? []
+    return [typed, ...last].filter(Boolean)
+  })
+}
+
+export function parseKeypress(s: string = ''): ParsedKey {
   let parts
 
   const key: ParsedKey = {

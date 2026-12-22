@@ -163,6 +163,19 @@ async function runPastedPlanCommand(pty) {
   let term,
     raw = '',
     exited = false
+  const { Terminal } = createRequire(import.meta.url)('@xterm/headless')
+  const view = new Terminal({ cols: 140, rows: 45, allowProposedApi: true })
+  // The paste stands in the prompt box: until then Enter is not taken.
+  const isPasted = () => {
+    const { active } = view.buffer
+    const rows = Array.from({ length: active.length }, (_, row) =>
+      active.getLine(row).translateToString(true),
+    )
+    const box = rows
+      .slice(rows.findLastIndex((row) => /[❯>]\s\/plan\s/.test(row)))
+      .join('\n')
+    return box.includes(REQUEST) && !box.includes('Pasting text')
+  }
   const screen = () => stripVTControlCharacters(raw).replace(/\s+/g, '')
   const details = () =>
     JSON.stringify({
@@ -189,6 +202,7 @@ async function runPastedPlanCommand(pty) {
     )
     term.onData((value) => {
       raw += value
+      view.write(value)
     })
     term.onExit(() => {
       exited = true
@@ -198,7 +212,7 @@ async function runPastedPlanCommand(pty) {
     await pause(1500)
     // Bracketed paste, as a terminal sends pasted text with a line break.
     term.write(`\x1b[200~/plan\n${REQUEST}\x1b[201~`)
-    await pause(500)
+    await waitFor(isPasted, 'the paste in the prompt box', 45_000, details)
     term.write('\r')
     await waitFor(
       () => requests.some(isMain),

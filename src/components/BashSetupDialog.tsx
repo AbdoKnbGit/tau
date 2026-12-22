@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Box, Newline, Text } from '../ink.js'
-import { saveGlobalConfig } from '../utils/config.js'
+import { tryToSaveGlobalConfig } from '../utils/config.js'
 import {
   detectBash,
   resetBashAvailabilityCache,
@@ -41,7 +41,7 @@ export function BashSetupDialog({ initialStatus, onDone }: Props): React.ReactNo
   const why = describeReason(initialStatus)
 
   function persist(decision: Decision): void {
-    saveGlobalConfig(current => ({
+    tryToSaveGlobalConfig(current => ({
       ...current,
       bashSetupResponse: {
         decision,

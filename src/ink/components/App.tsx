@@ -1,4 +1,4 @@
-import React, { PureComponent, type ReactNode } from 'react';
+import React, { createRef, PureComponent, type ReactNode } from 'react';
 import { updateLastInteractionTime } from '../../bootstrap/state.js';
 import { logForDebugging } from '../../utils/debug.js';
 import { stopCapturingEarlyInput } from '../../utils/earlyInput.js';
@@ -8,7 +8,7 @@ import { logError } from '../../utils/log.js';
 import { EventEmitter } from '../events/emitter.js';
 import { InputEvent } from '../events/input-event.js';
 import { TerminalFocusEvent } from '../events/terminal-focus-event.js';
-import { INITIAL_STATE, type ParsedInput, type ParsedKey, type ParsedMouse, parseMultipleKeypresses, type TerminalResponse } from '../parse-keypress.js';
+import { INITIAL_STATE, type ParsedInput, type ParsedKey, type ParsedMouse, parseKeypress, parseMultipleKeypresses, type TerminalResponse } from '../parse-keypress.js';
 import reconciler from '../reconciler.js';
 import { finishSelection, hasSelection, type SelectionState, startSelection } from '../selection.js';
 import { isXtermJs, setXtversionName, supportsExtendedKeys } from '../terminal.js';
@@ -112,9 +112,19 @@ type Props = {
 // position tolerance allows for trackpad jitter between clicks.
 const MULTI_CLICK_TIMEOUT_MS = 500;
 const MULTI_CLICK_DISTANCE = 1;
+
+// Shorter than anyone takes to see a question and answer it.
+const UNSEEN_MS = 150;
 type State = {
   readonly error?: Error;
 };
+
+/** Draws nothing; what its updates are for, see {@link drawKeyChanges}. */
+class Nudge extends PureComponent {
+  override render() {
+    return null;
+  }
+}
 
 // Root component for all Ink apps
 // It renders stdin and stdout contexts, so that children can access them if needed
@@ -135,6 +145,25 @@ export default class App extends PureComponent<Props, State> {
   rawModeEnabledCount = 0;
   internal_eventEmitter = new EventEmitter();
   keyParseState = INITIAL_STATE;
+  nudge = createRef<Nudge>();
+
+  // What was read in one piece with the key being handled and is still to come.
+  waitingInput: ParsedInput[] = [];
+  typeKeys = (keys: string[]): void => {
+    this.waitingInput.unshift(...keys.map(key => parseKeypress(key)));
+  };
+
+  // Set while a key comes too early to answer the question that just came up.
+  unseenTimer: NodeJS.Timeout | null = null;
+  ignoreEarlyKeys = (): void => {
+    if (this.unseenTimer) clearTimeout(this.unseenTimer);
+    // Keys typed while the machine was busy are read once it is free, after the
+    // timer. The immediate comes after them.
+    const timer = setTimeout(() => setImmediate(() => {
+      if (this.unseenTimer === timer) this.unseenTimer = null;
+    }), UNSEEN_MS);
+    this.unseenTimer = timer;
+  };
   // Timer for flushing incomplete escape sequences
   incompleteEscapeTimer: NodeJS.Timeout | null = null;
   // Timeout durations for incomplete sequences (ms)
@@ -203,12 +232,15 @@ export default class App extends PureComponent<Props, State> {
           isRawModeSupported: this.isRawModeSupported(),
           internal_exitOnCtrlC: this.props.exitOnCtrlC,
           internal_eventEmitter: this.internal_eventEmitter,
-          internal_querier: this.querier
+          internal_querier: this.querier,
+          internal_typeKeys: this.typeKeys,
+          internal_ignoreEarlyKeys: this.ignoreEarlyKeys
         }}>
             <TerminalFocusProvider>
               <ClockProvider>
                 <CursorDeclarationContext.Provider value={this.props.onCursorDeclaration ?? (() => {})}>
                   {this.state.error ? <ErrorOverview error={this.state.error as Error} /> : this.props.children}
+                  <Nudge ref={this.nudge} />
                 </CursorDeclarationContext.Provider>
               </ClockProvider>
             </TerminalFocusProvider>
@@ -409,6 +441,10 @@ export default class App extends PureComponent<Props, State> {
       this.props.stdout.write(SHOW_CURSOR);
     }
     this.props.stdout.off('resize', this.probeCellGeometry);
+    if (this.unseenTimer) {
+      clearTimeout(this.unseenTimer);
+      this.unseenTimer = null;
+    }
     if (this.cellGeometryRecheck) {
       clearTimeout(this.cellGeometryRecheck);
       this.cellGeometryRecheck = null;
@@ -575,12 +611,13 @@ export default class App extends PureComponent<Props, State> {
     const [keys, newState] = parseMultipleKeypresses(this.keyParseState, input);
     this.keyParseState = newState;
 
-    // Process ALL keys in a SINGLE discreteUpdates call to prevent
-    // "Maximum update depth exceeded" error when many keys arrive at once
-    // (e.g., from paste operations or holding keys rapidly).
-    // This batches all state updates from handleInput and all useInput
-    // listeners together within one high-priority update context.
+    // Process ALL keys in a SINGLE discreteUpdates call: all state updates
+    // from handleInput and all useInput listeners share one high-priority
+    // update context, and what one key changed is drawn before the next.
     if (keys.length > 0) {
+      // A screen listens for keys from its effects, which run a moment after it
+      // is drawn. A key pressed at it can be read before that.
+      reconciler.flushPassiveEffects();
       reconciler.discreteUpdates(processKeysInBatch, this, keys, undefined, undefined);
     }
 
@@ -703,6 +740,21 @@ export default class App extends PureComponent<Props, State> {
   };
 }
 
+/**
+ * Draws what the last key changed, and what the effects of that asked for in
+ * turn, such as a new list of suggestions. React leaves the latter for later:
+ * an update at a key's priority takes it along. Left waiting key after key, it
+ * would look like an endless loop, and React would throw "Maximum update depth
+ * exceeded" at the 50th.
+ */
+function drawKeyChanges(app: App): void {
+  // @ts-expect-error flushSyncWork exists in react-reconciler but not in @types/react-reconciler
+  reconciler.flushSyncWork();
+  app.nudge.current?.forceUpdate();
+  // @ts-expect-error flushSyncWork exists in react-reconciler but not in @types/react-reconciler
+  reconciler.flushSyncWork();
+}
+
 // Helper to process all keys within a single discrete update context.
 // discreteUpdates expects (fn, a, b, c, d) -> fn(a, b, c, d)
 function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined, _unused2: undefined): void {
@@ -715,7 +767,8 @@ function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined,
   if (items.some(i => i.kind === 'key' || i.kind === 'mouse' && !((i.button & 0x20) !== 0 && (i.button & 0x03) === 3))) {
     updateLastInteractionTime();
   }
-  for (const item of items) {
+  app.waitingInput = [...items];
+  for (let item: ParsedInput | undefined; (item = app.waitingInput.shift());) {
     // Terminal responses (DECRPM, DA1, OSC replies, etc.) are not user
     // input — route them to the querier to resolve pending promises.
     if (item.kind === 'response') {
@@ -768,12 +821,25 @@ function processKeysInBatch(app: App, items: ParsedInput[], _unused1: undefined,
       app.handleSuspend();
       continue;
     }
+
+    const isWheel = item.name === 'wheelup' || item.name === 'wheeldown';
+    const saysNo = item.name === 'escape' || item.name === 'c' && item.ctrl;
+    if (app.unseenTimer && !isWheel && !saysNo) continue;
     app.handleInput(sequence);
     const event = new InputEvent(item);
+    const waiting = app.waitingInput.length;
     app.internal_eventEmitter.emit('input', event);
+    // A text field had it taken apart into the keys that come next.
+    if (app.waitingInput.length > waiting) continue;
 
     // Also dispatch through the DOM tree so onKeyDown handlers fire.
     app.props.dispatchKeyboardEvent(item);
+
+    // The next key's handlers go by what was last drawn, and the next key may
+    // be here already: a machine that fell behind reads several at once. On the
+    // old screen its letter would undo this one, and Enter would take the option
+    // the arrows had already left. The wheel's steps add up by themselves.
+    if (!isWheel) drawKeyChanges(app);
   }
 }
 

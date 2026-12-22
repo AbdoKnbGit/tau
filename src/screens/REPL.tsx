@@ -2174,11 +2174,9 @@ export function REPL({
         setMessages(prev => [...prev, createSystemMessage(goalNotice, 'suggestion')]);
       }
 
-      // Clear any active tool JSX
+      // Clear any active tool JSX. The prompt box was emptied when the command
+      // was entered: what it holds now is the user's next message.
       setToolJSX(null);
-
-      // Clear input to ensure no residual state
-      setInputValue('');
       logEvent('tengu_session_resumed', {
         entrypoint: entrypoint as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         success: true,
@@ -2315,6 +2313,23 @@ export function REPL({
 
   // Keep ref in sync so timer callbacks can read the current value
   focusedInputDialogRef.current = focusedInputDialog;
+
+  // Keys typed before a question can have been seen don't answer it. None
+  // shows behind the transcript, and the message selector opens with a key.
+  const {
+    internal_ignoreEarlyKeys
+  } = useStdin();
+  const shownDialog = screen === 'transcript' || focusedInputDialog === 'message-selector' ? undefined : focusedInputDialog;
+  const question = {
+    'tool-permission': toolUseConfirmQueue[0]?.toolUseID,
+    'sandbox-permission': sandboxPermissionRequestQueue[0]?.hostPattern,
+    prompt: promptQueue[0]?.request,
+    'worker-sandbox-permission': workerSandboxPermissions.queue[0]?.requestId,
+    elicitation: elicitation.queue[0]?.requestId
+  }[shownDialog as string];
+  useLayoutEffect(() => {
+    if (shownDialog) internal_ignoreEarlyKeys();
+  }, [shownDialog, question, internal_ignoreEarlyKeys]);
 
   // Immediately capture pause/resume when focusedInputDialog changes
   // This ensures accurate timing even under high system load, rather than

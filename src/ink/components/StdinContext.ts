@@ -26,6 +26,14 @@ export type Props = {
   /** Query the terminal and await responses (DECRQM, OSC 11, etc.).
    *  Null only in the never-reached default context value. */
   readonly internal_querier: TerminalQuerier | null
+
+  /** For a text field handed text that is several keys read in one piece:
+   *  has them handled one after the other instead. */
+  readonly internal_typeKeys: (keys: string[]) => void
+
+  /** For a question that comes up by itself: for a moment nobody can have seen
+   *  it, and what is typed until then is no answer. Escape and Ctrl+C count. */
+  readonly internal_ignoreEarlyKeys: () => void
 }
 
 /**
@@ -41,6 +49,8 @@ const StdinContext = createContext<Props>({
 
   internal_exitOnCtrlC: true,
   internal_querier: null,
+  internal_typeKeys() {},
+  internal_ignoreEarlyKeys() {},
 })
 
 // eslint-disable-next-line custom-rules/no-top-level-side-effects

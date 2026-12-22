@@ -608,18 +608,28 @@ export function useSelectNavigation<T>({
     return focusedOption?.type === 'input'
   }, [validatedFocusedValue, options])
 
+  // What onFocus was told and the parent has not handed back yet.
+  const toldRef = useRef<T[]>([])
+
   // Call onFocus with the validated value (what's actually displayed),
   // not the internal state value which may be stale if options changed.
   // Use ref to avoid re-running when callback reference changes.
   useEffect(() => {
-    if (validatedFocusedValue !== undefined) {
-      onFocusRef.current?.(validatedFocusedValue)
+    if (validatedFocusedValue !== undefined && onFocusRef.current) {
+      toldRef.current.push(validatedFocusedValue)
+      onFocusRef.current(validatedFocusedValue)
     }
   }, [validatedFocusedValue])
 
-  // Allow parent to programmatically set focus via focusValue prop
+  // Allow parent to programmatically set focus via focusValue prop. A parent
+  // that keeps the focus itself only hands back what onFocus told it, maybe
+  // after the next key. Following that would undo the key, and the two would
+  // go on correcting each other.
   useEffect(() => {
     if (focusValue !== undefined) {
+      const index = toldRef.current.lastIndexOf(focusValue)
+      toldRef.current.splice(0, index + 1)
+      if (index >= 0) return
       dispatch({
         type: 'set-focus',
         value: focusValue,

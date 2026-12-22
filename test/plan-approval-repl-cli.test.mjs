@@ -330,6 +330,23 @@ async function runApproval(pty, mode) {
   let term,
     raw = '',
     exited = false
+  const { Terminal } = createRequire(import.meta.url)('@xterm/headless')
+  const view = new Terminal({
+    cols: 140,
+    rows: 45,
+    allowProposedApi: true,
+    scrollback: 2000,
+  })
+  // What the terminal shows, without spaces: Tau sends a changed line without
+  // the letters it keeps. From row 0 on, that is with what scrolled away.
+  const shown = (from = view.buffer.active.baseY) =>
+    Array.from(
+      { length: view.buffer.active.length - from },
+      (_, row) =>
+        view.buffer.active.getLine(from + row)?.translateToString(true) ?? '',
+    )
+      .join('')
+      .replace(/\s+/g, '')
   const details = () =>
     JSON.stringify({
       phase,
@@ -369,6 +386,7 @@ async function runApproval(pty, mode) {
     )
     term.onData((value) => {
       raw += value
+      view.write(value)
     })
     term.onExit(() => {
       exited = true
@@ -390,7 +408,18 @@ async function runApproval(pty, mode) {
     assert.equal(readFileSync(oldPath, 'utf8'), plan)
     // Both configurations put the requested auto-accept option first. Clear
     // context is an explicit separate scenario, not inferred from a label.
-    term.write('1')
+    // The dialog takes no key in its first moment, which is long on a busy
+    // machine. Pressed again only while it still asks: later it would land in
+    // the prompt box behind it.
+    const asked = mainRequests().length
+    const isApproved = () => mainRequests().length > asked
+    for (let press = 0; press < 3 && !isApproved(); press++) {
+      await pause(1000)
+      if (shown().includes('auto-acceptedits')) term.write('1')
+      for (let waited = 0; waited < 10_000 && !isApproved(); waited += 50)
+        await pause(50)
+    }
+    await waitFor(isApproved, 'the approval', 45_000, details)
     const isAnswer = (row) =>
       row.type === 'assistant' &&
       row.message?.content?.some((block) => block.text === 'APPROVAL_CONTINUED')
@@ -402,10 +431,7 @@ async function runApproval(pty, mode) {
     const saved = (isRow) => allRows(config).filter(isRow)
     const answered = () => saved(isAnswer).length > 0
     const renamed = () => existsSync(join(plans, `${title}.md`))
-    const screenShowsRename = () =>
-      stripVTControlCharacters(raw)
-        .replace(/\s+/g, '')
-        .includes('Planrenamedto')
+    const screenShowsRename = () => shown(0).includes('Planrenamedto')
     let beforeNotice, settled
     if (idle) {
       await waitFor(answered, 'post-approval turn end', 45_000, details)
@@ -567,16 +593,15 @@ async function runApproval(pty, mode) {
         withoutCacheMarkers(planningRequest.tools),
         'clear-context approval keeps the tool list, so its first request can reuse the cached tools prefix',
       )
-    const screen = stripVTControlCharacters(raw)
-    // Like the checks above, ignore spacing: with NO_COLOR some gaps are drawn
-    // as cursor moves, which leave no space once escape codes are stripped.
-    assert.match(
-      screen.replace(/\s+/g, ''),
-      /Planrenamedto/,
-      'the user sees a one-line rename notice',
+    // Drawn less than 100 ms before the answer is saved, or on a busy machine after it.
+    await waitFor(
+      screenShowsRename,
+      'the one-line rename notice on screen',
+      30_000,
+      details,
     )
     assert.doesNotMatch(
-      screen,
+      stripVTControlCharacters(raw),
       /<system-reminder>/,
       'model-only reminder markup must not appear as a user prompt',
     )

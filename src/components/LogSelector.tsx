@@ -50,6 +50,7 @@ export type LogSelectorProps = {
   onCancel?: () => void;
   onSelect: (log: LogOption) => void;
   onLogsChanged?: () => void;
+  /** Asks for more sessions. Given only while there are more. */
   onLoadMore?: (count: number) => void;
   initialSearchQuery?: string;
   showAllProjects?: boolean;
@@ -145,7 +146,7 @@ function ResumeDivider() {
   return useIsInsideModal() ? null : <Box flexShrink={0}><Divider color="suggestion" /></Box>;
 }
 export function LogSelector(t0) {
-  const $ = _c(247);
+  const $ = _c(248);
   const {
     logs,
     maxHeight: t1,
@@ -1356,8 +1357,12 @@ export function LogSelector(t0) {
   } else {
     t69 = $[201];
   }
+  // Down on the last row waits there for the sessions still to come. A list
+  // with a filter, or one that fits on the screen, goes round.
+  const loadMoreAtEnd = searchQuery || tagFilter || branchFilterEnabled || displayedLogs.length <= visibleCount ? undefined : onLoadMore;
   let t70;
-  if ($[202] !== agenticSearchState.status || $[203] !== branchFilterEnabled || $[204] !== columns || $[205] !== displayedLogs || $[206] !== expandedGroupSessionIds || $[207] !== flatOptions || $[208] !== focusedLog || $[209] !== focusedNode?.id || $[210] !== handleFlatOptionsSelectFocus || $[211] !== handleRenameSubmit || $[212] !== handleTreeSelectFocus || $[213] !== isAgenticSearchOptionFocused || $[214] !== onCancel || $[215] !== onSelect || $[216] !== renameCursorOffset || $[217] !== renameValue || $[218] !== treeNodes || $[219] !== viewMode || $[220] !== visibleCount) {
+  if ($[202] !== agenticSearchState.status || $[203] !== branchFilterEnabled || $[204] !== columns || $[205] !== displayedLogs || $[206] !== expandedGroupSessionIds || $[207] !== flatOptions || $[208] !== focusedLog || $[209] !== focusedNode?.id || $[210] !== handleFlatOptionsSelectFocus || $[211] !== handleRenameSubmit || $[212] !== handleTreeSelectFocus || $[213] !== isAgenticSearchOptionFocused || $[214] !== onCancel || $[215] !== onSelect || $[216] !== renameCursorOffset || $[217] !== renameValue || $[218] !== treeNodes || $[219] !== viewMode || $[220] !== visibleCount || $[247] !== loadMoreAtEnd) {
+    const onDownFromLastItem = loadMoreAtEnd && (() => loadMoreAtEnd(visibleCount * 3));
     t70 = agenticSearchState.status === "searching" ? null : viewMode === "rename" && focusedLog ? <Box paddingLeft={2} flexDirection="column"><Text bold={true}>Rename session:</Text><Box paddingTop={1}><TextInput value={renameValue} onChange={setRenameValue} onSubmit={handleRenameSubmit} placeholder={getLogDisplayTitle(focusedLog, "Enter new session name")} columns={columns} cursorOffset={renameCursorOffset} onChangeCursorOffset={setRenameCursorOffset} showCursor={true} /></Box></Box> : isResumeWithRenameEnabled ? <TreeSelect nodes={treeNodes} onSelect={node_0 => {
       onSelect(node_0.value.log);
     }} onFocus={handleTreeSelectFocus} onCancel={onCancel} focusNodeId={focusedNode?.id} visibleOptionCount={visibleCount} layout="expanded" isDisabled={viewMode === "search" || isAgenticSearchOptionFocused} hideIndexes={false} isNodeExpanded={nodeId => {
@@ -1381,13 +1386,13 @@ export function LogSelector(t0) {
           return newSet;
         });
       }
-    }} onUpFromFirstItem={enterSearchMode} /> : <Select options={flatOptions} onChange={value_0 => {
+    }} onUpFromFirstItem={enterSearchMode} onDownFromLastItem={onDownFromLastItem} /> : <Select options={flatOptions} onChange={value_0 => {
       const itemIndex = parseInt(value_0, 10);
       const log_13 = displayedLogs[itemIndex];
       if (log_13) {
         onSelect(log_13);
       }
-    }} visibleOptionCount={visibleCount} onCancel={onCancel} onFocus={handleFlatOptionsSelectFocus} defaultFocusValue={focusedNode?.id.toString()} layout="expanded" isDisabled={viewMode === "search" || isAgenticSearchOptionFocused} onUpFromFirstItem={enterSearchMode} />;
+    }} visibleOptionCount={visibleCount} onCancel={onCancel} onFocus={handleFlatOptionsSelectFocus} defaultFocusValue={focusedNode?.id.toString()} layout="expanded" isDisabled={viewMode === "search" || isAgenticSearchOptionFocused} onUpFromFirstItem={enterSearchMode} onDownFromLastItem={onDownFromLastItem} />;
     $[202] = agenticSearchState.status;
     $[203] = branchFilterEnabled;
     $[204] = columns;
@@ -1407,6 +1412,7 @@ export function LogSelector(t0) {
     $[218] = treeNodes;
     $[219] = viewMode;
     $[220] = visibleCount;
+    $[247] = loadMoreAtEnd;
     $[221] = t70;
   } else {
     t70 = $[221];

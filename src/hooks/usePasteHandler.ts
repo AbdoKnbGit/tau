@@ -2,7 +2,8 @@ import { basename } from 'path'
 import React from 'react'
 import { logError } from 'src/utils/log.js'
 import { useDebounceCallback } from 'usehooks-ts'
-import type { InputEvent, Key } from '../ink.js'
+import { type InputEvent, type Key, useStdin } from '../ink.js'
+import { splitTypedKeys } from '../ink/parse-keypress.js'
 import { isClipboardImageSupported } from '../utils/clipboardImage.js'
 import {
   getImageFromClipboard,
@@ -52,6 +53,7 @@ export function usePasteHandler({
   // reads stale pasteState.timeoutId (null) and takes the onInput path. If
   // that key is Enter, it submits the old input and the paste is lost.
   const pastePendingRef = React.useRef(false)
+  const { internal_typeKeys } = useStdin()
 
   const isMacOS = React.useMemo(() => getPlatform() === 'macos', [])
   // Terminals send an empty bracketed paste when the clipboard holds
@@ -291,6 +293,15 @@ export function usePasteHandler({
           timeoutId: resetPasteTimeout(timeoutId),
         }
       })
+      return
+    }
+
+    // Keys typed while the machine was busy: handled one by one, each finds
+    // the screen up to date, and Enter reaches everyone who waits for it.
+    const typed = isFromPaste ? [] : splitTypedKeys(input)
+    if (typed.length > 1) {
+      event.stopImmediatePropagation()
+      internal_typeKeys(typed)
       return
     }
     onInput(input, key)

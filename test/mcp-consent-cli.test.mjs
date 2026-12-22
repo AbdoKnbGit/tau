@@ -40,7 +40,8 @@ await terminalTests(import.meta.url, {
         const screen = terminal.screen()
         assert.match(screen, /❯ 1\. Yes\s+2\. No/, screen)
         assert.doesNotMatch(screen, /don't ask again|bypass permissions for this session/, screen)
-        if (amount === '5') await terminal.press('\r', 800)
+        // Enter counts once the question has been up for a moment.
+        if (amount === '5') await terminal.pressUntil(/value: "6"|^(?![^]*1\. Yes)/, '\r')
       }
       // Escape turns the second one down.
       await terminal.press(ESCAPE)

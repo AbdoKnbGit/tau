@@ -2002,8 +2002,10 @@ function PromptInput({
       return;
     }
 
-    // Exit special modes when backspace/escape/delete/ctrl+u is pressed at cursor position 0
-    if (cursorOffset === 0 && (key.escape || key.backspace || key.delete || key.ctrl && char === 'u')) {
+    // Exit special modes when backspace/escape/delete/ctrl+u is pressed at cursor position 0.
+    // Several backspaces read in one piece count too, if there is less text than that to delete.
+    const backspaces = /^\x7f+$/.test(char) ? char.length : 0; // eslint-disable-line no-control-regex
+    if (cursorOffset === 0 && (key.escape || key.backspace || key.delete || key.ctrl && char === 'u') || backspaces > input.slice(0, cursorOffset).length) {
       onModeChange('prompt');
       setHelpOpen(false);
     }

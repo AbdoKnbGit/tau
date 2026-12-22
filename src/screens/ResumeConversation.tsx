@@ -103,6 +103,7 @@ export function ResumeConversation({
   } | null>(null);
   const [crossProjectCommand, setCrossProjectCommand] = React.useState<string | null>(null);
   const sessionLogResultRef = React.useRef<SessionLogResult | null>(null);
+  const [hasMore, setHasMore] = React.useState(false);
   // Mirror of logs.length so loadMoreLogs can compute value indices outside
   // the setLogs updater (keeping it pure per React's contract).
   const logCountRef = React.useRef(0);
@@ -128,17 +129,25 @@ export function ResumeConversation({
       sessionLogResultRef.current = result_0;
       logCountRef.current = result_0.logs.length;
       setLogs(result_0.logs);
+      setHasMore(isMoreToCome(result_0));
       setLoading(false);
     }).catch(error => {
       logError(error);
       setLoading(false);
     });
   }, [worktreePaths]);
+  // Every arrow key near the end asks for more. Asked again while the last
+  // answer is on its way, the same sessions would be listed twice.
+  const loadingMoreOf = React.useRef<SessionLogResult | null>(null);
   const loadMoreLogs = React.useCallback((count: number) => {
     const ref = sessionLogResultRef.current;
-    if (!ref || ref.nextIndex >= ref.allStatLogs.length) return;
+    if (!ref || ref === loadingMoreOf.current || !isMoreToCome(ref)) return;
+    loadingMoreOf.current = ref;
     void enrichLogs(ref.allStatLogs, ref.nextIndex, count).then(result_1 => {
+      if (ref !== sessionLogResultRef.current) return;
+      loadingMoreOf.current = null;
       ref.nextIndex = result_1.nextIndex;
+      setHasMore(isMoreToCome(ref));
       if (result_1.logs.length > 0) {
         // enrichLogs returns fresh unshared objects — safe to mutate in place.
         // Offset comes from logCountRef so the setLogs updater stays pure.
@@ -148,7 +157,7 @@ export function ResumeConversation({
         });
         setLogs(prev => prev.concat(result_1.logs));
         logCountRef.current += result_1.logs.length;
-      } else if (ref.nextIndex < ref.allStatLogs.length) {
+      } else if (isMoreToCome(ref)) {
         loadMoreLogs(count);
       }
     });
@@ -160,6 +169,7 @@ export function ResumeConversation({
       sessionLogResultRef.current = result_2;
       logCountRef.current = result_2.logs.length;
       setLogs(result_2.logs);
+      setHasMore(isMoreToCome(result_2));
     }).catch(error_0 => {
       logError(error_0);
     }).finally(() => {
@@ -312,7 +322,10 @@ export function ResumeConversation({
   if (filteredLogs.length === 0) {
     return <NoConversationsMessage />;
   }
-  return <LogSelector logs={filteredLogs} maxHeight={rows} onCancel={onCancel} onSelect={onSelect} onLogsChanged={isResumeWithRenameEnabled ? () => loadLogs(showAllProjects) : undefined} onLoadMore={loadMoreLogs} initialSearchQuery={initialSearchQuery} showAllProjects={showAllProjects} onToggleAllProjects={handleToggleAllProjects} onAgenticSearch={agenticSessionSearch} />;
+  return <LogSelector logs={filteredLogs} maxHeight={rows} onCancel={onCancel} onSelect={onSelect} onLogsChanged={isResumeWithRenameEnabled ? () => loadLogs(showAllProjects) : undefined} onLoadMore={hasMore ? loadMoreLogs : undefined} initialSearchQuery={initialSearchQuery} showAllProjects={showAllProjects} onToggleAllProjects={handleToggleAllProjects} onAgenticSearch={agenticSessionSearch} />;
+}
+function isMoreToCome(result: SessionLogResult): boolean {
+  return result.nextIndex < result.allStatLogs.length;
 }
 function NoConversationsMessage() {
   const $ = _c(2);

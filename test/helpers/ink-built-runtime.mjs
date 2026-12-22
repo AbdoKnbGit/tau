@@ -20,7 +20,7 @@ const INK_PATHS = [
 ]
 const INK_EXPORTS = [
   'StdinContext: StdinContext_default', 'EventEmitter', 'InputEvent',
-  'parseMultipleKeypresses', 'INITIAL_STATE', 'StaticKeybindingProvider',
+  'parseMultipleKeypresses', 'parseKeypress', 'INITIAL_STATE', 'StaticKeybindingProvider',
   'AppStoreContext', 'createStore', 'getDefaultAppState', 'TerminalSizeContext',
   'TerminalWriteProvider', 'createNode', 'FocusManager', 'reconciler: reconciler_default',
   'StylePool', 'CharPool', 'HyperlinkPool', 'createScreen', 'cellAt', 'Output',
@@ -28,6 +28,11 @@ const INK_EXPORTS = [
 ]
 
 export const KEYS = { up: '\x1b[A', down: '\x1b[B', enter: '\r', esc: '\x1b', space: ' ' }
+
+/** Draws nothing. Its update takes along what effects asked for, as App's own does after every key. */
+class Nudge extends React.Component {
+  render() { return null }
+}
 
 let loads = 0
 
@@ -86,9 +91,13 @@ export async function mount(runtime, element, { columns = 80, rows = 24 } = {}) 
   const links = new runtime.HyperlinkPool()
   const store = runtime.createStore(runtime.getDefaultAppState())
   const emitter = new runtime.EventEmitter()
+  const waiting = []
+  const nudge = React.createRef()
   const stdin = {
     stdin: process.stdin, setRawMode: noop, isRawModeSupported: true,
     internal_exitOnCtrlC: false, internal_eventEmitter: emitter, internal_querier: null,
+    internal_typeKeys: keys => { waiting.unshift(...keys.map(key => runtime.parseKeypress(key))) },
+    internal_ignoreEarlyKeys: noop,
   }
   let keyState = runtime.INITIAL_STATE
 
@@ -120,7 +129,7 @@ export async function mount(runtime, element, { columns = 80, rows = 24 } = {}) 
       h(runtime.TerminalSizeContext.Provider, { value: { columns, rows } },
         h(runtime.TerminalWriteProvider, { value: noop },
           h(runtime.AppStoreContext.Provider, { value: store },
-            h(runtime.StaticKeybindingProvider, null, element))))),
+            h(runtime.StaticKeybindingProvider, null, element, h(Nudge, { ref: nudge })))))),
     container, null, noop)
   await settle()
 
@@ -139,8 +148,14 @@ export async function mount(runtime, element, { columns = 80, rows = 24 } = {}) 
         next = rest
       }
       keyState = next
-      for (const key of keys.filter(k => k.kind === 'key')) {
-        reconciler.discreteUpdates(() => emitter.emit('input', new runtime.InputEvent(key)))
+      waiting.push(...keys.filter(k => k.kind === 'key'))
+      for (let key; (key = waiting.shift());) {
+        reconciler.discreteUpdates(() => {
+          emitter.emit('input', new runtime.InputEvent(key))
+          reconciler.flushSyncWork()
+          nudge.current?.forceUpdate()
+          reconciler.flushSyncWork()
+        })
         await settle()
       }
     },

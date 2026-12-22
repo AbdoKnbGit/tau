@@ -262,7 +262,9 @@ export async function openLab(name, { reply = () => 'done', settings = {}, state
         close() { if (!hasExited) term.kill() },
       }
       terminals.push(terminal)
-      const ready = isReady ?? replStartupReady(term)
+      // `isReady` is asked with the screen, once what a first start asks is answered.
+      const started = replStartupReady(term)
+      const ready = isReady ? output => { started(output); return isReady(screen()) } : started
       await waitFor(() => ready(raw), 'the prompt', 60_000, details)
       return terminal
     },

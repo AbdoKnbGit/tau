@@ -433,7 +433,9 @@ export class ModRuntime {
     this.pending.clear()
   }
   private releaseWorker(): void {
-    if (!this.pending.size && !this.cancellations.size && !this.handled.size && !this.lent.size)
+    // One being unloaded holds the process until it has ended (terminate()).
+    // Let go of here, by an action the unload cut off, Node could end first.
+    if (!this.dead && !this.pending.size && !this.cancellations.size && !this.handled.size && !this.lent.size)
       this.worker.unref()
   }
   async dispose(): Promise<void> {

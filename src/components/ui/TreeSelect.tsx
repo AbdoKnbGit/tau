@@ -100,6 +100,12 @@ export type TreeSelectProps<T> = {
    * If provided, navigation will not wrap to the last item.
    */
   readonly onUpFromFirstItem?: () => void;
+
+  /**
+   * Callback when user presses down from the last item.
+   * If provided, navigation will not wrap to the first item.
+   */
+  readonly onDownFromLastItem?: () => void;
 };
 
 /**
@@ -108,7 +114,7 @@ export type TreeSelectProps<T> = {
  * using the Select component.
  */
 export function TreeSelect(t0) {
-  const $ = _c(48);
+  const $ = _c(49);
   const {
     nodes,
     onSelect,
@@ -124,7 +130,8 @@ export function TreeSelect(t0) {
     onCollapse,
     getParentPrefix,
     getChildPrefix,
-    onUpFromFirstItem
+    onUpFromFirstItem,
+    onDownFromLastItem
   } = t0;
   const layout = t1 === undefined ? "expanded" : t1;
   const isDisabled = t2 === undefined ? false : t2;
@@ -361,8 +368,8 @@ export function TreeSelect(t0) {
   }
   const handleFocus = t12;
   let t13;
-  if ($[34] !== focusNodeId || $[35] !== handleChange || $[36] !== handleFocus || $[37] !== hideIndexes || $[38] !== isDisabled || $[39] !== layout || $[40] !== onCancel || $[41] !== onUpFromFirstItem || $[42] !== options || $[43] !== visibleOptionCount) {
-    t13 = <Select options={options} onChange={handleChange} onFocus={handleFocus} onCancel={onCancel} defaultFocusValue={focusNodeId} visibleOptionCount={visibleOptionCount} layout={layout} isDisabled={isDisabled} hideIndexes={hideIndexes} onUpFromFirstItem={onUpFromFirstItem} />;
+  if ($[34] !== focusNodeId || $[35] !== handleChange || $[36] !== handleFocus || $[37] !== hideIndexes || $[38] !== isDisabled || $[39] !== layout || $[40] !== onCancel || $[41] !== onUpFromFirstItem || $[42] !== options || $[43] !== visibleOptionCount || $[48] !== onDownFromLastItem) {
+    t13 = <Select options={options} onChange={handleChange} onFocus={handleFocus} onCancel={onCancel} defaultFocusValue={focusNodeId} visibleOptionCount={visibleOptionCount} layout={layout} isDisabled={isDisabled} hideIndexes={hideIndexes} onUpFromFirstItem={onUpFromFirstItem} onDownFromLastItem={onDownFromLastItem} />;
     $[34] = focusNodeId;
     $[35] = handleChange;
     $[36] = handleFocus;
@@ -373,6 +380,7 @@ export function TreeSelect(t0) {
     $[41] = onUpFromFirstItem;
     $[42] = options;
     $[43] = visibleOptionCount;
+    $[48] = onDownFromLastItem;
     $[44] = t13;
   } else {
     t13 = $[44];
