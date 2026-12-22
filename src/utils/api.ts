@@ -35,6 +35,7 @@ import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../tools/ExitPlanModeTool/constants.js'
 import { TASK_OUTPUT_TOOL_NAME } from '../tools/TaskOutputTool/constants.js'
 import { isDeferredTool } from '../tools/ToolSearchTool/prompt.js'
+import { hasToolDescriber, type WordingChange, wordTool } from './plugins/mods/heldAnswers.js'
 import type { Message } from '../types/message.js'
 import { isAgentSwarmsEnabled } from './agentSwarmsEnabled.js'
 import {
@@ -79,10 +80,12 @@ type BetaToolWithExtras = BetaTool & {
   eager_input_streaming?: boolean
   __tau_should_defer?: boolean
   __tau_advisory_fields?: readonly string[]
+  __tau_wording?: WordingChange
 }
 
-// Non-enumerable, so neither marker is ever serialized onto the wire.
-function markTauToolSchema<T extends object>(schema: T, tool: Tool): T {
+// Non-enumerable, so no marker is ever serialized onto the wire.
+function markTauToolSchema<T extends object>(schema: T, tool: Tool, wording?: WordingChange): T {
+  if (wording) Object.defineProperty(schema, '__tau_wording', { value: wording, enumerable: false, configurable: true })
   Object.defineProperty(schema, '__tau_should_defer', {
     value: isDeferredTool(tool),
     enumerable: false,
@@ -240,9 +243,13 @@ export async function toolToAPISchema(
     base.strict === true &&
     !!options.model &&
     modelSupportsStructuredOutputs(options.model)
+  // A loaded mod may word the tool its own way, held for the conversation.
+  const engine = base.description ?? ''
+  const worded = hasToolDescriber() ? (await wordTool(tool, engine)).description : engine
+  const wording = worded === engine ? undefined : { engine, worded }
   const schema: BetaToolWithExtras = {
     name: base.name,
-    description: base.description,
+    description: wording ? worded : base.description,
     input_schema: base.input_schema,
     ...(strict && { strict: true }),
     ...(base.eager_input_streaming && { eager_input_streaming: true }),
@@ -283,14 +290,14 @@ export async function toolToAPISchema(
         description: schema.description,
         input_schema: schema.input_schema,
         ...(schema.cache_control && { cache_control: schema.cache_control }),
-      }, tool)
+      }, tool, wording)
     }
   }
 
   // Note: We cast to BetaTool but the extra fields are still present at runtime
   // and will be serialized in the API request, even though they're not in the SDK's
   // BetaTool type definition. This is intentional for beta features.
-  return markTauToolSchema(schema, tool) as BetaTool
+  return markTauToolSchema(schema, tool, wording) as BetaTool
 }
 
 let loggedStrip = false

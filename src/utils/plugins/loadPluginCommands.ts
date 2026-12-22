@@ -18,7 +18,7 @@ import { getFsImplementation, isDuplicatePath } from '../fsOperations.js'
 import { executeShellCommandsInPrompt } from '../promptShellExecution.js'
 import { loadAllPluginsCacheOnly } from './pluginLoader.js'
 import {
-  loadPluginOptions,
+  pluginOptionValues,
   substitutePluginVariables,
   substituteUserConfigInContent,
 } from './pluginOptionsStorage.js'
@@ -333,7 +333,7 @@ function createPluginCommand(
         if (pluginManifest.userConfig) {
           finalContent = substituteUserConfigInContent(
             finalContent,
-            loadPluginOptions(sourceName),
+            pluginOptionValues(sourceName, pluginManifest.userConfig),
             pluginManifest.userConfig,
           )
         }

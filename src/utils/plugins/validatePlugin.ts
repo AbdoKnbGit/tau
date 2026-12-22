@@ -15,6 +15,7 @@ import {
   PluginManifestSchema,
   PluginMarketplaceEntrySchema,
   PluginMarketplaceSchema,
+  PluginUserConfigOptionSchema,
 } from './schemas.js'
 
 /**
@@ -241,6 +242,19 @@ export async function validatePluginManifest(
         })
       }
       toValidate = stripped
+    }
+  }
+
+  const userConfig = (toValidate as { userConfig?: unknown } | null)?.userConfig
+  if (userConfig && typeof userConfig === 'object') {
+    const known = PluginUserConfigOptionSchema().shape
+    for (const [option, fields] of Object.entries(userConfig)) {
+      for (const field of Object.keys(fields ?? {}).filter(name => !Object.hasOwn(known, name))) {
+        warnings.push({
+          path: `userConfig.${option}.${field}`,
+          message: `Unknown field '${field}'. Tau ignores it at load time.`,
+        })
+      }
     }
   }
 

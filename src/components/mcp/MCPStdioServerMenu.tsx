@@ -15,6 +15,7 @@ import { Byline } from '../design-system/Byline.js';
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { Spinner } from '../Spinner.js';
 import { CapabilitiesSection } from './CapabilitiesSection.js';
+import { ServerIssues } from './ServerIssues.js';
 import type { StdioServerInfo } from './types.js';
 import { handleReconnectError, handleReconnectResult } from './utils/reconnectHelpers.js';
 type Props = {
@@ -111,6 +112,8 @@ export function MCPStdioServerMenu({
                 <Text> connecting…</Text>
               </> : <Text>{color('error', theme)(figures.cross)} failed</Text>}
           </Box>
+
+          <ServerIssues client={server.client} />
 
           <Box>
             <Text bold>Command: </Text>

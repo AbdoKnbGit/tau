@@ -62,6 +62,7 @@ import {
   useSetAppState,
 } from '../../state/AppState.js'
 import { errorMessage } from '../../utils/errors.js'
+import { isShuttingDown } from '../../utils/gracefulShutdown.js'
 /* eslint-enable @typescript-eslint/no-require-imports */
 import { logMCPDebug, logMCPError } from '../../utils/log.js'
 import { enqueue } from '../../utils/messageQueueManager.js'
@@ -79,6 +80,7 @@ import {
   isChannelPermissionRelayEnabled,
 } from './channelPermissions.js'
 import { registerElicitationHandler } from './elicitationHandler.js'
+import { createRestartBudget, STDIO_GAVE_UP } from './restartBudget.js'
 import { armMcpReloadWait } from './launchBarrier.js'
 import {
   MCP_SOURCE_LOCAL_CONFIG,
@@ -97,6 +99,8 @@ import { excludeStalePluginClients } from './utils.js'
 const MAX_RECONNECT_ATTEMPTS = 5
 const INITIAL_BACKOFF_MS = 1000
 const MAX_BACKOFF_MS = 30000
+
+const stdioRestarts = createRestartBudget()
 
 /**
  * Create a unique key for a plugin error to enable deduplication
@@ -401,9 +405,17 @@ export function useManageMCPConnections(
               return
             }
 
-            // Handle automatic reconnection for remote transports
-            // Skip stdio (local process) and sdk (internal) - they don't support reconnection
-            if (configType !== 'stdio' && configType !== 'sdk') {
+            // A server the exit is closing must not be started again.
+            if (isShuttingDown()) return
+
+            // Handle automatic reconnection. A local server that stopped by
+            // itself is started again too, within a budget: until it is back
+            // it is pending, which keeps its tools listed and the model's tool
+            // block unchanged. Only sdk (internal) servers can't reconnect.
+            const canReconnect =
+              configType !== 'sdk' &&
+              (configType !== 'stdio' || stdioRestarts.take(cacheKey))
+            if (canReconnect) {
               const transportType = getTransportDisplayName(configType)
               logMCPDebug(
                 client.name,
@@ -560,6 +572,7 @@ export function useManageMCPConnections(
               updateServer({
                 ...client,
                 type: 'failed',
+                ...(configType === 'stdio' ? { error: STDIO_GAVE_UP } : {}),
                 expectedClient: client.client,
                 allowUnpublished: true,
                 isCurrent: () => !connectToServer.cache.has(cacheKey) && (!isCurrent || isCurrent(true)),
@@ -1148,6 +1161,7 @@ export function useManageMCPConnections(
       // Cancel any pending automatic reconnection attempt, so its result
       // cannot land on top of this one.
       cancelReconnect(serverName)
+      stdioRestarts.reset(getServerCacheKey(serverName, client.config))
 
       const result = await reconnectMcpServerImpl(serverName, client.config)
 
@@ -1221,6 +1235,8 @@ function getTransportDisplayName(type: string): string {
   switch (type) {
     case 'http':
       return 'HTTP'
+    case 'stdio':
+      return 'stdio'
     case 'ws':
     case 'ws-ide':
       return 'WebSocket'

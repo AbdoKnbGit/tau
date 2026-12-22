@@ -497,7 +497,7 @@ export function normalizeModTree(value: unknown): ModUiNode | null {
   return one(value)
 }
 
-const ELEMENTS = new Set(['Box', 'Text', 'Button', 'Link', 'Code', 'Markdown', 'Input', 'Select', 'Raster', 'Image', 'Client', 'engine'])
+const ELEMENTS = new Set(['Box', 'Text', 'Button', 'Link', 'Code', 'Markdown', 'Input', 'Select', 'Raster', 'Image', 'Client', 'Progress', 'engine'])
 /** What may sit inside a line of text: the terminal cannot put a block there. */
 const INLINE = new Set(['Text', 'Link', 'Button', 'Image', 'engine'])
 const LIMITS = { depth: 32, nodes: 20_000, text: 100_000, field: 10_000, href: 2_048, rasterCells: 262_144 }
@@ -624,6 +624,14 @@ export function validateModTree(value: unknown, options: { client?: boolean } = 
       case 'Markdown':
         if (typeof props.text !== 'string') throw new Error('a Markdown needs text')
         text += props.text.length
+        break
+      case 'Progress':
+        if (typeof props.label !== 'string' || !props.label.trim()) throw new Error('a Progress needs a label')
+        if (children.length) throw new Error('a Progress takes no children')
+        for (const field of ['value', 'max'])
+          if (props[field] !== undefined && props[field] !== null && typeof props[field] !== 'number')
+            throw new Error(`Progress ${field} is a number`)
+        if (props.valueText !== undefined && typeof props.valueText !== 'string') throw new Error('Progress valueText is a string')
         break
       case 'Input':
         if (typeof props.key !== 'string' || !props.key) throw new Error('an Input needs a key')

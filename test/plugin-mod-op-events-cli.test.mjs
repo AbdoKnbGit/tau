@@ -48,9 +48,10 @@ export function register(on) {
     try { await $.fs.write('${secret}.txt', 'leak') } catch (error) { await $.fs.write('denied.txt', error.message) }
     return { text: 'turn observed' }
   })
-  // The count at session.end: a tick's own write may still be in flight when
-  // a fast run exits, but this hook settles before the process does.
-  on('session.end', async ($, e, next) => { await $.fs.write('ticks.txt', String(ticks)); return next(e) })
+  // The count at session.end, in a file of its own: a tick's write under way
+  // when a fast run exits is cut off and leaves its file empty. This hook
+  // settles before the process ends.
+  on('session.end', async ($, e, next) => { await $.fs.write('ticks-at-end.txt', String(ticks)); return next(e) })
 }`)
   const requests = []
   const server = createServer(async (request, response) => {
@@ -87,7 +88,7 @@ export function register(on) {
     assert.equal(requests.length, 1)
     assert.equal(existsSync(join(project, `${secret}.txt`)), false, 'the guard must refuse the write')
     assert.equal(readFileSync(join(project, 'denied.txt'), 'utf8'), 'op-app: $.fs.write: secrets stay out of the workspace')
-    assert.ok(Number(readFileSync(join(project, 'ticks.txt'), 'utf8')) >= 1, 'the timer never fired')
+    assert.ok(Number(readFileSync(join(project, 'ticks-at-end.txt'), 'utf8')) >= 1, 'the timer never fired')
     const seen = JSON.parse(readFileSync(join(project, 'guard-seen.json'), 'utf8'))
     for (const event of ['session.start', 'turn.complete', 'clock.every', 'clock.after', 'fs.write', 'session.end'])
       assert.ok(seen.includes(event), `the glob observer missed ${event}: ${seen}`)

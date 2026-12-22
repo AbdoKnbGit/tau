@@ -155,10 +155,51 @@ test('a Client that throws draws one dimmed line and the plugin hears ui.fault; 
   assert.equal(read('fault-bad.json').reason, 'boom')
 })
 
+test('a Client is one however the hooks module reaches it: a tag off the elements, or a call', async () => {
+  await loadMod({
+    'register.tsx': BAND(`{[$.ui.resolve(e)].map(ui => <ui.Client key="tag" module="./part.tsx" props={{ label: 'tag' }} />)}
+      {Client({ key: 'call', module: './part.tsx', props: { label: 'call' } })}
+      {$.ui.resolve(e)['Client']({ key: 'member', module: './part.tsx', props: { label: 'member' } })}`),
+    'part.tsx': `export default (props, surface) => <surface.elements.Text>[{props.label}]</surface.elements.Text>`,
+  })
+  const view = await show()
+  for (const label of ['tag', 'call', 'member']) await view.waitFor(new RegExp(`\\[${label}\\]`))
+})
+
+test('a reload draws a changed Client file; an unchanged one keeps its state, and one that failed starts again', async () => {
+  const part = word => `export default function Part(props, surface) {
+  if (surface.state === undefined) { surface.setState({ keys: 0 }); surface.onKey(() => surface.setState({ keys: surface.state.keys + 1 })) }
+  return <surface.elements.Text>${word}:{String(surface.state?.keys ?? 0)};</surface.elements.Text>
+}`
+  const name = await loadMod({ 'register.tsx': BAND(`<Client key="part" module="./part.tsx" />`), 'part.tsx': part('one') })
+  const file = join(root, name, 'hooks/part.tsx')
+  const own = () => r.listModClients().filter(item => item.plugin === name)
+  const reload = async () => { r.clearAllCaches(); await r.startPluginMods(true); assert.deepEqual(r.getModWarnings(), []) }
+  const view = await show()
+  await view.waitFor(/one:0;/)
+  r.inputModClient(own()[0], 'key', { key: 'x' })
+  await view.waitFor(/one:1;/)
+  await reload()
+  r.inputModClient(own()[0], 'key', { key: 'x' })
+  await view.waitFor(/one:2;/)
+  write(file, part('two'))
+  await reload()
+  await view.waitFor(/two:0;/)
+  write(file, `export default () => { throw new Error('broken') }`)
+  await reload()
+  await view.waitFor(/broken/)
+  write(file, part('three'))
+  await reload()
+  await view.waitFor(/three:0;/)
+  assert.equal(own().length, 1)
+  view.close()
+  await until(() => own().length === 0, 'the region gone to end its instance')
+})
+
 test('a Client module is a string literal path to a file of the plugin, checked at load', async () => {
   await loadMod({ 'register.tsx': BAND(`<Client key="x" module={'./' + 'x.tsx'} />`) }, { allowWarnings: true })
-  assert.ok(r.getModWarnings().some(text => /A Client's module is a string literal path/.test(text)), r.getModWarnings().join('\n'))
+  assert.ok(r.getModWarnings().some(text => /a Client's module is a string literal path/.test(text)), r.getModWarnings().join('\n'))
   await r.stopPluginMods()
   await loadMod({ 'register.tsx': BAND(`<Client key="x" module="./missing.tsx" />`) }, { allowWarnings: true })
-  assert.ok(r.getModWarnings().some(text => /A Client's module names no file: \.\/missing\.tsx/.test(text)), r.getModWarnings().join('\n'))
+  assert.ok(r.getModWarnings().some(text => /a Client's module names no file: \.\/missing\.tsx/.test(text)), r.getModWarnings().join('\n'))
 })

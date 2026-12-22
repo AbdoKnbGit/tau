@@ -2,6 +2,7 @@ import type { Message } from '../../../types/message.js'
 import { countModSessionTurns, projectModSessionMessages } from './sessionMessages.js'
 import { dropAllQueuedModPrompts } from './promptQueue.js'
 import type { Tools, ToolUseContext } from '../../../Tool.js'
+import type { AppState } from '../../../state/AppState.js'
 import cloneDeep from 'lodash-es/cloneDeep.js'
 
 /** These callbacks belong to the session, not the hook that happens to call it. */
@@ -18,12 +19,15 @@ export type ModSessionBinding = {
   appendNotice?(text: string): void
   /** The prompt box as it stands; absent where the session draws none. */
   readPrompt?(): { text: string; cursor: number }
-  /** Puts text in the prompt box as the draft; false under a dialog. */
-  fillPrompt?(text: string, mode: 'replace' | 'append' | 'insert'): boolean
+  /** Puts text in the prompt box as the draft; false under a dialog. `caret`
+   * counts in the whole draft; by default it is past what went in. */
+  fillPrompt?(text: string, mode: 'replace' | 'append' | 'insert', plugin?: string, caret?: number): boolean
   /** Shows text as the prompt box's dim suggestion; false while it holds text. */
   suggestPrompt?(text: string): boolean
   /** The session's app state (its tasks, for `$.agent.list`). */
   getAppState?(): unknown
+  /** Changes it (a settings row, for `$.config.set`). */
+  setAppState?(update: (state: AppState) => AppState): void
   /** Whether a pane may take the keyboard now: the prompt holds it over an
    * empty composer, idle, with no dialog up. */
   canGiveKeyboard?(): boolean

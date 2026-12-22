@@ -10,6 +10,7 @@ import { getPowerModeFromSettings } from '../../utils/powerMode.js';
 import { getInitialSettings } from '../../utils/settings/settings.js';
 import { getSystemThemeName, type SystemTheme } from '../../utils/systemTheme.js';
 import { getTheme, normalizeThemeSetting, themeKeepsTerminalBackdrop, type ThemeName, type ThemeSetting } from '../../utils/theme.js';
+import { mountThemeWriter } from '../../utils/themeSetter.js';
 type ThemeContextValue = {
   /** The saved user preference. May be 'auto'. */
   themeSetting: ThemeSetting;
@@ -162,6 +163,7 @@ export function ThemeProvider({
     currentTheme,
     modeThemeTick
   }), [themeSetting, previewTheme, currentTheme, onThemeSave, modeThemeTick]);
+  useEffect(() => mountThemeWriter(value.setThemeSetting), [value.setThemeSetting]);
   // Color the content without constraining its layout. A viewport-sized height
   // here squeezes long transcripts and desynchronizes inline image placement.
   // AlternateScreen owns viewport sizing; main-screen content grows naturally.

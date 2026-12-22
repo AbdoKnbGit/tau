@@ -19,7 +19,6 @@ import {
 } from './sessionEnvironment.js'
 import { subprocessEnv } from './subprocessEnv.js'
 import { getPlatform } from './platform.js'
-import { windowsPathToPosixPath } from './windowsPaths.js'
 import { getHookGitBashPath, getHookPowerShellPath } from './hooks/shellResolution.js'
 import {
   loadPluginOptions,
@@ -129,6 +128,7 @@ import {
 import { execMcpToolHook } from './hooks/execMcpToolHook.js'
 import { stopHookWorkState } from './hooks/stopHookState.js'
 import { toolHookServer, stopFailureHookError } from './hooks/toolHookMetadata.js'
+import { fullMcpToolName } from '../services/mcp/toolGuard.js'
 import type { HookClassifierNote } from './hooks/classifierContext.js'
 import {
   defaultHookTimeoutMs,
@@ -960,22 +960,15 @@ async function execCommandHook(
     : json
 
   // --
-  // Windows bash path: hooks run via Git Bash (Cygwin), NOT cmd.exe.
+  // Windows bash path: hooks run via Git Bash, NOT cmd.exe. It reads
+  // C:/Users/foo as well as /c/Users/foo, and hooks get the first, as in
+  // Claude Code: the programs they start read it too, where Git Bash converts
+  // no path (inside code, or told not to), and it is the path their input has.
   //
-  // This means every path we put into env vars or substitute into the command
-  // string MUST be a POSIX path (/c/Users/foo), not a Windows path
-  // (C:\Users\foo or C:/Users/foo). Git Bash cannot resolve Windows paths.
-  //
-  // windowsPathToPosixPath() is pure-JS regex conversion (no cygpath shell-out):
-  // C:\Users\foo -> /c/Users/foo, UNC preserved, slashes flipped. Memoized
-  // (LRU-500) so repeated calls are cheap.
-  //
-  // PowerShell path: use native paths — skip the conversion entirely.
-  // PowerShell expects Windows paths on Windows (and native paths on
-  // Unix where pwsh is also available).
+  // PowerShell and exec form take native paths.
   const toHookPath =
     isWindows && !isPowerShell && !execForm
-      ? (p: string) => windowsPathToPosixPath(p)
+      ? (p: string) => p.replaceAll('\\', '/')
       : (p: string) => p
 
   // Set CLAUDE_PROJECT_DIR to the stable project root (not the worktree path).
@@ -1004,8 +997,8 @@ async function execCommandHook(
     }
     // Inline both ROOT and DATA substitution instead of calling
     // substitutePluginVariables(). That helper normalizes \ → / on Windows
-    // unconditionally — correct for bash (toHookPath already produced /c/...
-    // so it's a no-op) but wrong for PS where toHookPath is identity and we
+    // unconditionally — correct for bash (toHookPath already flipped them, so
+    // it's a no-op) but wrong for PS where toHookPath is identity and we
     // want native C:\... backslashes. Inlining also lets us use the function-
     // form .replace() so paths containing $ aren't mangled by $-pattern
     // interpretation (rare but possible: \\server\c$\plugin).
@@ -1029,7 +1022,7 @@ async function execCommandHook(
     : defaultHookTimeoutMs(hookEvent)
   let hookTimeoutMs = configuredHookTimeoutMs
 
-  // Build env vars — all paths go through toHookPath for Windows POSIX conversion
+  // Build env vars — all paths go through toHookPath
   const envVars: NodeJS.ProcessEnv = {
     ...subprocessEnv(),
     CLAUDE_PROJECT_DIR: toHookPath(projectDir),
@@ -3999,6 +3992,7 @@ export async function* executePreToolHooks<ToolInput>(
   if (!hasHookForEvent('PreToolUse', appState, sessionId)) {
     return
   }
+  const fullName = fullMcpToolName(toolName)
 
   logForDebugging(`executePreToolHooks called for tool: ${toolName}`, {
     level: 'verbose',
@@ -4008,7 +4002,7 @@ export async function* executePreToolHooks<ToolInput>(
     ...createBaseHookInput(permissionMode, undefined, toolUseContext),
     hook_event_name: 'PreToolUse',
     mcp_server: toolHookServer(toolName, toolUseContext),
-    tool_name: toolName,
+    tool_name: fullName,
     tool_input: toolInput,
     tool_use_id: toolUseID,
   }
@@ -4016,7 +4010,7 @@ export async function* executePreToolHooks<ToolInput>(
   yield* executeHooks({
     hookInput,
     toolUseID,
-    matchQuery: toolName,
+    matchQuery: fullName,
     signal,
     timeoutMs,
     toolUseContext,
@@ -4055,7 +4049,7 @@ export async function* executePostToolHooks<ToolInput, ToolResponse>(
     hook_event_name: 'PostToolUse',
     mcp_server: toolHookServer(toolName, toolUseContext),
     duration_ms: durationMs,
-    tool_name: toolName,
+    tool_name: fullMcpToolName(toolName),
     tool_input: toolInput,
     tool_response: toolResponse,
     tool_use_id: toolUseID,
@@ -4064,7 +4058,7 @@ export async function* executePostToolHooks<ToolInput, ToolResponse>(
   yield* executeHooks({
     hookInput,
     toolUseID,
-    matchQuery: toolName,
+    matchQuery: hookInput.tool_name,
     signal,
     timeoutMs,
     toolUseContext,
@@ -4096,7 +4090,10 @@ export async function* executePostToolBatchHooks(
     hookInput: {
       ...createBaseHookInput(permissionMode, undefined, toolUseContext),
       hook_event_name: 'PostToolBatch',
-      tool_calls: toolCalls,
+      tool_calls: toolCalls.map(call => ({
+        ...call,
+        tool_name: fullMcpToolName(call.tool_name),
+      })),
     },
     toolUseID: randomUUID(),
     signal,
@@ -4128,7 +4125,7 @@ export async function* executePostToolUseFailureHooks<ToolInput>(
     hook_event_name: 'PostToolUseFailure',
     mcp_server: toolHookServer(toolName, toolUseContext),
     duration_ms: durationMs,
-    tool_name: toolName,
+    tool_name: fullMcpToolName(toolName),
     tool_input: toolInput,
     tool_use_id: toolUseID,
     error,
@@ -4138,7 +4135,7 @@ export async function* executePostToolUseFailureHooks<ToolInput>(
   yield* executeHooks({
     hookInput,
     toolUseID,
-    matchQuery: toolName,
+    matchQuery: hookInput.tool_name,
     signal,
     timeoutMs,
     toolUseContext,
@@ -4165,7 +4162,7 @@ export async function* executePermissionDeniedHooks<ToolInput>(
     ...createBaseHookInput(permissionMode, undefined, toolUseContext),
     hook_event_name: 'PermissionDenied',
     mcp_server: toolHookServer(toolName, toolUseContext),
-    tool_name: toolName,
+    tool_name: fullMcpToolName(toolName),
     tool_input: toolInput,
     tool_use_id: toolUseID,
     reason,
@@ -4174,7 +4171,7 @@ export async function* executePermissionDeniedHooks<ToolInput>(
   yield* executeHooks({
     hookInput,
     toolUseID,
-    matchQuery: toolName,
+    matchQuery: hookInput.tool_name,
     signal,
     timeoutMs,
     toolUseContext,
@@ -4819,7 +4816,7 @@ export async function* executePermissionRequestHooks<ToolInput>(
     ...createBaseHookInput(permissionMode, undefined, toolUseContext),
     hook_event_name: 'PermissionRequest',
     mcp_server: toolHookServer(toolName, toolUseContext),
-    tool_name: toolName,
+    tool_name: fullMcpToolName(toolName),
     tool_input: toolInput,
     permission_suggestions: permissionSuggestions,
   }
@@ -4827,7 +4824,7 @@ export async function* executePermissionRequestHooks<ToolInput>(
   yield* executeHooks({
     hookInput,
     toolUseID,
-    matchQuery: toolName,
+    matchQuery: hookInput.tool_name,
     signal,
     timeoutMs,
     toolUseContext,

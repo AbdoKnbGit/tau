@@ -13,13 +13,14 @@ import { render } from '../../ink.js';
 import { KeybindingSetup } from '../../keybindings/KeybindingProviderSetup.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
 import { clearMcpClientConfig, clearServerTokensFromLocalStorage, getMcpClientConfig, readClientSecret, saveMcpClientSecret } from '../../services/mcp/auth.js';
-import { connectToServer, getMcpServerConnectionBatchSize } from '../../services/mcp/client.js';
+import { connectToServer, fetchToolsForClient, getMcpServerConnectionBatchSize } from '../../services/mcp/client.js';
+import { getDroppedMcpTools } from '../../services/mcp/toolGuard.js';
 import { addMcpConfig, getAllMcpConfigs, getMcpConfigByName, getMcpConfigsByScope, removeMcpConfig } from '../../services/mcp/config.js';
 import type { ConfigScope, ScopedMcpServerConfig } from '../../services/mcp/types.js';
 import { describeMcpConfigFilePath, ensureConfigScope, getScopeLabel } from '../../services/mcp/utils.js';
 import { AppStateProvider } from '../../state/AppState.js';
 import { getCurrentProjectConfig, getGlobalConfig, saveCurrentProjectConfig } from '../../utils/config.js';
-import { isFsInaccessible } from '../../utils/errors.js';
+import { errorMessage, isFsInaccessible } from '../../utils/errors.js';
 import { gracefulShutdown } from '../../utils/gracefulShutdown.js';
 import { safeParseJSON } from '../../utils/json.js';
 import { getPlatform } from '../../utils/platform.js';
@@ -28,11 +29,20 @@ async function checkMcpServerHealth(name: string, server: ScopedMcpServerConfig)
   try {
     const result = await connectToServer(name, server);
     if (result.type === 'connected') {
-      return '✓ Connected';
+      // Listing says what a connection alone does not: a tool no model API
+      // takes is left out, and a server whose tools never load is no use.
+      try {
+        await fetchToolsForClient(result);
+      } catch (error) {
+        return `! Connected, but its tools could not be listed — ${errorMessage(error)}`;
+      }
+      const dropped = getDroppedMcpTools(name);
+      return dropped.length === 0 ? '✓ Connected' : `✓ Connected (left out: ${dropped.map(tool => `${tool.name}, ${tool.reason}`).join('; ')})`;
     } else if (result.type === 'needs-auth') {
       return '! Needs authentication';
     } else {
-      return '✗ Failed to connect';
+      const reason = 'error' in result ? result.error : undefined;
+      return reason ? `✗ Failed to connect — ${reason}` : '✗ Failed to connect';
     }
   } catch (_error) {
     return '✗ Connection error';

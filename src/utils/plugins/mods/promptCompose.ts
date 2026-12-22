@@ -1,7 +1,8 @@
-import { getIsInteractive } from '../../../bootstrap/state.js'
 import type { PromptComposeSection, RenderedSystemPrompt } from '../../../constants/prompts.js'
 import type { Tools } from '../../../Tool.js'
+import { holdPromptAnswer } from './heldAnswers.js'
 import { dispatchModEvent, hasModEvent, type ModDispatchOptions } from './manager.js'
+import { sessionSurfaces } from './roster.js'
 
 type ModRecord = Record<string, any>
 
@@ -16,6 +17,8 @@ export type ModComposeContext = {
   dispatch?: ModDispatchOptions
   /** Raise the event even when no hook would see it (a mod's own call). */
   always?: boolean
+  /** Composed for nobody to send: asked afresh, and held for nobody. */
+  dry?: boolean
 }
 
 const sameSections = (a: readonly PromptComposeSection[], b: readonly PromptComposeSection[]) =>
@@ -25,6 +28,7 @@ const sameSections = (a: readonly PromptComposeSection[], b: readonly PromptComp
  * `prompt.compose`: the engine's sections through the mods' hooks. The
  * prompt sent is the engine's own array unless a hook changed a section;
  * then each side is joined as written, the cache boundary between them.
+ * An answer is held for the conversation (heldAnswers.ts).
  */
 export async function composeWithMods(
   rendered: RenderedSystemPrompt,
@@ -39,7 +43,7 @@ export async function composeWithMods(
     model,
     // Tau renders every model's prompt from its own composition.
     promptModel: model,
-    surfaces: Array.isArray(facts.surfaces) ? facts.surfaces.filter((item: unknown) => typeof item === 'string') : getIsInteractive() ? ['terminal'] : [],
+    surfaces: Array.isArray(facts.surfaces) ? facts.surfaces.filter((item: unknown) => typeof item === 'string') : sessionSurfaces(),
     tools: Array.isArray(facts.tools) ? facts.tools.filter((item: unknown) => typeof item === 'string') : names,
     outputStyle: facts.outputStyle !== undefined ? facts.outputStyle : rendered.outputStyle,
     traits: rendered.traits,
@@ -54,7 +58,10 @@ export async function composeWithMods(
       : await context.rerender(context.tools.filter(tool => wanted.has(tool.name)), String(e.model || context.model))
     return { sections: again.sections }
   }
-  const result = (await dispatchModEvent('prompt.compose', input, engine, context.signal, context.dispatch)) as ModRecord
+  const ask = () => dispatchModEvent('prompt.compose', input, engine, context.signal, context.dispatch)
+  // A phone that joins mid-conversation is no reason to ask again.
+  const { surfaces: _, ...lasting } = input
+  const result = (await (context.dry ? ask() : holdPromptAnswer(JSON.stringify([lasting, rendered.sections]), ask))) as ModRecord
   const sections: PromptComposeSection[] = (result.sections as ModRecord[]).map(item => ({
     id: String(item.id), text: String(item.text), scope: item.scope === 'shared' ? 'shared' : 'session',
   }))

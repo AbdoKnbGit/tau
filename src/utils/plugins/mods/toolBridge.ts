@@ -1,3 +1,4 @@
+import { fullMcpToolName } from '../../../services/mcp/toolGuard.js'
 import type { Tool, ToolUseContext } from '../../../Tool.js'
 import type { AssistantMessage } from '../../../types/message.js'
 import type { CanUseToolFn } from '../../../hooks/useCanUseTool.js'
@@ -142,7 +143,7 @@ export async function runModToolCall(
           'tool.call',
           {
             ...options.input,
-            tool: tool.name,
+            tool: fullMcpToolName(tool.name),
             tool_use_id: toolUseID,
             ...(context.agentId ? { agentId: context.agentId } : {}),
           },

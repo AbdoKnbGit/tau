@@ -3,7 +3,7 @@ import type { Dirent } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ConfigurableShortcutHint } from '../../components/ConfigurableShortcutHint.js';
 import { Byline } from '../../components/design-system/Byline.js';
 import { MCPRemoteServerMenu } from '../../components/mcp/MCPRemoteServerMenu.js';
@@ -12,6 +12,7 @@ import { MCPToolDetailView } from '../../components/mcp/MCPToolDetailView.js';
 import { MCPToolListView } from '../../components/mcp/MCPToolListView.js';
 import type { ClaudeAIServerInfo, HTTPServerInfo, SSEServerInfo, StdioServerInfo } from '../../components/mcp/types.js';
 import { SearchBox } from '../../components/SearchBox.js';
+import { usePluginErrors } from '../../hooks/usePluginErrors.js';
 import { useSearchInput } from '../../hooks/useSearchInput.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- useInput needed for raw search mode text input
@@ -31,14 +32,16 @@ import { logForDebugging } from '../../utils/debug.js';
 import { errorMessage, toError } from '../../utils/errors.js';
 import { logError } from '../../utils/log.js';
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js';
+import { isUnlistedPlugin } from '../../utils/plugins/dependencyResolver.js';
 import { loadInstalledPluginsV2 } from '../../utils/plugins/installedPluginsManager.js';
 import { getMarketplace } from '../../utils/plugins/marketplaceManager.js';
 import { isMcpbSource, loadMcpbFile, type McpbNeedsConfigResult, type UserConfigValues } from '../../utils/plugins/mcpbHandler.js';
+import { getModNotes, subscribeModIssues } from '../../utils/plugins/mods/issues.js';
 import { getPluginDataDirSize, pluginDataDirPath } from '../../utils/plugins/pluginDirectories.js';
 import { getFlaggedPlugins, markFlaggedPluginsSeen, removeFlaggedPlugin } from '../../utils/plugins/pluginFlagging.js';
 import { type PersistablePluginScope, parsePluginIdentifier } from '../../utils/plugins/pluginIdentifier.js';
 import { loadAllPlugins } from '../../utils/plugins/pluginLoader.js';
-import { loadPluginOptions, type PluginOptionSchema, savePluginOptions } from '../../utils/plugins/pluginOptionsStorage.js';
+import { type PluginOptionSchema, pluginOptionValues, savePluginOptions } from '../../utils/plugins/pluginOptionsStorage.js';
 import { isPluginBlockedByPolicy } from '../../utils/plugins/pluginPolicy.js';
 import { getPluginLastUsed } from '../../utils/plugins/usage.js';
 import { getPluginEditableScopes } from '../../utils/plugins/pluginStartupCheck.js';
@@ -232,9 +235,12 @@ function PluginComponentsDisplay({
           setLoading(false);
           return;
         }
-        const marketplaceData = await getMarketplace(marketplace);
-        // Find the plugin entry in the array
-        const pluginEntry = marketplaceData.plugins.find(p => p.name === parsePluginIdentifier(plugin.source).name);
+        // An entry adds hooks and servers to the plugin's own; one that runs
+        // from its own folder has no entry.
+        const pluginEntry: {
+          hooks?: unknown;
+          mcpServers?: unknown;
+        } | undefined = isUnlistedPlugin(plugin.source) ? {} : (await getMarketplace(marketplace)).plugins.find(p => p.name === parsePluginIdentifier(plugin.source).name);
         if (pluginEntry) {
           // Combine commands from both sources
           const commandPathList = [];
@@ -296,7 +302,7 @@ function PluginComponentsDisplay({
 
           // Combine hooks from both sources
           const hooksList = [];
-          if (plugin.hooksConfig) {
+          if (plugin.hooksConfig && Object.keys(plugin.hooksConfig).length > 0) {
             hooksList.push(Object.keys(plugin.hooksConfig));
           }
           if (pluginEntry.hooks) {
@@ -305,7 +311,7 @@ function PluginComponentsDisplay({
 
           // Combine MCP servers from both sources
           const mcpServersList = [];
-          if (plugin.mcpServers) {
+          if (plugin.mcpServers && Object.keys(plugin.mcpServers).length > 0) {
             mcpServersList.push(Object.keys(plugin.mcpServers));
           }
           if (pluginEntry.mcpServers) {
@@ -406,7 +412,8 @@ export function ManagePlugins({
   // App state for MCP access
   const mcpClients = useAppState(s => s.mcp.clients);
   const mcpTools = useAppState(s_0 => s_0.mcp.tools);
-  const pluginErrors = useAppState(s_1 => s_1.plugins.errors);
+  const pluginErrors = usePluginErrors();
+  const modNotes = useSyncExternalStore(subscribeModIssues, getModNotes);
   const flaggedPlugins = getFlaggedPlugins();
 
   // Search state
@@ -505,10 +512,12 @@ export function ManagePlugins({
   // Excludes confirm-project-uninstall (has its own confirm:no handler in
   // Confirmation context — letting this fire would create competing handlers)
   // and confirm-data-cleanup (uses raw useInput where n and escape are
-  // DIFFERENT actions: keep-data vs cancel).
+  // DIFFERENT actions: keep-data vs cancel). The options dialog cancels
+  // itself: an 'n' typed into it is a letter.
+  const isFillingOptions = viewState === 'configuring' || typeof viewState === 'object' && (viewState.type === 'plugin-options' || viewState.type === 'configuring-options');
   useKeybinding('confirm:no', handleBack, {
     context: 'Confirmation',
-    isActive: (viewState !== 'plugin-list' || !isSearchMode) && viewState !== 'confirm-project-uninstall' && !(typeof viewState === 'object' && viewState.type === 'confirm-data-cleanup')
+    isActive: !isFillingOptions && (viewState !== 'plugin-list' || !isSearchMode) && viewState !== 'confirm-project-uninstall' && !(typeof viewState === 'object' && viewState.type === 'confirm-data-cleanup')
   });
 
   // Helper to get MCP status
@@ -1293,6 +1302,7 @@ export function ManagePlugins({
     const pluginId_5 = selectedPlugin.plugin.source;
     const isEnabled_1 = (mergedSettings_1?.enabledPlugins?.[pluginId_5] ?? selectedPlugin.plugin.manifest.defaultEnabled) !== false;
     const isBuiltin_1 = selectedPlugin.marketplace === 'builtin';
+    const isInstalled = !isBuiltin_1 && !isUnlistedPlugin(pluginId_5);
     const menuItems: Array<{
       label: string;
       action: () => void;
@@ -1302,9 +1312,9 @@ export function ManagePlugins({
       action: () => void handleSingleOperation(isEnabled_1 ? 'disable' : 'enable')
     });
 
-    // Update/Uninstall options — not available for built-in plugins
+    // Update/Uninstall options — only for what was installed
     if (!isBuiltin_1) {
-      menuItems.push({
+      if (isInstalled) menuItems.push({
         label: selectedPlugin.pendingUpdate ? 'Unmark for update' : 'Mark for update',
         action: async () => {
           try {
@@ -1379,11 +1389,10 @@ export function ManagePlugins({
           }
         });
       }
-      menuItems.push({
+      if (isInstalled) menuItems.push({
         label: 'Update now',
         action: () => void handleSingleOperation('update')
-      });
-      menuItems.push({
+      }, {
         label: 'Uninstall',
         action: () => void handleSingleOperation('uninstall')
       });
@@ -1653,7 +1662,7 @@ export function ManagePlugins({
   // Configure options (from the Manage menu)
   if (typeof viewState === 'object' && viewState.type === 'configuring-options' && selectedPlugin) {
     const pluginId_11 = selectedPlugin.plugin.source;
-    return <PluginOptionsDialog title={`Configure ${selectedPlugin.plugin.name}`} subtitle="Plugin options" configSchema={viewState.schema} initialValues={loadPluginOptions(pluginId_11)} onSave={values => {
+    return <PluginOptionsDialog title={`Configure ${selectedPlugin.plugin.name}`} subtitle="Plugin options" configSchema={viewState.schema} initialValues={pluginOptionValues(pluginId_11, viewState.schema)} onSave={values => {
       try {
         savePluginOptions(pluginId_11, values, viewState.schema);
         clearAllCaches();
@@ -1817,7 +1826,7 @@ export function ManagePlugins({
           </Text>
           {filteredPluginErrors.map((error_3, i_0) => {
         const guidance = getErrorGuidance(error_3);
-        return <Box key={i_0} flexDirection="column" marginLeft={2}>
+        return <Box key={i_0} flexDirection="column" paddingLeft={2}>
                 <Text color="error">{formatErrorMessage(error_3)}</Text>
                 {guidance && <Text dimColor italic>
                     {figures.arrowRight} {guidance}
@@ -1871,6 +1880,7 @@ export function ManagePlugins({
 
         {/* Plugin errors */}
         {pluginErrorsSection}
+        {modNotes.filter(note => note.source === pluginId_13).map((note, noteIndex) => <Text key={noteIndex} dimColor>{note.text}</Text>)}
 
         {/* Menu */}
         <Box marginTop={1} flexDirection="column">

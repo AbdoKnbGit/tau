@@ -294,13 +294,67 @@ export function contractIssues(
   }))
 }
 
+/** The steps of a JSON pointer, `/properties/a~1b` or `#/$defs/A`. */
+export function pointerSteps(pointer: string): string[] {
+  return pointer
+    .split('/')
+    .slice(1)
+    .map(step => step.replace(/~1/g, '/').replace(/~0/g, '~'))
+}
+
+/** Something in a contract itself that JSON Schema does not allow. */
+export type SchemaProblem = {
+  path: string[]
+  message: string
+  /** `subschema`: a schema belongs there; `repeat`: a list has an entry twice. */
+  kind: 'keyword' | 'subschema' | 'repeat'
+}
+
+/**
+ * The first thing wrong with a contract itself, however deep, by the dialect
+ * it is written in. A dialect Tau does not ship is not judged.
+ */
+export function findSchemaProblem(
+  schema: Record<string, unknown>,
+): SchemaProblem | undefined {
+  if (schema.$schema !== undefined && typeof schema.$schema !== 'string') {
+    return { path: ['$schema'], message: 'must be string', kind: 'keyword' }
+  }
+  const { dialect, unrecognized } = dialectOf(schema)
+  if (unrecognized) return undefined
+  const ajv = getAjv(dialect)
+  try {
+    if (ajv.validateSchema(schema)) return undefined
+  } catch {
+    return undefined
+  }
+  // A wrong keyword fails whatever holds it as well: the deepest is the cause.
+  let cause: SchemaProblem | undefined
+  for (const { instancePath, keyword, params, message } of ajv.errors ?? []) {
+    const path = pointerSteps(instancePath)
+    if (cause && path.length <= cause.path.length) continue
+    const wanted = keyword === 'type' ? [params.type].flat() : []
+    cause = {
+      path,
+      message: message ?? keyword,
+      kind:
+        keyword === 'uniqueItems'
+          ? 'repeat'
+          : wanted.includes('object') && wanted.includes('boolean')
+            ? 'subschema'
+            : 'keyword',
+    }
+  }
+  return cause
+}
+
+/** Whether arguments can be checked against a contract at all. */
+export function isReadableContract(schema: Record<string, unknown>): boolean {
+  return getValidator(schema) !== null
+}
+
 function issuePath(error: ErrorObject): string[] {
-  const segments = error.instancePath
-    ? error.instancePath
-        .slice(1)
-        .split('/')
-        .map(segment => segment.replace(/~1/g, '/').replace(/~0/g, '~'))
-    : []
+  const segments = pointerSteps(error.instancePath)
   const params = (error.params ?? {}) as Record<string, unknown>
   const named =
     params.additionalProperty ??
@@ -369,13 +423,17 @@ export function checkMcpArguments(
 
   const validate = getValidator(schema)
   if (!validate) {
-    // The contract could not be compiled. Saying so is more useful than
-    // either silently dispatching or claiming the arguments were wrong.
-    return fail(
-      'unsupported_contract',
-      schema,
-      `${tool.name}'s input schema could not be compiled, so its arguments could not be checked and the call was not run.`,
-    )
+    // Not one this validator can read: a pattern in another language's regex,
+    // say, or a reference to nothing. The server reads its own contract and
+    // checks the call against it. Only a blind call, made without having seen
+    // it, is not sent on trust.
+    return options.blind
+      ? fail(
+          'unsupported_contract',
+          schema,
+          `${tool.name}'s input schema could not be compiled, so its arguments could not be checked and the call was not run.`,
+        )
+      : { ok: true }
   }
 
   if (!validate(record)) {

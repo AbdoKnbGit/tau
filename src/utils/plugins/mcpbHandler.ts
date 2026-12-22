@@ -35,9 +35,22 @@ export type UserConfigValues = Record<
 >
 
 /**
- * User configuration schema from DXT manifest
+ * User configuration schema from DXT manifest. A plugin's text option may
+ * also list the values it is picked from.
  */
-export type UserConfigSchema = Record<string, McpbUserConfigurationOption>
+export type UserConfigSchema = Record<
+  string,
+  McpbUserConfigurationOption & { options?: string[] }
+>
+
+/** Whether a field takes the value, as far as its `options` say. */
+export function isOfferedValue(
+  field: UserConfigSchema[string],
+  value: UserConfigValues[string],
+): boolean {
+  const { options } = field
+  return !options || [value].flat().every(item => options.includes(String(item)))
+}
 
 /**
  * Result of loading an MCPB file (success case)
@@ -303,15 +316,6 @@ export function saveMcpServerUserConfig(
       Object.keys(nonSensitive).length > 0 ||
       keysToScrubFromSettings.length > 0
     ) {
-      if (!settings.pluginConfigs) {
-        settings.pluginConfigs = {}
-      }
-      if (!settings.pluginConfigs[pluginId]) {
-        settings.pluginConfigs[pluginId] = {}
-      }
-      if (!settings.pluginConfigs[pluginId].mcpServers) {
-        settings.pluginConfigs[pluginId].mcpServers = {}
-      }
       // Build the scrub-via-undefined map. The UserConfigValues type doesn't
       // include undefined, but updateSettingsForSource's mergeWith customizer
       // needs explicit undefined to delete — cast is deliberate internal
@@ -320,11 +324,17 @@ export function saveMcpServerUserConfig(
       const scrubbed = Object.fromEntries(
         keysToScrubFromSettings.map(k => [k, undefined]),
       ) as Record<string, undefined>
-      settings.pluginConfigs[pluginId].mcpServers![serverName] = {
-        ...nonSensitive,
-        ...scrubbed,
-      } as UserConfigValues
-      const result = updateSettingsForSource('userSettings', settings)
+      // This entry alone: the settings read above hold every scope's, and a
+      // project's rules do not belong in the user's file.
+      const result = updateSettingsForSource('userSettings', {
+        pluginConfigs: {
+          [pluginId]: {
+            mcpServers: {
+              [serverName]: { ...nonSensitive, ...scrubbed } as UserConfigValues,
+            },
+          },
+        },
+      })
       if (result.error) {
         throw result.error
       }
@@ -394,6 +404,12 @@ export function validateUserConfig(
       typeof value !== 'string'
     ) {
       errors.push(`${fieldSchema.title || key} must be a path string`)
+    }
+
+    if (!isOfferedValue(fieldSchema, value)) {
+      errors.push(
+        `${fieldSchema.title || key} must be one of: ${fieldSchema.options!.join(', ')}`,
+      )
     }
 
     // Number range validation
@@ -866,10 +882,8 @@ async function finishMcpbLoad(
   const serverName = manifest.name
   const savedConfig = loadMcpServerUserConfig(pluginId, serverName)
   // A required setting with a default is already satisfied.
-  const userConfig = {
-    ...userConfigDefaults(schema, extractedPath),
-    ...(providedUserConfig || savedConfig),
-  }
+  const defaults = userConfigDefaults(schema, extractedPath)
+  const userConfig = { ...defaults, ...(providedUserConfig || savedConfig) }
   const validation = validateUserConfig(userConfig, schema)
 
   // Return needs-config if: forced (reconfiguration) OR validation failed
@@ -880,7 +894,7 @@ async function finishMcpbLoad(
       extractedPath,
       contentHash,
       configSchema: schema,
-      existingConfig: savedConfig || {},
+      existingConfig: { ...defaults, ...savedConfig },
       validationErrors: validation.valid ? [] : validation.errors,
     }
   }

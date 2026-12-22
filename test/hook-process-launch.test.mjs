@@ -149,8 +149,17 @@ test('quoted bare shell scripts still launch from directories with spaces', asyn
 test('skill root interpolation applies before the final shell command is built', async () => {
   const result = await run({ command: "printf '%s' '${CLAUDE_SKILL_DIR}'" }, 'PostToolUse', project)
   assert.equal(result.status, 0, result.stderr)
-  const expected = process.platform === 'win32' ? project.replace(/^([A-Z]):/i, (_, drive) => '/' + drive.toLowerCase()).replaceAll('\\', '/') : project
-  assert.equal(result.stdout, expected)
+  assert.equal(result.stdout, process.platform === 'win32' ? project.replaceAll('\\', '/') : project)
+})
+
+test('a shell hook gets its folders in a form the programs it starts read too', async () => {
+  writeFileSync(join(project, 'value.cjs'), 'module.exports = "found"')
+  const load = path => `MSYS_NO_PATHCONV=1 ${shellNode} -e "console.log(require('${path}/value.cjs'))"`
+  // In code nothing converts a path, nor, where it is told not to, as an argument.
+  for (const command of [load('${CLAUDE_SKILL_DIR}'), load('$CLAUDE_PROJECT_DIR'), `MSYS_NO_PATHCONV=1 ${shellNode} -p "require(process.argv[1])" "$CLAUDE_SKILL_DIR/value.cjs"`]) {
+    const result = await run({ command }, 'PostToolUse', project)
+    assert.equal(result.stdout.trim(), 'found', result.stderr)
+  }
 })
 
 test('exec hooks keep literal argv, JSON stdin, native roots and an environment file independently of shell choice', async () => {

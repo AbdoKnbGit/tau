@@ -3,6 +3,7 @@ import { realpath } from 'fs/promises'
 import { isWithinDirectory } from './pluginFiles.js'
 import { expandEnvVarsInString } from '../../services/mcp/envExpansion.js'
 import {
+  describeInvalidMcpServer,
   type McpServerConfig,
   McpServerConfigSchema,
   type ScopedMcpServerConfig,
@@ -25,7 +26,9 @@ import {
 import { getPluginDataDir } from './pluginDirectories.js'
 import {
   getPluginStorageId,
-  loadPluginOptions,
+  emptyOptionValues,
+  pluginOptionValues,
+  withOptionDefaults,
   substitutePluginVariables,
   substituteUserConfigVariables,
 } from './pluginOptionsStorage.js'
@@ -137,14 +140,36 @@ async function loadMcpServersFromMcpb(
   }
 }
 
+const loadErrors = new WeakMap<LoadedPlugin, readonly PluginError[]>()
+
+/** What loading this plugin's servers found wrong, for a caller that finds
+ * them already loaded (`plugin.mcpServers`). */
+export function getPluginMcpLoadErrors(
+  plugin: LoadedPlugin,
+): readonly PluginError[] {
+  return loadErrors.get(plugin) ?? []
+}
+
+/** Loads the MCP servers a plugin declares, reporting each one it cannot use. */
+export async function loadPluginMcpServers(
+  plugin: LoadedPlugin,
+  errors: PluginError[] = [],
+): Promise<Record<string, McpServerConfig> | undefined> {
+  const own: PluginError[] = []
+  const servers = await readPluginMcpServers(plugin, own)
+  loadErrors.set(plugin, own)
+  errors.push(...own)
+  return servers
+}
+
 /**
  * Load MCP servers from a plugin's manifest
  * This function loads MCP server configurations from various sources within the plugin
  * including manifest entries, .mcp.json files, and .mcpb files
  */
-export async function loadPluginMcpServers(
+async function readPluginMcpServers(
   plugin: LoadedPlugin,
-  errors: PluginError[] = [],
+  errors: PluginError[],
 ): Promise<Record<string, McpServerConfig> | undefined> {
   let servers: Record<string, McpServerConfig> = {}
   const allowFile = async (path: string) => {
@@ -157,8 +182,9 @@ export async function loadPluginMcpServers(
 
   // Check for .mcp.json in plugin directory first (lowest priority)
   const defaultMcpServers = await allowFile('.mcp.json') ? await loadMcpServersFromFile(
-    plugin.path,
+    plugin,
     '.mcp.json',
+    errors,
   ) : null
   if (defaultMcpServers) {
     servers = { ...servers, ...defaultMcpServers }
@@ -184,8 +210,9 @@ export async function loadPluginMcpServers(
       } else {
         // Path to JSON file
         const mcpServers = await loadMcpServersFromFile(
-          plugin.path,
+          plugin,
           mcpServersSpec,
+          errors,
         )
         if (mcpServers) {
           servers = { ...servers, ...mcpServers }
@@ -205,7 +232,7 @@ export async function loadPluginMcpServers(
                 return await loadMcpServersFromMcpb(plugin, spec, errors)
               }
               // Path to JSON file
-              return await loadMcpServersFromFile(plugin.path, spec)
+              return await loadMcpServersFromFile(plugin, spec, errors)
             }
             // Inline MCP server configs (sync)
             return spec
@@ -240,11 +267,21 @@ export async function loadPluginMcpServers(
  * and is specifically for plugin MCP configs
  */
 async function loadMcpServersFromFile(
-  pluginPath: string,
+  plugin: LoadedPlugin,
   relativePath: string,
+  errors: PluginError[],
 ): Promise<Record<string, McpServerConfig> | null> {
   const fs = getFsImplementation()
-  const filePath = join(pluginPath, relativePath)
+  const filePath = join(plugin.path, relativePath)
+  const report = (serverName: string, validationError: string) => {
+    errors.push({
+      type: 'mcp-config-invalid',
+      source: plugin.source,
+      plugin: plugin.name,
+      serverName,
+      validationError,
+    })
+  }
 
   let content: string
   try {
@@ -276,6 +313,9 @@ async function loadMcpServersFromFile(
           `Invalid MCP server config for ${name} in ${filePath}: ${result.error.message}`,
           { level: 'error' },
         )
+        // Beside bare servers, a plain value is a comment or a schema link.
+        if (parsed.mcpServers || (config && typeof config === 'object'))
+          report(name, describeInvalidMcpServer(config))
       }
     }
 
@@ -284,6 +324,7 @@ async function loadMcpServersFromFile(
     logForDebugging(`Failed to load MCP servers from ${filePath}: ${error}`, {
       level: 'error',
     })
+    report('(all)', `${relativePath} is not valid JSON: ${errorMessage(error)}`)
     return null
   }
 }
@@ -327,7 +368,10 @@ export function getUnconfiguredChannels(
     if (!channel.userConfig || Object.keys(channel.userConfig).length === 0) {
       continue
     }
-    const saved = loadMcpServerUserConfig(pluginId, channel.server) ?? {}
+    const saved = withOptionDefaults(
+      loadMcpServerUserConfig(pluginId, channel.server) ?? {},
+      channel.userConfig,
+    )
     const validation = validateUserConfig(saved, channel.userConfig)
     if (!validation.valid) {
       unconfigured.push({
@@ -341,23 +385,6 @@ export function getUnconfiguredChannels(
 }
 
 /**
- * Look up saved user config for a server, if this server is declared as a
- * channel in the plugin's manifest. Returns undefined for non-channel servers
- * or channels without a userConfig schema — resolvePluginMcpEnvironment will
- * then skip ${user_config.X} substitution for that server.
- */
-function loadChannelUserConfig(
-  plugin: LoadedPlugin,
-  serverName: string,
-): UserConfigValues | undefined {
-  const channel = plugin.manifest.channels?.find(c => c.server === serverName)
-  if (!channel?.userConfig) {
-    return undefined
-  }
-  return loadMcpServerUserConfig(plugin.repository, serverName) ?? undefined
-}
-
-/**
  * Add plugin scope to MCP server configs
  * This adds a prefix to server names to avoid conflicts between plugins
  */
@@ -366,6 +393,7 @@ export function addPluginScopeToServers(
   pluginName: string,
   pluginSource: string,
   projectScope = false,
+  pluginRoot?: string,
 ): Record<string, ScopedMcpServerConfig> {
   const scopedServers: Record<string, ScopedMcpServerConfig> = {}
 
@@ -376,6 +404,9 @@ export function addPluginScopeToServers(
       ...config,
       scope: projectScope ? 'project' : 'dynamic',
       pluginSource,
+      ...('headersHelper' in config && config.headersHelper
+        ? { pluginRoot }
+        : {}),
     }
     scopedServers[scopedName] = scoped
   }
@@ -440,6 +471,7 @@ export async function extractMcpServersFromPlugins(
         plugin.name,
         plugin.source,
         plugin.discoveryScope === 'project',
+        plugin.path,
       )
     }),
   )
@@ -466,20 +498,23 @@ function buildMcpUserConfig(
   plugin: LoadedPlugin,
   serverName: string,
 ): UserConfigValues | undefined {
-  // Gate on manifest.userConfig. loadPluginOptions always returns at least {}
-  // (it spreads two `?? {}` fallbacks), so without this guard topLevel is never
-  // undefined — the `!topLevel` check below is dead, we return {} for
-  // unconfigured plugins, and resolvePluginMcpEnvironment runs
-  // substituteUserConfigVariables against an empty map → throws on any
-  // ${user_config.X} ref. The manifest check also skips the unconditional
-  // keychain read (~50-100ms on macOS) for plugins that don't use options.
-  const topLevel = plugin.manifest.userConfig
-    ? loadPluginOptions(getPluginStorageId(plugin))
-    : undefined
-  const channelSpecific = loadChannelUserConfig(plugin, serverName)
-
-  if (!topLevel && !channelSpecific) return undefined
-  return { ...topLevel, ...channelSpecific }
+  // A manifest with no options at all takes none: the keychain is not read
+  // (~50-100ms on macOS), and a stray ${user_config.X} stays as written.
+  const own = plugin.manifest.userConfig
+  const channel = plugin.manifest.channels?.find(
+    c => c.server === serverName,
+  )?.userConfig
+  if (!own && !channel) return undefined
+  return {
+    ...emptyOptionValues(own),
+    ...emptyOptionValues(channel),
+    ...(own && pluginOptionValues(getPluginStorageId(plugin), own)),
+    ...(channel &&
+      withOptionDefaults(
+        loadMcpServerUserConfig(plugin.repository, serverName) ?? {},
+        channel,
+      )),
+  }
 }
 
 /**
@@ -566,6 +601,15 @@ export function resolvePluginMcpEnvironment(
           resolvedHeaders[key] = resolveValue(value)
         }
         remoteConfig.headers = resolvedHeaders
+      }
+
+      // A command: only the plugin's own folders are filled in here, and
+      // the rest is in its environment.
+      if (remoteConfig.headersHelper) {
+        remoteConfig.headersHelper = substitutePluginVariables(
+          remoteConfig.headersHelper,
+          plugin,
+        )
       }
 
       resolved = remoteConfig
@@ -655,5 +699,5 @@ export async function getPluginMcpServers(
   }
 
   // Add plugin scope
-  return addPluginScopeToServers(resolvedServers, plugin.name, plugin.source, plugin.discoveryScope === 'project')
+  return addPluginScopeToServers(resolvedServers, plugin.name, plugin.source, plugin.discoveryScope === 'project', plugin.path)
 }

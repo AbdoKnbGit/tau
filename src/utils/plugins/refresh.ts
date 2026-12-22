@@ -33,7 +33,8 @@ import { clearAllCaches } from './cacheUtils.js'
 import { getPluginCommands, getPluginSkills } from './loadPluginCommands.js'
 import { loadPluginHooks } from './loadPluginHooks.js'
 import { loadPluginLspServers } from './lspPluginIntegration.js'
-import { loadPluginMcpServers } from './mcpPluginIntegration.js'
+import { getPluginMcpLoadErrors, loadPluginMcpServers } from './mcpPluginIntegration.js'
+import { getModFailures } from './mods/issues.js'
 import { clearPluginCacheExclusions } from './orphanedPluginFilter.js'
 import { loadAllPlugins } from './pluginLoader.js'
 import { clearSessionPluginDownloads } from './sessionArchives.js'
@@ -110,7 +111,10 @@ export async function refreshActivePlugins(
   const [mcpCounts, lspCounts] = await Promise.all([
     Promise.all(
       enabled.map(async p => {
-        if (p.mcpServers) return Object.keys(p.mcpServers).length
+        if (p.mcpServers) {
+          errors.push(...getPluginMcpLoadErrors(p))
+          return Object.keys(p.mcpServers).length
+        }
         const servers = await loadPluginMcpServers(p, errors)
         if (servers) p.mcpServers = servers
         return servers ? Object.keys(servers).length : 0
@@ -197,7 +201,7 @@ export async function refreshActivePlugins(
     hook_count,
     mcp_count,
     lsp_count,
-    error_count: errors.length + (hook_load_failed ? 1 : 0),
+    error_count: errors.length + getModFailures().length + (hook_load_failed ? 1 : 0),
     agentDefinitions,
     pluginCommands,
   }

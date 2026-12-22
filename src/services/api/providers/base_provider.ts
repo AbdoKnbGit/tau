@@ -9,6 +9,7 @@
 import type { QuerySource } from '../../../constants/querySource.js'
 import type { OpenRouterReasoning } from '../../../lanes/openai-compat/openrouter_reasoning.js'
 import type { CodexReasoningState } from '../../../lanes/codex/reasoning.js'
+import type { WordingChange } from '../../../utils/plugins/mods/heldAnswers.js'
 
 export interface ProviderStreamResult {
   [Symbol.asyncIterator](): AsyncIterator<AnthropicStreamEvent>
@@ -237,6 +238,12 @@ export interface ProviderTool {
    * them too.
    */
   __tau_advisory_fields?: readonly string[]
+  /**
+   * Tau-internal, non-enumerable, only on a tool whose description a mod's
+   * `tool.describe` changed: a lane that words the tool itself applies the
+   * change to its own text (applyWordingChange).
+   */
+  __tau_wording?: WordingChange
 }
 
 // ─── Helper: Build a ProviderStreamResult from an async iterable ────

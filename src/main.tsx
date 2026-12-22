@@ -3903,6 +3903,7 @@ async function run(): Promise<CommanderCommand> {
       // REPL will inject hook messages when they resolve and await them before
       // the first API call so the model always sees hook context.
       const pendingHookMessages = hooksPromise && hookMessages.length === 0 ? hooksPromise : undefined;
+      if (pendingHookMessages) (await import('./utils/plugins/mods/modLoad.js')).trackModLoad(pendingHookMessages);
       profileCheckpoint('action_after_hooks');
       maybeActivateProactive(options);
       maybeActivateBrief(options);

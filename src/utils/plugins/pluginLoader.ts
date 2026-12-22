@@ -86,7 +86,7 @@ import { verifyAndDemote } from './dependencyResolver.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
 import { checkGitAvailable } from './gitAvailability.js'
 import { getInMemoryInstalledPlugins } from './installedPluginsManager.js'
-import { preparePluginHookFile, preparePluginManifestHooks, type PluginHookIssue } from './hookCompatibility.js'
+import { preparePluginHookFile, preparePluginManifest, type PluginHookIssue } from './hookCompatibility.js'
 import { copyDir, isWithinDirectory } from './pluginFiles.js'
 export { copyDir } from './pluginFiles.js'
 import { assignPluginHookOwners } from './hookOwnership.js'
@@ -1118,7 +1118,7 @@ export async function cachePlugin(
       const content = await readFile(manifestPath, { encoding: 'utf-8' })
       const parsed = jsonParse(content)
       const result = PluginManifestSchema().safeParse(
-        preparePluginManifestHooks(parsed, issue =>
+        preparePluginManifest(parsed, issue =>
           logForDebugging(`${manifestPath}: ${issue.path}: ${issue.message}`, { level: 'warn' }),
         ),
       )
@@ -1168,7 +1168,7 @@ export async function cachePlugin(
       })
       const parsed = jsonParse(content)
       const result = PluginManifestSchema().safeParse(
-        preparePluginManifestHooks(parsed, issue =>
+        preparePluginManifest(parsed, issue =>
           logForDebugging(`${legacyManifestPath}: ${issue.path}: ${issue.message}`, { level: 'warn' }),
         ),
       )
@@ -1314,7 +1314,7 @@ export async function loadPluginManifest(
 
     // Validate against the PluginManifest schema
     const result = PluginManifestSchema().safeParse(
-      preparePluginManifestHooks(parsedJson, onUnsupportedHook),
+      preparePluginManifest(parsedJson, onUnsupportedHook),
     )
 
     if (result.success) {
@@ -1574,6 +1574,16 @@ export async function createPluginFromPath(
   // This provides metadata about the plugin (name, version, etc.)
   const manifestPath = join(pluginPath, '.claude-plugin', 'plugin.json')
   const manifest = await loadPluginManifest(manifestPath, fallbackName, source, issue => {
+    if (issue.server !== undefined) {
+      errors.push({
+        type: 'mcp-config-invalid',
+        source,
+        plugin: fallbackName,
+        serverName: issue.server,
+        validationError: issue.message,
+      })
+      return
+    }
     errors.push({
       type: 'hook-load-failed',
       source,

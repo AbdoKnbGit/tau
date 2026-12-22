@@ -23,7 +23,8 @@ function connection(name, config, cleanup = async () => {}) {
 
 // Execute the actual hook body/handlers/reducer. Only React scheduling and external
 // services are substituted; cache and disposal use the shipped production bundle.
-function mountHook() {
+// A local server's restarts are spent unless `restart` answers for them.
+function mountHook({ restart } = {}) {
   let state = { authVersion: 0, settings: {}, plugins: { errors: [] },
     mcp: { clients: [], tools: [], commands: [], resources: {}, pluginReconnectKey: 0 } }
   const callbacks = []
@@ -34,13 +35,14 @@ function mountHook() {
   const require = path => {
     if (path === 'react') return { useRef: current => ({ current }), useCallback: fn => { callbacks.push(fn); return fn }, useEffect() {} }
     if (path.includes('AppState')) return { useAppState: select => select(state), useAppStateStore: () => ({ getState: () => state }), useSetAppState: () => setAppState }
-    if (path === './client.js') return { ...r, reconnectMcpServerImpl: async () => { reconnects++; throw new Error('unexpected reconnect') } }
+    if (path === './client.js') return { ...r, reconnectMcpServerImpl: async () => { reconnects++; if (restart) return restart(); throw new Error('unexpected reconnect') } }
+    if (path === './restartBudget.js') return { createRestartBudget: () => ({ take: () => !!restart, reset() {} }), STDIO_GAVE_UP: 'gave up' }
     if (path === './modSession.js') return r
     if (path === 'bun:bundle') return { feature: () => false }
     if (path.includes('notifications.js')) return { useNotifications: () => ({ addNotification() {} }) }
     if (path.includes('powerMode.js')) return { getPowerModeFromSettings: () => 'normal' }
     if (path.includes('mcpStringUtils')) return { getMcpPrefix: name => `mcp__${name}__` }
-    if (path === './readiness.js') return { ...deps, acknowledgeMcpPublication: name => acknowledgements.push(name) }
+    if (path === './readiness.js') return { settleMcpServer() {}, acknowledgeMcpPublication: name => acknowledgements.push(name) }
     if (path.endsWith('omit.js')) return { __esModule: true, default: (obj, key) => Object.fromEntries(Object.entries(obj).filter(([k]) => k !== key)) }
     if (path.endsWith('reject.js')) return { __esModule: true, default: (items, predicate) => items.filter(x => !predicate(x)) }
     return deps
@@ -128,6 +130,29 @@ test('R3 a current close still removes its tools and resources', async () => {
   assert.equal(hook.state().mcp.tools.length, 0)
   assert.equal(hook.state().mcp.resources[name], undefined)
   assert.equal(r.connectToServer.cache.get(key), undefined)
+})
+
+test('a local server that stopped keeps its tools listed until its restart publishes them again', async () => {
+  const name = `lifecycle_${++id}`
+  const config = { type: 'stdio', scope: 'local' }
+  const client = connection(name, config), next = connection(name, config)
+  const tools = [{ name: `mcp__${name}__a` }, { name: `mcp__${name}__b` }]
+  r.connectToServer.cache.set(r.getServerCacheKey(name, config), Promise.resolve(client))
+  const restarted = deferred()
+  const hook = mountHook({ restart: () => restarted.promise })
+  hook.publish({ client, tools, commands: [] })
+  hook.flush()
+  await client.client.onclose()
+  hook.flush()
+  assert.equal(hook.state().mcp.clients[0].type, 'pending')
+  assert.deepEqual(hook.state().mcp.tools, tools)
+  restarted.resolve({ client: next, tools, commands: [] })
+  await new Promise(done => setImmediate(done))
+  hook.flush()
+  assert.equal(hook.state().mcp.clients[0].type, 'connected')
+  assert.equal(hook.state().mcp.clients[0].client, next.client)
+  assert.deepEqual(hook.state().mcp.tools, tools)
+  assert.equal(hook.reconnects(), 1)
 })
 
 test('a mod publication guard permits its own completed disconnect cleanup', async () => {

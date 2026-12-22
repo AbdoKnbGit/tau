@@ -19,7 +19,6 @@ import {
   getOriginalCwd,
   getProjectRoot,
   getSessionId,
-  getIsInteractive,
 } from '../../../bootstrap/state.js'
 import {
   getSettings_DEPRECATED,
@@ -33,6 +32,7 @@ import type { ModHost, ModRecord } from './runtime.js'
 import type { ModToolRegistry, ModToolInfo } from './tools.js'
 import { abortModMainTurn, readModSessionMessages, readModSessionModel, readModSessionTurns } from './sessionState.js'
 import { MOD_API_VERSION } from './contracts.js'
+import { sessionSurfaces } from './roster.js'
 
 export type ModCommandSpec = {
   name: string
@@ -69,7 +69,9 @@ async function useStore<T>(
       signal.throwIfAborted()
       let compromised: Error | undefined
       const release = await lockfile.lock(directory, {
-        retries: { retries: 50, factor: 1, minTimeout: 20, maxTimeout: 50 },
+        // About 9 s: other sessions save too, and a busy machine can stand
+        // still while one of them has the lock.
+        retries: { retries: 300, factor: 1, minTimeout: 20, maxTimeout: 50, randomize: true },
         stale: 30_000,
         update: 10_000,
         onCompromised: (error: Error) => {
@@ -353,9 +355,9 @@ export function createModHost(context: ModHostContext): ModHost {
           tau: MACRO.VERSION,
         }
       case 'session.surfaces':
-        return getIsInteractive() ? ['terminal'] : []
+        return sessionSurfaces()
       case 'session.surface':
-        return getIsInteractive() ? 'terminal' : null
+        return sessionSurfaces()[0] ?? null
       case 'tool.register':
         if (!context.tools)
           throw new Error('Tool registration requires a bound plugin session')

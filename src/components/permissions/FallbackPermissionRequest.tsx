@@ -44,6 +44,8 @@ export function FallbackPermissionRequest(t0) {
     t1 = $[3];
   }
   const userFacingName = t1;
+  // Asked about on every call, so nothing here may answer for the next one.
+  const asksEachTime = toolUseConfirm.tool.requiresUserInteraction?.() === true;
   let t2;
   if ($[4] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = {
@@ -199,7 +201,7 @@ export function FallbackPermissionRequest(t0) {
   let result;
   if ($[16] !== userFacingName || $[58] !== sessionMode) {
     result = [t7];
-    if (showAlwaysAllowOptions) {
+    if (showAlwaysAllowOptions && !asksEachTime) {
       const t8 = <Text bold={true}>{userFacingName}</Text>;
       let t9;
       if ($[18] === Symbol.for("react.memo_cache_sentinel")) {
@@ -221,10 +223,12 @@ export function FallbackPermissionRequest(t0) {
       }
       result.push(t10);
     }
-    result.push({
-      ...getBypassPermissionsOption(sessionMode),
-      value: 'yes-bypass-permissions'
-    });
+    if (!asksEachTime) {
+      result.push({
+        ...getBypassPermissionsOption(sessionMode),
+        value: 'yes-bypass-permissions'
+      });
+    }
     let t8;
     if ($[21] === Symbol.for("react.memo_cache_sentinel")) {
       t8 = {
@@ -309,7 +313,7 @@ export function FallbackPermissionRequest(t0) {
   }
   let t15;
   if ($[39] !== t14) {
-    t15 = <Text dimColor={true}>{t14}</Text>;
+    t15 = <><Text dimColor={true}>{t14}</Text>{asksEachTime ? <Text dimColor={true}>This server wants a person to approve every call of this tool, in any mode.</Text> : null}</>;
     $[39] = t14;
     $[40] = t15;
   } else {

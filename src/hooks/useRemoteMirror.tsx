@@ -22,6 +22,7 @@ import {
   RemoteCancelledError,
   setInboundHandlers,
   setSnapshotProvider,
+  subscribeConnections,
   turnOn,
   type Snapshot,
 } from '../services/remote/lifecycle.js'
@@ -35,6 +36,8 @@ import {
   setInterruptHandler,
 } from '../services/remote/router.js'
 import { projectAll } from '../services/remote/transcript.js'
+import { isShuttingDown } from '../utils/gracefulShutdown.js'
+import { clientJoined, clientLeft } from '../utils/plugins/mods/roster.js'
 import { isBridgeSafeCommand, type Command } from '../commands.js'
 import type { Message } from '../types/message.js'
 
@@ -90,6 +93,17 @@ export function useRemoteMirror(
       setInboundHandlers(null)
     }
   }, [abortControllerRef])
+
+  // To the mods a phone is one more client of the session. At exit the
+  // listener closes first: those phones leave with the session (endRoster).
+  useEffect(
+    () =>
+      subscribeConnections(({ type, connection }) => {
+        if (type === 'joined') clientJoined(connection.id, 'mobile')
+        else if (type === 'left' && !isShuttingDown()) clientLeft(connection.id)
+      }),
+    [],
+  )
 
   const { addNotification } = useNotifications()
 

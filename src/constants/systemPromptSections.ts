@@ -6,6 +6,7 @@ import {
 } from '../bootstrap/state.js'
 // Dependency-light snapshot stores; neither imports prompt construction.
 import { resetSessionVolatileFreeze } from '../lanes/shared/volatile_freeze.js'
+import { dropModAnswers } from '../utils/plugins/mods/heldAnswers.js'
 import type { PromptSnapshotResetOptions } from '../lanes/openai-compat/openrouter_context.js'
 
 type ComputeFn = () => string | null | Promise<string | null>
@@ -78,4 +79,6 @@ export function clearSystemPromptSections(options?: PromptSnapshotResetOptions):
   // came from — otherwise a deliberate rebuild (/mode, /team-mode, post-compact)
   // recomputes the section and the lane still replays the pre-change bytes.
   resetSessionVolatileFreeze(options)
+  // A subagent's compaction (the scoped form) keeps the main conversation's.
+  if (!options?.preserveOtherMistralSessions) dropModAnswers()
 }

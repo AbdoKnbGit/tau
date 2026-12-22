@@ -5,6 +5,7 @@ import type { Tool } from '../../Tool.js'
 import { getAPIProvider } from '../../utils/model/providers.js'
 import { getPowerModeFromSettings } from '../../utils/powerMode.js'
 import { getInitialSettings } from '../../utils/settings/settings.js'
+import { modToolPlacement } from '../../utils/plugins/mods/heldAnswers.js'
 import { shouldDisableToolDeferralForProvider } from '../../utils/toolDeferralPolicy.js'
 import { isOrchestrator } from '../../services/peers/runtime.js'
 import { AGENT_TOOL_NAME } from '../AgentTool/constants.js'
@@ -64,11 +65,21 @@ export function isDeferredTool(tool: Tool): boolean {
   // other/dedicated provider receives eager schemas. The central policy also
   // keeps cheap client-native lanes eager for prefix-cache stability while
   // retaining server-native deferral, whose physical tool block stays fixed.
-  const powerMode = getPowerModeFromSettings(getInitialSettings())
-  if (shouldDisableToolDeferralForProvider(getAPIProvider(), powerMode)) {
-    return false
-  }
+  if (isDeferralOff()) return false
 
+  // A loaded mod's tool.describe may move a tool, all but the one that finds
+  // the others.
+  const moved = tool.name === TOOL_SEARCH_TOOL_NAME ? undefined : modToolPlacement(tool.name)
+  return moved ?? isDeferredByRule(tool)
+}
+
+/** Where the tool waits before a mod moves it, as its facts tell the mod. */
+export const isDeferredByEngine = (tool: Tool): boolean => !isDeferralOff() && isDeferredByRule(tool)
+
+const isDeferralOff = (): boolean =>
+  shouldDisableToolDeferralForProvider(getAPIProvider(), getPowerModeFromSettings(getInitialSettings()))
+
+function isDeferredByRule(tool: Tool): boolean {
   // Explicit opt-out via _meta['anthropic/alwaysLoad'] — tool appears in the
   // initial prompt with full schema. Checked first so MCP tools can opt out.
   if (tool.alwaysLoad === true) return false

@@ -7,6 +7,7 @@ import type { CanUseToolFn } from './hooks/useCanUseTool.js'
 import { withMessageDisplay } from './utils/hooks/messageDisplay.js'
 import { withModTurnLifecycle } from './utils/plugins/mods/lifecycle.js'
 import { hasModEvent } from './utils/plugins/mods/manager.js'
+import { keepResponseRow } from './utils/plugins/mods/rowAppend.js'
 import { streamModTurnStep } from './utils/plugins/mods/turnStep.js'
 import { FallbackTriggeredError } from './services/api/withRetry.js'
 import {
@@ -1068,6 +1069,18 @@ async function* queryLoop(
                   toolUseContext,
                 )
               }
+            }
+            if (
+              message.type === 'assistant' &&
+              !message.isApiErrorMessage &&
+              isConversationQuerySource(querySource) &&
+              hasModEvent('session.append')
+            ) {
+              await keepResponseRow(
+                message,
+                toolUseContext.agentId,
+                toolUseContext.abortController.signal,
+              )
             }
             // Backfill tool_use inputs on a cloned message before yield so
             // SDK stream output and transcript serialization see legacy/derived

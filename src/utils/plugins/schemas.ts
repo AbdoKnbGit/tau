@@ -610,9 +610,10 @@ const PluginManifestMcpServerSchema = lazySchema(() =>
  * Used by both the top-level manifest.userConfig and the per-channel
  * channels[].userConfig (assistant-mode channels).
  */
-const PluginUserConfigOptionSchema = lazySchema(() =>
-  z
-    .object({
+export const PluginUserConfigOptionSchema = lazySchema(() =>
+  // A field this version does not know is left out, not refused: a plugin
+  // written for a newer one still loads. `plugin validate` names it.
+  z.object({
       type: z
         .enum(['string', 'number', 'boolean', 'directory', 'file'])
         .describe('Type of the configuration value'),
@@ -642,8 +643,14 @@ const PluginUserConfigOptionSchema = lazySchema(() =>
         ),
       min: z.number().optional().describe('Minimum value (number type only)'),
       max: z.number().optional().describe('Maximum value (number type only)'),
-    })
-    .strict(),
+      options: z
+        .array(z.string())
+        .min(1)
+        .optional()
+        .describe(
+          'For string type: the values it is picked from. A stored value outside them counts as not set',
+        ),
+    }),
 )
 
 /**

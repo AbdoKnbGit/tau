@@ -18,6 +18,7 @@ import { useExitOnCtrlCDWithKeybindings } from '../hooks/useExitOnCtrlCDWithKeyb
 import { Box, Text } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { useAppState } from '../state/AppState.js';
+import { usePluginErrors } from '../hooks/usePluginErrors.js';
 import { getPluginErrorMessage } from '../types/plugin.js';
 import { getGcsDistTags, getNpmDistTags, type NpmDistTags } from '../utils/autoUpdater.js';
 import { type ContextWarnings, checkContextWarnings } from '../utils/doctorContextWarnings.js';
@@ -105,7 +106,7 @@ export function Doctor(t0) {
   const agentDefinitions = useAppState(_temp);
   const mcpTools = useAppState(_temp2);
   const toolPermissionContext = useAppState(_temp3);
-  const pluginsErrors = useAppState(_temp4);
+  const pluginsErrors = usePluginErrors();
   useExitOnCtrlCDWithKeybindings();
   let t1;
   if ($[0] !== mcpTools) {
@@ -559,9 +560,6 @@ function _temp5() {
     latest: null,
     stable: null
   };
-}
-function _temp4(s_2) {
-  return s_2.plugins.errors;
 }
 function _temp3(s_1) {
   return s_1.toolPermissionContext;

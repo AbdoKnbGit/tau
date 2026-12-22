@@ -44,6 +44,8 @@ const control = (kind, value) => {
   if (kind === 'busy') { busy += value; updateAlive(); }
   else if (kind === 'debug') parentPort.postMessage({ type: 'debug', text: String(value).slice(0, 4000) });
   else if (kind === 'cancel') parentPort.postMessage({ type: 'cancel', id: value });
+  else if (kind === 'hook') parentPort.postMessage({ type: 'hook', hook: JSON.parse(value) });
+  else if (kind === 'hookCatch') parentPort.postMessage({ type: 'hookCatch', index: value });
   else if (kind === 'chunk') parentPort.postMessage({ type: 'chunk', ...JSON.parse(value) });
 };
 // What the realm's web APIs ask of Node (realmPrelude.ts). Each helper takes
@@ -131,7 +133,7 @@ const api = new vm.Script(
     // anything a handler returns or assigns to JSON.stringify/JSON.parse.
     const parse = JSON.parse, stringify = JSON.stringify, create = Object.create;
     const hasOwn = Object.hasOwn;
-    let registering = true;
+    let registering = true, unserved = [];
     const freeze = value => {
       if (value && typeof value === 'object' && !Object.isFrozen(value)) {
         Object.freeze(value);
@@ -238,7 +240,7 @@ const api = new vm.Script(
     const ELEMENTS = Object.freeze({
       Box: element('Box'), Text: element('Text'), Button: element('Button'), Link: element('Link'),
       Code: element('Code'), Markdown: element('Markdown'), Input: element('Input'), Select: element('Select'),
-      Raster: element('Raster'), Image: element('Image'), Client: element('Client'),
+      Raster: element('Raster'), Image: element('Image'), Client: element('Client'), Progress: element('Progress'),
       Svg: props => flatten([props && typeof props === 'object' ? props.children : undefined], []),
     });
     const h = (type, props, ...children) => {
@@ -400,13 +402,23 @@ const api = new vm.Script(
         throw new Error('update could not write: the value kept changing under it');
       },
     });
+    // Hooks join while register() runs, and while a session.start hook does
+    // (starting): those are told to the host one by one, in order.
+    let starting = 0;
     function on(event, matcher, handler) {
-      if (!registering) throw new Error('on() may only be called during register()');
+      if (!registering && !starting) throw new Error('on() may only be called during register() or a session.start hook');
       if (typeof matcher === 'function') { handler = matcher; matcher = undefined; }
       if (typeof event !== 'string' || typeof handler !== 'function') throw new Error('Invalid mod registration');
+      const late = !registering, index = hooks.length;
       const hook = { event, matcher, handler };
+      // The host counts the same hooks: one it cannot be told of is not kept.
+      if (late) control('hook', encode({ event, matcher, hasCatch: false }));
       hooks.push(hook);
-      return { catch(fn) { if (!registering || typeof fn !== 'function') throw new Error('Invalid catch handler'); hook.catch = fn; } };
+      return { catch(fn) {
+        if ((late ? !starting : !registering) || typeof fn !== 'function') throw new Error('Invalid catch handler');
+        hook.catch = fn;
+        if (late) control('hookCatch', index);
+      } };
     }
     function load(id) {
       if (id === 'claude-code') return LIBRARY;
@@ -426,6 +438,17 @@ const api = new vm.Script(
     // and element-table helpers, and this plugin's identity.
     const buildApi = (plugin, methods, invoke, check) => {
       const api = { plugin: freeze(read(plugin)) };
+      // Calls the module makes that Tau does not serve: they reject when made,
+      // which its author can catch, and the rest of the module works.
+      for (const method of unserved) {
+        const [namespace, name] = method.split('.');
+        api[namespace] ??= {};
+        api[namespace][name] = () => {
+          const error = new Error('Tau does not yet serve $.' + method);
+          // One that streams is read with for await: the same refusal there.
+          return Object.assign(Promise.reject(error), { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(error) }) });
+        };
+      }
       for (const method of read(methods)) {
         const [namespace, name] = method.split('.');
         api[namespace] ??= {};
@@ -544,7 +567,8 @@ const api = new vm.Script(
     };
     return {
       install(id, imports, factory) { factories[id] = { imports: read(imports), factory }; },
-      async initialize(entry, options) {
+      async initialize(entry, options, missing) {
+        unserved = read(missing);
         const module = load(entry);
         if (typeof module.register !== 'function') throw new Error('Mod must export register(on, options)');
         await module.register(on, freeze(read(options)));
@@ -645,6 +669,7 @@ const api = new vm.Script(
           ...(meta.error ? { error: freeze(meta.error) } : {}),
           budget: Object.freeze({ ms: meta.budget, get remainingMs() { return Math.max(0, budget.deadline - (budget.waiting ? budget.paused : Date.now())); } }),
         });
+        if (meta.event === 'session.start') starting++;
         try {
           let produced = (meta.error ? hook.catch : hook.handler)(freeze(api), input, Object.freeze(next));
           let result;
@@ -682,7 +707,10 @@ const api = new vm.Script(
           while (kept.length > 3) for (const id of kept.shift()) handlerFns.delete(id);
           siteHandlers.set(site, kept);
           return encodeResult(true, tree);
-        } finally { signals.delete(invocation); budgets.delete(invocation); active.delete(invocation); traces.delete(invocation); builtNouns.delete(invocation); }
+        } finally {
+          if (meta.event === 'session.start') starting--;
+          signals.delete(invocation); budgets.delete(invocation); active.delete(invocation); traces.delete(invocation); builtNouns.delete(invocation);
+        }
       },
       abort(invocation) {
         const cancel = signals.get(invocation);
@@ -775,7 +803,7 @@ parentPort.on('message', message => {
     new vm.Script('__install(' + JSON.stringify(id) + ',' + JSON.stringify(JSON.stringify(file.imports)) + ', function(exports, require, module) {\n' + file.code + '\n});', { filename: id }).runInContext(context, { timeout: 1000 });
     delete context.__install;
   }
-  const hooks = JSON.parse(await api.initialize(workerData.compiled.entry, JSON.stringify(workerData.options)));
+  const hooks = JSON.parse(await api.initialize(workerData.compiled.entry, JSON.stringify(workerData.options), JSON.stringify(workerData.unserved)));
   parentPort.postMessage({ type: 'ready', hooks, token: api.token });
 })().catch(error => parentPort.postMessage({ type: 'failed', error: String(error?.message ?? error) }));
 `

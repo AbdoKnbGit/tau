@@ -5,7 +5,9 @@ import {
   MOD_METHODS,
   MOD_API_EVENTS,
   modEventPatternError,
+  modHookGap,
   modHookSelects,
+  modUnservedCalls,
 } from './contracts.js'
 import { MOD_WORKER_SOURCE } from './worker.js'
 import { MOD_REALM_PRELUDE } from './realmPrelude.js'
@@ -47,6 +49,23 @@ const mutableEventFields: Record<string, ReadonlySet<string>> = {
   'engine.create': new Set(),
   // The facts a prompt is composed on that steer the engine's composition.
   'prompt.compose': new Set(['model', 'tools', 'traits']),
+  // The draft and the splice made of it; which key made it is a fact.
+  'prompt.edit': new Set(['text', 'cursor', 'start', 'end', 'inputText']),
+  'prompt.change': new Set(),
+  'prompt.autocomplete': new Set(),
+  'config.set': new Set(['value']),
+  'tool.describe': new Set(['description', 'isDeferred']),
+  'session.attach': new Set(),
+  'session.detach': new Set(),
+  // Only its `content` may change: what else moves is put back (rowAppend.ts).
+  'session.append': new Set(['message']),
+}
+/** A hook registration as the worker reports it, or why it is not one. */
+function hookRefusal(hook: unknown): string | undefined {
+  if (!hook || typeof hook !== 'object' || typeof (hook as ModHook).event !== 'string' ||
+      typeof (hook as ModHook).hasCatch !== 'boolean')
+    return 'Invalid mod registration metadata'
+  return modEventPatternError((hook as ModHook).event) ?? modHookGap(hook as ModHook)
 }
 /** `off`: the host switched the hook off (why), so no event selects it. */
 export type ModHook = { event: string; matcher?: ModRecord; hasCatch: boolean; off?: string }
@@ -226,6 +245,8 @@ export class ModRuntime {
   private lentHosts = new Map<string, ModBackgroundHost>()
   /** Prefixes the references to this module's drawn controls. */
   token?: string
+  /** Told of a hook the module registers after it loaded (at session.start). */
+  registered?: (hook: ModHook) => void
   private personRuns = 0
   constructor(
     readonly plugin: { name: string; root: string },
@@ -234,7 +255,10 @@ export class ModRuntime {
   ) {
     this.worker = new Worker(MOD_WORKER_SOURCE, {
       eval: true,
-      workerData: { plugin, compiled, options, methods: [...MOD_METHODS], prelude: MOD_REALM_PRELUDE },
+      workerData: {
+        plugin, compiled, options, methods: [...MOD_METHODS], unserved: modUnservedCalls(compiled.calls),
+        prelude: MOD_REALM_PRELUDE,
+      },
       resourceLimits: { maxOldGenerationSizeMb: 64, stackSizeMb: 4 },
     })
     this.ready = new Promise((resolve, reject) => {
@@ -259,23 +283,9 @@ export class ModRuntime {
       })
       this.worker.on('message', (message) => {
         if (message.type === 'ready') {
-          if (
-            !Array.isArray(message.hooks) ||
-            message.hooks.some(
-              (hook: unknown) =>
-                !hook ||
-                typeof hook !== 'object' ||
-                typeof (hook as ModHook).event !== 'string' ||
-                typeof (hook as ModHook).hasCatch !== 'boolean',
-            )
-          ) {
-            finish(new Error('Invalid mod registration metadata'))
-            void this.dispose()
-            return
-          }
-          const refusal = message.hooks
-            .map((hook: ModHook) => modEventPatternError(hook.event))
-            .find(Boolean)
+          const refusal = Array.isArray(message.hooks)
+            ? message.hooks.map(hookRefusal).find(Boolean)
+            : 'Invalid mod registration metadata'
           if (refusal) {
             finish(new Error(refusal))
             void this.dispose()
@@ -289,6 +299,21 @@ export class ModRuntime {
         if (message.type === 'failed') {
           finish(new Error(message.error))
           void this.dispose()
+          return
+        }
+        // on() called while a session.start hook ran: the hook joins the
+        // module's others, in the order it was registered. The worker posts
+        // it ahead of that hook's own result, so the next event finds it.
+        if (message.type === 'hook') {
+          const refusal = hookRefusal(message.hook)
+          this.hooks.push(refusal ? { event: String(message.hook?.event), hasCatch: false, off: refusal } : message.hook)
+          if (refusal) logForDebugging(`${this.plugin.name}: a hook registered at session.start is skipped: ${refusal}`, { level: 'warn' })
+          else this.registered?.(this.hooks.at(-1)!)
+          return
+        }
+        if (message.type === 'hookCatch') {
+          const hook = this.hooks[message.index]
+          if (hook && !hook.off) hook.hasCatch = true
           return
         }
         if (message.type === 'result') {
@@ -814,6 +839,9 @@ export class ModRuntime {
         if (event === 'state.set' && value.deny !== undefined && called &&
             await called.then(() => true, () => false))
           throw new Error('state.set returned a deny after its next() was answered')
+        if (event === 'config.set' && value.deny !== undefined && called &&
+            await called.then(below => (below as ModRecord | undefined)?.deny === undefined, () => false))
+          throw new Error('config.set returned a deny after its next() was answered')
         if (event === 'prompt.submit' && value.origin !== undefined && JSON.stringify(value.origin) !== JSON.stringify(input.origin))
           throw new Error('prompt.submit cannot rewrite origin')
         if (event === 'turn.start' && value.turnId !== input.turnId)

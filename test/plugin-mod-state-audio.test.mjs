@@ -187,15 +187,14 @@ export const register: Register = on => {
   assert.equal(seen.plain, true)
   assert.deepEqual(seen.memberRef, { plugin: names.lib, key: 'row', id: 'r7' })
   const uses = readJson(`uses-${names.lib}.json`)
-  assert.deepEqual(uses.state, {
-    reads: [{ plugin: names.lib, key: 'flag' }, { plugin: names.lib, key: 'n' }, { plugin: names.lib, key: 'nothing' }],
-    writes: [{ plugin: names.lib, key: 'flag' }, { plugin: names.lib, key: 'n' }],
-  })
+  // The names Claude Code 2.1.354 lists for the same source, a const's too.
+  const listed = keys => keys.map(key => ({ plugin: names.lib, key }))
+  assert.deepEqual(uses.state, { reads: listed(['flag', 'n', 'nothing', 'row']), writes: listed(['flag', 'n', 'row']) })
   assert.ok(uses.calls.includes('state.get') && uses.calls.includes('state.set'))
 })
 
 test('a value import claude-code does not have refuses the module, and the state helpers stay unaliasable', async () => {
-  await loadMods({ bad: `import { frobnicate } from 'claude-code'\n${hook('')}` }, { allowWarnings: true })
+  await loadMods({ bad: `import { frobnicate } from 'claude-code'\n${hook('frobnicate()')}` }, { allowWarnings: true })
   assert.ok(r.getModWarnings().some(text => /claude-code has no value frobnicate/.test(text)), r.getModWarnings().join('\n'))
 })
 

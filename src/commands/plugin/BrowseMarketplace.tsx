@@ -152,8 +152,10 @@ export function BrowseMarketplace({
       });
     }
   }, [viewState, targetMarketplace, setParentViewState, marketplaces.length]);
+  // The options dialog cancels itself: an 'n' typed into it is a letter.
   useKeybinding('confirm:no', handleBack, {
-    context: 'Confirmation'
+    context: 'Confirmation',
+    isActive: !(typeof viewState === 'object' && viewState.type === 'plugin-options')
   });
 
   // Load marketplaces and count installed plugins

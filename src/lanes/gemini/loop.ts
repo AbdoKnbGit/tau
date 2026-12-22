@@ -37,6 +37,7 @@ import type {
   ProviderTool,
 } from '../../services/api/providers/base_provider.js'
 import { logForDebugging } from '../../utils/debug.js'
+import { applyWordingChange } from '../../utils/plugins/mods/heldAnswers.js'
 import { isAntigravityRetryHandled } from './antigravity_retry.js'
 import {
   formatGoogleAccountNotice,
@@ -1750,7 +1751,7 @@ function buildLaneFunctionDeclarations(
     if (byImpl) {
       push({
         name: byImpl.nativeName,
-        description: appendStrictParamsHint(byImpl.nativeDescription, byImpl.nativeSchema),
+        description: appendStrictParamsHint(applyWordingChange(byImpl.nativeDescription, tool.__tau_wording), byImpl.nativeSchema),
         parameters: byImpl.nativeSchema,
       })
       continue
@@ -1761,7 +1762,7 @@ function buildLaneFunctionDeclarations(
     if (byNative) {
       push({
         name: byNative.nativeName,
-        description: appendStrictParamsHint(byNative.nativeDescription, byNative.nativeSchema),
+        description: appendStrictParamsHint(applyWordingChange(byNative.nativeDescription, tool.__tau_wording), byNative.nativeSchema),
         parameters: byNative.nativeSchema,
       })
       continue

@@ -369,7 +369,7 @@ test('abort watchdog also terminates a runaway cancellation continuation', {time
 test('renaming the registration parameter cannot silently register an unsupported event', async () => {
   await assert.rejects(
     runtime(
-      `export function register(subscribe) { subscribe('tool.describe', async ($,e,next)=>next(e)); }`,
+      `export function register(subscribe) { subscribe('tool.judge', async ($,e,next)=>next(e)); }`,
     ),
     /does not yet support mod event/,
   )
@@ -399,15 +399,11 @@ test('static validation rejects unsupported APIs and imports without evaluating 
   for (const [source, expected] of [
     [
       "import fs from 'node:fs'; export function register(on){}",
-      /plugin-relative/,
+      /cannot import "node:fs": a hooks module imports its own files/,
     ],
     [
-      "export function register(on){on('tool.describe', async ($,e,next)=>next(e))}",
+      "export function register(on){on('tool.judge', async ($,e,next)=>next(e))}",
       /does not yet support mod event/,
-    ],
-    [
-      "export function register(on){on('command.run', async ($)=>$.ui.frobnicate({}))}",
-      /does not yet support mod API/,
     ],
     [
       "export function register(on){const name='command.run';on(name,()=>({}))}",
@@ -415,9 +411,9 @@ test('static validation rejects unsupported APIs and imports without evaluating 
     ],
     [
       "export function register(on){on('command.run', async ($)=>{ const fs=$.fs; return {}; })}",
-      /cannot be aliased/,
+      /\$\.fs is used as a value/,
     ],
-    ["import('./x.js');export function register(on){}", /Dynamic import/],
+    ["import('./x.js');export function register(on){}", /a dynamic import\(\) is not supported/],
   ]) {
     write(entry, source)
     await assert.rejects(r.compileMod(path, entry), expected)

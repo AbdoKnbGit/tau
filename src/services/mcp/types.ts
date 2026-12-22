@@ -121,18 +121,79 @@ export const McpClaudeAIProxyServerConfigSchema = lazySchema(() =>
   }),
 )
 
+/** The names other MCP clients write for the streamable HTTP transport. */
+const HTTP_TRANSPORT_NAMES = new Set([
+  'streamable-http',
+  'streamable_http',
+  'streamableHttp',
+])
+
+/**
+ * A server entry as Tau spells it. The same servers are documented with
+ * `"type": "streamable-http"`, or with a `url` alone, and both are http here.
+ */
+function spellServerConfig(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const { type, url, command } = raw as Record<string, unknown>
+  const isHttp =
+    type === undefined
+      ? typeof url === 'string' && command === undefined
+      : typeof type === 'string' && HTTP_TRANSPORT_NAMES.has(type)
+  return isHttp ? { ...raw, type: 'http' } : raw
+}
+
 export const McpServerConfigSchema = lazySchema(() =>
-  z.union([
-    McpStdioServerConfigSchema(),
-    McpSSEServerConfigSchema(),
-    McpSSEIDEServerConfigSchema(),
-    McpWebSocketIDEServerConfigSchema(),
-    McpHTTPServerConfigSchema(),
-    McpWebSocketServerConfigSchema(),
-    McpSdkServerConfigSchema(),
-    McpClaudeAIProxyServerConfigSchema(),
-  ]),
+  z.preprocess(
+    spellServerConfig,
+    z.union([
+      McpStdioServerConfigSchema(),
+      McpSSEServerConfigSchema(),
+      McpSSEIDEServerConfigSchema(),
+      McpWebSocketIDEServerConfigSchema(),
+      McpHTTPServerConfigSchema(),
+      McpWebSocketServerConfigSchema(),
+      McpSdkServerConfigSchema(),
+      McpClaudeAIProxyServerConfigSchema(),
+    ]),
+  ),
 )
+
+/** A schema's complaints in one line, in place of its JSON. */
+export function describeSchemaIssues(
+  issues: readonly { path: readonly PropertyKey[]; message: string }[],
+): string {
+  return issues
+    .map(({ path, message }) =>
+      path.length ? `${path.map(String).join('.')}: ${message}` : message,
+    )
+    .join('; ')
+}
+
+/** What is wrong with an entry the schema refused, whose own message for a
+ * union is only "Invalid input". */
+export function describeInvalidMcpServer(raw: unknown): string {
+  const entry = spellServerConfig(raw)
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+    return 'the entry is not an object'
+  const { type, command } = entry as Record<string, unknown>
+  if (type === undefined && command === undefined)
+    return 'it has neither a command to run nor a url to connect to'
+  const schema =
+    type === undefined || type === 'stdio'
+      ? McpStdioServerConfigSchema()
+      : type === 'http'
+        ? McpHTTPServerConfigSchema()
+        : type === 'sse'
+          ? McpSSEServerConfigSchema()
+          : type === 'ws'
+            ? McpWebSocketServerConfigSchema()
+            : undefined
+  if (!schema)
+    return `its type ${JSON.stringify(type)} is not one of stdio, http, sse or ws`
+  const result = schema.safeParse(entry)
+  if (result.success) return 'the entry is not valid'
+  return describeSchemaIssues(result.error.issues)
+}
 
 export type McpStdioServerConfig = z.infer<
   ReturnType<typeof McpStdioServerConfigSchema>
@@ -166,6 +227,8 @@ export type ScopedMcpServerConfig = McpServerConfig & {
   // (e.g. 'slack@anthropic'). Stashed at config-build time so the channel
   // gate doesn't have to race AppState.plugins.enabled hydration.
   pluginSource?: string
+  /** The folder of the plugin whose headersHelper this server runs. */
+  pluginRoot?: string
 }
 
 export const McpJsonConfigSchema = lazySchema(() =>

@@ -4,8 +4,9 @@ let seq = 0
 
 export function anthropicReply(action, model) {
   const blocks = typeof action === 'string' ? [{ type: 'text', text: action }]
-    : action.map((c, i) => ({ type: 'tool_use', id: `toolu_c28a_${++seq}_${i}`, name: c.name, input: c.input }))
-  const stop = typeof action === 'string' ? 'end_turn' : 'tool_use'
+    : action.map((c, i) => typeof c === 'string' ? { type: 'text', text: c }
+      : { type: 'tool_use', id: `toolu_c28a_${++seq}_${i}`, name: c.name, input: c.input })
+  const stop = blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn'
   const usage = { input_tokens: 100, output_tokens: 10 }
   const out = []
   const ev = (type, data) => out.push(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)

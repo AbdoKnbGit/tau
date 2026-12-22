@@ -1,6 +1,56 @@
+import {
+  describeInvalidMcpServer,
+  McpServerConfigSchema,
+} from '../../services/mcp/types.js'
 import { stripUnsupportedHooks } from '../../schemas/hooks.js'
 
-export type PluginHookIssue = { path: string; message: string }
+/** `server`: the MCP server the issue is about, when it is about one. */
+export type PluginHookIssue = { path: string; message: string; server?: string }
+
+/**
+ * A manifest with the parts Tau cannot use taken out and reported, so that one
+ * of them does not cost the plugin everything else it declares.
+ */
+export function preparePluginManifest(
+  value: unknown,
+  onIssue: (issue: PluginHookIssue) => void,
+): unknown {
+  return preparePluginManifestServers(
+    preparePluginManifestHooks(value, onIssue),
+    onIssue,
+  )
+}
+
+function preparePluginManifestServers(
+  value: unknown,
+  onIssue: (issue: PluginHookIssue) => void,
+): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const raw = value as Record<string, unknown>
+  const { mcpServers } = raw
+  if (!mcpServers || typeof mcpServers !== 'object') return raw
+  const keep = (servers: unknown, prefix: string): unknown => {
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers))
+      return servers
+    return Object.fromEntries(
+      Object.entries(servers).filter(([server, config]) => {
+        if (McpServerConfigSchema().safeParse(config).success) return true
+        onIssue({
+          path: `${prefix}.${server}`,
+          message: describeInvalidMcpServer(config),
+          server,
+        })
+        return false
+      }),
+    )
+  }
+  return {
+    ...raw,
+    mcpServers: Array.isArray(mcpServers)
+      ? mcpServers.map((servers, index) => keep(servers, `mcpServers[${index}]`))
+      : keep(mcpServers, 'mcpServers'),
+  }
+}
 
 /** Apply the same forward-compatibility rules to inline manifest hooks. */
 export function preparePluginManifestHooks(

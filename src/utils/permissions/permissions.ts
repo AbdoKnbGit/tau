@@ -1469,6 +1469,9 @@ export async function hasPermissionsToUseToolInner(
     !shouldAutoAnswerUserQuestions(context.getAppState().toolPermissionContext)
   // Plan review is explicit user interaction and should not be auto-approved.
   const exitPlanModeDespiteBypass = tool.name === EXIT_PLAN_MODE_V2_TOOL_NAME
+  // An MCP server marks a tool this way when the approval is the point of it
+  // (granting access, say): no mode and no allow rule stands in for a person.
+  const mcpConsentDespiteBypass = tool.isMcp === true
   if (
     tool.requiresUserInteraction?.() &&
     toolPermissionResult?.behavior === 'ask' &&
@@ -1476,7 +1479,8 @@ export async function hasPermissionsToUseToolInner(
       context.getAppState().toolPermissionContext,
     ) ||
       askUserQuestionDespiteBypass ||
-      exitPlanModeDespiteBypass)
+      exitPlanModeDespiteBypass ||
+      mcpConsentDespiteBypass)
   ) {
     return toolPermissionResult
   }

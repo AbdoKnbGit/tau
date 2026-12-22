@@ -7,6 +7,7 @@ import { Byline } from '../../components/design-system/Byline.js';
 import { Pane } from '../../components/design-system/Pane.js';
 import { Tab, Tabs } from '../../components/design-system/Tabs.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
+import { usePluginErrors } from '../../hooks/usePluginErrors.js';
 import { Box, Text } from '../../ink.js';
 import { useKeybinding, useKeybindings } from '../../keybindings/useKeybinding.js';
 import { useAppState, useSetAppState } from '../../state/AppState.js';
@@ -361,7 +362,7 @@ function ErrorsTabContent(t0) {
     setActiveTab,
     markPluginsChanged
   } = t0;
-  const errors = useAppState(_temp2);
+  const errors = usePluginErrors();
   const installationStatus = useAppState(_temp3);
   const setAppState = useSetAppState();
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -538,7 +539,7 @@ function ErrorsTabContent(t0) {
   if ($[11] !== clampedIndex) {
     t11 = (row_0, idx) => {
       const isSelected = idx === clampedIndex;
-      return <Box key={idx} marginLeft={1} flexDirection="column" marginBottom={1}><Text><Text color={isSelected ? "suggestion" : "error"}>{isSelected ? figures.pointer : figures.cross}{" "}</Text><Text bold={isSelected}>{row_0.label}</Text>{row_0.scope && <Text dimColor={true}> ({row_0.scope})</Text>}</Text><Box marginLeft={3}><Text color="error">{row_0.message}</Text></Box>{row_0.guidance && <Box marginLeft={3}><Text dimColor={true} italic={true}>{row_0.guidance}</Text></Box>}</Box>;
+      return <Box key={idx} paddingLeft={1} flexDirection="column" marginBottom={1}><Text><Text color={isSelected ? "suggestion" : "error"}>{isSelected ? figures.pointer : figures.cross}{" "}</Text><Text bold={isSelected}>{row_0.label}</Text>{row_0.scope && <Text dimColor={true}> ({row_0.scope})</Text>}</Text><Box paddingLeft={3}><Text color="error">{row_0.message}</Text></Box>{row_0.guidance && <Box paddingLeft={3}><Text dimColor={true} italic={true}>{row_0.guidance}</Text></Box>}</Box>;
     };
     $[11] = clampedIndex;
     $[12] = t11;
@@ -629,9 +630,6 @@ function _temp4(m) {
 }
 function _temp3(s_0) {
   return s_0.plugins.installationStatus;
-}
-function _temp2(s) {
-  return s.plugins.errors;
 }
 function getInitialViewState(parsedCommand: ParsedCommand): ViewState {
   switch (parsedCommand.type) {
@@ -761,7 +759,7 @@ export function PluginSettings(t0) {
   const [result, setResult] = useState(null);
   const [childSearchActive, setChildSearchActive] = useState(false);
   const setAppState = useSetAppState();
-  const pluginErrorCount = useAppState(_temp0);
+  const pluginErrorCount = usePluginErrors().length + useAppState(_temp0);
   const errorsTabTitle = pluginErrorCount > 0 ? `Errors (${pluginErrorCount})` : "Errors";
   const exitState = useExitOnCtrlCDWithKeybindings();
   const cliMode = parsedCommand.type === "marketplace" && parsedCommand.action === "add" && parsedCommand.target !== undefined;
@@ -1061,7 +1059,7 @@ function _temp1(prev) {
   };
 }
 function _temp0(s) {
-  let count = s.plugins.errors.length;
+  let count = 0;
   for (const m of s.plugins.installationStatus.marketplaces) {
     if (m.status === "failed") {
       count++;

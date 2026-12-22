@@ -151,25 +151,44 @@ test('helpers retain deterministic method metadata and source cache digests', as
 const hook = body => `export function register(on) { on('command.run', async ($) => { ${body}; return {text: 'ok'} }) }`
 const helper = 'function helper($) { return $.store.get("notes") }\n'
 
-test('passing the API to imports, methods, nested functions, aliases or the wrong parameter fails validation', async () => {
-  for (const [name, source, extra = {}] of [
+// As in Claude Code, `$` is followed by binding: under any name, and into the
+// top-level functions of any file of the plugin.
+test('the API reaches imported helpers and parameters of any name', async () => {
+  for (const [name, source, files = {}] of [
     ['imported', `import { helper } from './other.js'; ${hook('helper($)')}`, { 'other.js': helper + 'export { helper }' }],
+    ['imported under another name', `import { helper as load } from './other.js'; ${hook('load($)')}`, { 'other.js': `export ${helper}` }],
+    ['re-exported', `import { helper } from './index.js'; ${hook('helper($)')}`, { 'index.js': `export * from './other.js'`, 'other.js': `export ${helper}` }],
+    ['different parameter', `function helper(api) { return api.store.get('notes') }; ${hook('helper($)')}`],
+    ['hook parameter', `export function register(on) { on('command.run', async engine => { engine.store.get('notes'); return { text: 'ok' } }) }`],
+    ['registration parameter', `export function register(subscribe) { subscribe('command.run', async $ => { $.store.get('notes'); return { text: 'ok' } }) }`],
+  ]) {
+    const { compiled } = await compile(source, files)
+    assert.deepEqual([compiled.events, compiled.calls], [['command.run'], ['store.get']], name)
+  }
+})
+
+const ESCAPES = /\$ itself is (bound, returned or read|passed to something other than a top-level function)|is used as a value|must be a parameter of its own/
+
+test('passing the API to methods, nested functions, aliases or the wrong parameter fails validation', async () => {
+  for (const [name, source, extra = {}] of [
     ['method', `const object = {helper($) { return $.store.get('notes') }}; ${hook('object.helper($)')}`],
     ['nested', hook('function helper($) { return $.store.get("notes") }; helper($)')],
-    ['anonymous', hook('(function($) { return $.store.get("notes") })($)')],
     ['helper alias', helper + `const alias = helper; ${hook('alias($)')}`],
     ['API alias', helper + hook('const alias = $; helper(alias)')],
     ['namespace alias', helper + hook('const store = $.store; helper($)')],
     ['destructure API', helper + hook('const {store} = $; helper($)')],
     ['computed namespace', helper + hook('$["store"].get("notes"); helper($)')],
-    ['different parameter', `function helper(api) { return api.store.get('notes') }; ${hook('helper($)')}`],
     ['rest parameter', `function helper(...$) {}; ${hook('helper($)')}`],
-    ['wrong slot', `function helper(prefix, $) {}; ${hook('helper($, "suffix")')}`],
     ['spread shifts slot', `function helper(alias, $) { alias.store.get('hidden') }; ${hook('helper(...[], $)')}`],
-    ['erased this shifts slot', `function helper(this: void, $, alias) { alias.store.get('hidden') }; ${hook('helper(null, $)')}`],
   ]) {
-    await assert.rejects(compile(source, extra), /cannot be aliased/, name)
+    await assert.rejects(compile(source, extra), ESCAPES, name)
   }
+  // Whatever slot it lands in, the calls made through it are read.
+  for (const [name, source] of [
+    ['called where it is written', hook('(function(api) { return api.store.get("seen") })($)')],
+    ['first slot', `function helper(prefix, $) { prefix.store.get('seen') }; ${hook('helper($, "suffix")')}`],
+    ['erased this', `function helper(this: void, $, alias) { alias.store.get('seen') }; ${hook('helper(null, $)')}`],
+  ]) assert.deepEqual((await compile(source)).compiled.calls, ['store.get'], name)
 })
 
 test('lexical shadowing cannot redirect a validated helper call', async () => {
@@ -180,7 +199,7 @@ test('lexical shadowing cannot redirect a validated helper call', async () => {
     ['catch binding', 'try { throw () => {} } catch (helper) { helper($) }'],
     ['destructured binding', 'const {helper} = {helper: (api) => {}}; helper($)'],
   ]) {
-    await assert.rejects(compile(helper + hook(body)), /cannot be aliased/, name)
+    await assert.rejects(compile(helper + hook(body)), ESCAPES, name)
   }
 })
 
@@ -200,22 +219,34 @@ test('validated helpers cannot be reassigned through direct or destructuring wri
     ['cast assignment', '(helper as unknown) = replacement'],
   ]) {
     const source = helper + `const replacement = (api) => api.store.get('hidden'); ${hook(`${mutation}; helper($)`)}`
-    await assert.rejects(compile(source), /helper cannot be reassigned/, name)
+    await assert.rejects(compile(source), /the function handed \$, helper, is assigned to elsewhere/, name)
   }
+  // From another file, by the name it was imported under or through the module.
+  for (const [name, source] of [
+    ['imported binding', `import { helper as load } from './other.js'; load = (api) => api.store.get('hidden'); ${hook('load($)')}`],
+    ['module namespace', `import { helper } from './other.js'; import * as other from './other.js'; other.helper = (api) => api.store.get('hidden'); ${hook('helper($)')}`],
+  ]) await assert.rejects(compile(source, { 'other.js': `export ${helper}` }), /is assigned to elsewhere/, name)
+  // A name of its own that happens to be the same is not the helper.
+  const { compiled } = await compile(`${helper}function count(helper) { helper += 1; return helper }\n${hook('helper($); count(1)')}`)
+  assert.deepEqual(compiled.calls, ['store.get'])
 })
 
 test('helper bodies undergo the same API checks and cannot recover the API through arguments', async () => {
   for (const [source, expected] of [
-    [`function helper($) { return $.ui.frobnicate({}) }; ${hook('helper($)')}`, /does not yet support mod API \$\.ui\.frobnicate/],
-    [`function helper($) { const store = $.store; return store.get('hidden') }; ${hook('helper($)')}`, /cannot be aliased/],
+    [`function helper($) { const store = $.store; return store.get('hidden') }; ${hook('helper($)')}`, /\$\.store is used as a value/],
     [`function helper($) { return arguments[0].store.get('hidden') }; ${hook('helper($)')}`, /not arguments/],
     [`function helper($) { return (() => arguments[0].store.get('hidden'))() }; ${hook('helper($)')}`, /not arguments/],
   ]) {
     await assert.rejects(compile(source), expected)
   }
+  // A method no engine has loads, and fails where it is called.
+  const { compiled, result } = await run(`function helper($) { return $.ui.frobnicate({}) }
+    export function register(on) { on('command.run', async ($) => ({ text: await helper($).catch(error => error.message) })) }`)
+  assert.deepEqual(compiled.calls, ['ui.frobnicate'])
+  assert.match(result.text, /\$\.ui\.frobnicate/)
 })
 
-test('large helper graphs are scanned once and excessive scopes fail with a validation error', async () => {
+test('large helper graphs are scanned once, and thousands of scopes or deep nesting are read', async () => {
   const chain = Array.from({ length: 200 }, (_, index) =>
     `function step${index}($) { return step${(index + 1) % 200}($) }`,
   ).join('\n')
@@ -223,6 +254,6 @@ test('large helper graphs are scanned once and excessive scopes fail with a vali
   assert.deepEqual(compiled.events, ['command.run'])
   assert.deepEqual(compiled.calls, [])
   const scopes = Array.from({ length: 1100 }, (_, index) => `function step${index}($) {}`).join('\n')
-  await assert.rejects(compile(scopes + hook('step0($)')), /exceeds 2000 scopes/)
-  await assert.rejects(compile('{'.repeat(520) + '0;' + '}'.repeat(520)), /nested too deeply to scan/)
+  assert.deepEqual((await compile(scopes + hook('step0($)'))).compiled.events, ['command.run'])
+  assert.deepEqual((await compile('{'.repeat(520) + '0;' + '}'.repeat(520) + hook('0'))).compiled.events, ['command.run'])
 })

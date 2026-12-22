@@ -10,7 +10,8 @@ import {
   type ToolInputJSONSchema,
 } from '../../../Tool.js'
 import { buildMcpToolName } from '../../../services/mcp/mcpStringUtils.js'
-import { checkMcpArguments } from '../../../services/mcp/contractValidation.js'
+import { isReadableContract } from '../../../services/mcp/contractValidation.js'
+import { guardInputSchema, wireMcpToolName } from '../../../services/mcp/toolGuard.js'
 import { getToolSchemaCache } from '../../toolSchemaCache.js'
 
 export type ModToolSpec = {
@@ -88,14 +89,23 @@ function normalizeSpec(value: unknown): ModToolSpec {
     ('type' in schema && schema.type !== 'object')
   )
     throw new Error('Tool inputSchema must describe an object')
+  const guarded = guardInputSchema(schema)
+  if ('reason' in guarded)
+    throw new Error(`Tool ${input.name} cannot be registered: ${guarded.reason}`)
+  // Its author is there to be told, so nothing is mended behind their back.
+  if (guarded.removed.length)
+    throw new Error(
+      `Tool ${input.name} cannot be registered: its input schema is not valid JSON Schema at ${guarded.removed.join(', ')}`,
+    )
+  // Replace only invalid UTF-16 pairs; keep legitimate schema and prose bytes.
+  const description = input.description.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD',
+  )
   return {
     name: input.name,
-    // Replace only invalid UTF-16 pairs; keep legitimate schema and prose bytes.
-    description: input.description.replace(
-      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-      '\uFFFD',
-    ),
-    inputSchema: { ...(schema as Record<string, unknown>), type: 'object' },
+    description: guarded.note ? `${guarded.note} ${description}` : description,
+    inputSchema: guarded.schema as ToolInputJSONSchema,
     ...(input.isDeferred !== undefined ? { isDeferred: input.isDeferred } : {}),
   }
 }
@@ -118,6 +128,9 @@ function notify(): void {
   revision++
   for (const subscriber of subscribers) subscriber()
 }
+
+/** Whether a mod registered this tool: `mcpInfo.serverName` is its plugin. */
+export const isModTool = (tool: Tool): boolean => registeredTools.has(tool)
 
 export function getModToolRevision(): number {
   return revision
@@ -172,17 +185,20 @@ export function createModToolRegistry(
     tools,
     async register(value) {
       const spec = normalizeSpec(value)
-      const name = buildMcpToolName(options.plugin, spec.name)
+      // The mod serves and calls it by its full name, whatever the model sees.
+      const full = buildMcpToolName(options.plugin, spec.name)
+      const name = wireMcpToolName(options.plugin, spec.name)
       const owner = options.reserved.get(name)
       if (owner && owner !== registry)
         throw new Error(
           `Tool ${name} is already registered by another mod module`,
         )
       const encoded = JSON.stringify(spec)
-      if (specs.get(name) === encoded) return { tool: name }
+      if (specs.get(name) === encoded) return { tool: full }
       const available = () => options.isCurrent() && tools.get(name) === tool
       const tool: Tool = buildTool({
         name,
+        ...(name === full ? {} : { aliases: [full] }),
         isMcp: true,
         mcpInfo: { serverName: options.plugin, toolName: spec.name },
         inputSchema: z.object({}).passthrough(),
@@ -218,7 +234,7 @@ export function createModToolRegistry(
         async call() {
           if (!available())
             throw new Error(`Tool ${name} is no longer available`)
-          throw new Error(`No mod answered registered tool ${name}`)
+          throw new Error(`No mod answered registered tool ${full}`)
         },
         userFacingName: () => name,
         renderToolUseMessage: (input) => renderResult(input),
@@ -232,9 +248,8 @@ export function createModToolRegistry(
           content: renderResult(output),
         }),
       })
-      const check = checkMcpArguments(tool, {})
-      if (!check.ok && check.reason === 'unsupported_contract')
-        throw new Error(check.message)
+      if (!isReadableContract(spec.inputSchema))
+        throw new Error(`${full}'s input schema could not be compiled`)
       specs.set(name, encoded)
       tools.set(name, tool)
       registeredTools.add(tool)
@@ -245,7 +260,7 @@ export function createModToolRegistry(
         notify()
       }
       await options.changed()
-      return { tool: name }
+      return { tool: full }
     },
   }
   return registry

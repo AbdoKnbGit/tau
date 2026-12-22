@@ -14,6 +14,7 @@ import { useKeybinding } from '../keybindings/useKeybinding.js'
 import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js'
 import { useAppState, useSetAppState } from '../state/AppState.js'
 import { gracefulShutdown } from '../utils/gracefulShutdown.js'
+import { hasModEvent } from '../utils/plugins/mods/manager.js'
 import { updateSettingsForSource } from '../utils/settings/settings.js'
 import { THEME_LABELS, THEME_NAMES, type ThemeSetting } from '../utils/theme.js'
 import { Select } from './CustomSelect/index.js'
@@ -128,7 +129,8 @@ export function ThemePicker({
             setPreviewTheme(setting as ThemeSetting)
           }}
           onChange={(setting: string) => {
-            savePreview()
+            // With mods watching settings, the pick is written once they saw it.
+            if (!hasModEvent('config.set')) savePreview()
             onThemeSelect(setting as ThemeSetting)
           }}
           onCancel={

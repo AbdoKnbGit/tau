@@ -194,6 +194,13 @@ export type PluginError =
       reason: string
     }
   | {
+      /** One of the plugin's hooks modules (a mod) did not load. */
+      type: 'mod-load-failed'
+      source: string
+      plugin: string
+      reason: string
+    }
+  | {
       type: 'component-load-failed'
       source: string
       plugin: string
@@ -348,6 +355,8 @@ export function getPluginErrorMessage(error: PluginError): string {
     }
     case 'hook-load-failed':
       return `Hook load failed: ${error.reason}`
+    case 'mod-load-failed':
+      return `Mod did not load: ${error.reason}`
     case 'component-load-failed':
       return `${error.component} load failed from ${error.path}: ${error.reason}`
     case 'mcpb-download-failed':

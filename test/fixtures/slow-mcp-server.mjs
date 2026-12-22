@@ -17,7 +17,14 @@
 //                             "structured"   structuredContent only,
 //                             "notice-only"  a notice and nothing else,
 //                             "empty"        isError with no content at all
+//   FIXTURE_TOOLS             a JSON list published as it is, in place of
+//                             FIXTURE_TOOL_COUNT well-formed tools
+//   FIXTURE_RESULT            JSON sent as it is as the result of every call
+//   FIXTURE_EXIT_ON_CALL      stop without an answer when this tool is called
+//   FIXTURE_LOG               append `start <name> <pid>` to this file
+//   FIXTURE_LOG_LISTS         append `list <name> <pid>` too, once the tools are listed
 
+import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const delay = ms => new Promise(r => setTimeout(r, ms))
@@ -29,13 +36,17 @@ const num = (name, fallback) => {
 
 const CONNECT_DELAY_MS = num('FIXTURE_CONNECT_DELAY_MS', 0)
 const LIST_DELAY_MS = num('FIXTURE_LIST_DELAY_MS', 0)
-const TOOL_COUNT = num('FIXTURE_TOOL_COUNT', 2)
+const GIVEN_TOOLS = process.env.FIXTURE_TOOLS ? JSON.parse(process.env.FIXTURE_TOOLS) : undefined
+const TOOL_COUNT = GIVEN_TOOLS?.length ?? num('FIXTURE_TOOL_COUNT', 2)
 const PAGE_SIZE = num('FIXTURE_PAGE_SIZE', TOOL_COUNT || 1)
 const LIST_FAILS = process.env.FIXTURE_LIST_FAILS === '1'
 const PROMPTS_DELAY_MS = num('FIXTURE_PROMPTS_DELAY_MS', 0)
 const WITH_PROMPTS = process.env.FIXTURE_WITH_PROMPTS === '1'
 const NAME = process.env.FIXTURE_NAME ?? 'slow-fixture'
 const CALL_ERROR = process.env.FIXTURE_CALL_ERROR ?? ''
+const EXIT_ON_CALL = process.env.FIXTURE_EXIT_ON_CALL
+const log = event => appendFileSync(process.env.FIXTURE_LOG, `${event} ${NAME} ${process.pid}\n`)
+if (process.env.FIXTURE_LOG) log('start')
 
 // A provenance line of the kind several servers prepend to every result. It
 // is not an error marker, and nothing may key off its wording.
@@ -67,7 +78,7 @@ function callErrorResult() {
   }
 }
 
-const tools = Array.from({ length: TOOL_COUNT }, (_, i) => ({
+const tools = GIVEN_TOOLS ?? Array.from({ length: TOOL_COUNT }, (_, i) => ({
   name: `tool_${i}`,
   description: `Fixture tool ${i}`,
   inputSchema: {
@@ -126,6 +137,7 @@ rl.on('line', async line => {
           ...(next < tools.length ? { nextCursor: String(next) } : {}),
         },
       })
+      if (process.env.FIXTURE_LOG_LISTS && next >= tools.length) log('list')
       return
     }
     case 'prompts/list': {
@@ -134,6 +146,11 @@ rl.on('line', async line => {
       return
     }
     case 'tools/call': {
+      if (EXIT_ON_CALL !== undefined && params?.name === EXIT_ON_CALL) process.exit(1)
+      if (process.env.FIXTURE_RESULT) {
+        send({ id, result: JSON.parse(process.env.FIXTURE_RESULT) })
+        return
+      }
       const failure = callErrorResult()
       if (failure) {
         send({ id, result: failure })

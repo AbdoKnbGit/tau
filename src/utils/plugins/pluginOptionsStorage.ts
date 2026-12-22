@@ -22,6 +22,7 @@ import {
   updateSettingsForSource,
 } from '../settings/settings.js'
 import {
+  isOfferedValue,
   type UserConfigSchema,
   type UserConfigValues,
   validateUserConfig,
@@ -56,8 +57,15 @@ export function getPluginStorageId(plugin: LoadedPlugin): string {
 export const loadPluginOptions = memoize(
   (pluginId: string): PluginOptionValues => {
     const settings = getSettings_DEPRECATED()
-    const nonSensitive =
-      settings.pluginConfigs?.[pluginId]?.options ?? ({} as PluginOptionValues)
+    // A plugin loaded from a folder (--plugin-dir) may be configured under its
+    // bare name as well.
+    const bareName = pluginId.endsWith('@inline')
+      ? pluginId.slice(0, -'@inline'.length)
+      : undefined
+    const nonSensitive: PluginOptionValues = {
+      ...(bareName ? settings.pluginConfigs?.[bareName]?.options : undefined),
+      ...settings.pluginConfigs?.[pluginId]?.options,
+    }
 
     // NOTE: storage.read() spawns `security find-generic-password` on macOS
     // (~50-100ms, synchronous). Mitigated by the memoize above (per-pluginId,
@@ -79,6 +87,40 @@ export const loadPluginOptions = memoize(
 export function clearPluginOptionsCache(): void {
   loadPluginOptions.cache?.clear?.()
 }
+
+/**
+ * Stored values with the manifest's default where nothing is stored. A value
+ * its field does not offer (`options`) counts as nothing.
+ */
+export function withOptionDefaults(
+  stored: PluginOptionValues,
+  schema: PluginOptionSchema = {},
+): PluginOptionValues {
+  const values = { ...stored }
+  for (const [key, field] of Object.entries(schema)) {
+    const value = values[key]
+    if (value !== undefined && isOfferedValue(field, value)) continue
+    delete values[key]
+    if (field.default !== undefined) values[key] = field.default
+  }
+  return values
+}
+
+/** A plugin's options as its servers, skills, agents and mods read them. */
+export const pluginOptionValues = (
+  pluginId: string,
+  schema: PluginOptionSchema | undefined,
+): PluginOptionValues => withOptionDefaults(loadPluginOptions(pluginId), schema)
+
+/** In a server's settings, an option the person may leave out is empty text. */
+export const emptyOptionValues = (
+  schema: PluginOptionSchema = {},
+): PluginOptionValues =>
+  Object.fromEntries(
+    Object.entries(schema)
+      .filter(([, field]) => !field.required)
+      .map(([key]) => [key, '']),
+  )
 
 /**
  * Save option values, splitting by `schema[key].sensitive`. Non-sensitive go
@@ -151,16 +193,11 @@ export function savePluginOptions(
   }
 
   // settings.json AFTER secureStorage — scrub sensitive keys via explicit
-  // undefined (mergeWith deletion pattern).
-  //
-  // TODO: getSettings_DEPRECATED returns MERGED settings across all scopes.
-  // Mutating that and writing to userSettings can leak project-scope
-  // pluginConfigs into ~/.claude/settings.json. Same pattern exists in
-  // saveMcpServerUserConfig. Safe today since pluginConfigs is only ever
-  // written here (user-scope), but will bite if we add project-scoped
-  // plugin options.
-  const settings = getSettings_DEPRECATED()
-  const existingInSettings = settings.pluginConfigs?.[pluginId]?.options ?? {}
+  // undefined (mergeWith deletion pattern). This entry alone is written: the
+  // settings read here hold every scope's, and a project's rules do not belong
+  // in the user's file.
+  const existingInSettings =
+    getSettings_DEPRECATED().pluginConfigs?.[pluginId]?.options ?? {}
   const keysToScrubFromSettings = Object.keys(existingInSettings).filter(k =>
     sensitiveKeysInThisSave.has(k),
   )
@@ -168,20 +205,16 @@ export function savePluginOptions(
     Object.keys(nonSensitive).length > 0 ||
     keysToScrubFromSettings.length > 0
   ) {
-    if (!settings.pluginConfigs) {
-      settings.pluginConfigs = {}
-    }
-    if (!settings.pluginConfigs[pluginId]) {
-      settings.pluginConfigs[pluginId] = {}
-    }
     const scrubbed = Object.fromEntries(
       keysToScrubFromSettings.map(k => [k, undefined]),
     ) as Record<string, undefined>
-    settings.pluginConfigs[pluginId].options = {
-      ...nonSensitive,
-      ...scrubbed,
-    } as PluginOptionValues
-    const result = updateSettingsForSource('userSettings', settings)
+    const result = updateSettingsForSource('userSettings', {
+      pluginConfigs: {
+        [pluginId]: {
+          options: { ...nonSensitive, ...scrubbed } as PluginOptionValues,
+        },
+      },
+    })
     if (result.error) {
       logError(result.error)
       throw new Error(
@@ -326,7 +359,7 @@ export function getUnconfiguredOptions(
     return {}
   }
 
-  const saved = loadPluginOptions(getPluginStorageId(plugin))
+  const saved = pluginOptionValues(getPluginStorageId(plugin), manifestSchema)
   const validation = validateUserConfig(saved, manifestSchema)
   if (validation.valid) {
     return {}
@@ -385,9 +418,8 @@ export function substitutePluginVariables(
 /**
  * Substitute ${user_config.KEY} with saved option values.
  *
- * Throws on missing keys — callers pass this only after `validateUserConfig`
- * succeeded, so a miss here means a plugin references a key it never declared
- * in its schema. That's a plugin authoring bug; failing loud surfaces it.
+ * Throws on a missing key: a required option nobody has set, or one the
+ * plugin never declared. The caller leaves that server or hook out and says why.
  *
  * Use `substituteUserConfigInContent` for skill/agent prose — it handles
  * missing keys and sensitive-filtering instead of throwing.
@@ -400,8 +432,7 @@ export function substituteUserConfigVariables(
     const configValue = userConfig[key]
     if (configValue === undefined) {
       throw new Error(
-        `Missing required user configuration value: ${key}. ` +
-          `This should have been validated before variable substitution.`,
+        `Its option "${key}" is not set. Set it in /plugin, under Configure options`,
       )
     }
     return String(configValue)

@@ -33,7 +33,7 @@ import {
 } from '../markdownConfigLoader.js'
 import { loadAllPluginsCacheOnly } from './pluginLoader.js'
 import {
-  loadPluginOptions,
+  pluginOptionValues,
   substitutePluginVariables,
   substituteUserConfigInContent,
 } from './pluginOptionsStorage.js'
@@ -158,7 +158,7 @@ async function loadAgentFromFile(
     if (pluginManifest.userConfig) {
       systemPrompt = substituteUserConfigInContent(
         systemPrompt,
-        loadPluginOptions(sourceName),
+        pluginOptionValues(sourceName, pluginManifest.userConfig),
         pluginManifest.userConfig,
       )
     }

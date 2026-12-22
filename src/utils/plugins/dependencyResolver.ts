@@ -25,6 +25,12 @@ import type { DependencyRef, PluginId } from './schemas.js'
 const LOCAL_PLUGIN_ORIGINS = new Set(['inline', 'skills-dir', 'synced'])
 const INLINE_MARKETPLACE = 'inline'
 
+/** Whether a plugin runs from the folder it lies in: nothing installed it, so
+ * no marketplace lists it, and there is nothing to update or uninstall. */
+export function isUnlistedPlugin(pluginId: string): boolean {
+  return LOCAL_PLUGIN_ORIGINS.has(parsePluginIdentifier(pluginId).marketplace ?? '')
+}
+
 /**
  * Normalize a dependency reference to fully-qualified "name@marketplace" form.
  * Bare names (no @) inherit the marketplace of the plugin declaring them —

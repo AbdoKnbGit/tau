@@ -154,6 +154,7 @@ import {
   isGeminiOnOpenRouter,
 } from './or_gemini_cache.js'
 import { logForDebugging } from '../../utils/debug.js'
+import { applyWordingChange } from '../../utils/plugins/mods/heldAnswers.js'
 import { getPlatform } from '../../utils/platform.js'
 import { getPowerShellEdition } from '../../utils/shell/powershellDetection.js'
 import {
@@ -4335,7 +4336,7 @@ function buildOpenAITools(
       ? transformer.overrideShellToolDescription?.(t.name as 'Bash' | 'PowerShell', model, ctx)
         ?? getCompatShellDescription(t.name, ctx)
       : undefined
-    const baseDescription = customShellDesc ?? t.description ?? ''
+    const baseDescription = customShellDesc === undefined ? t.description ?? '' : applyWordingChange(customShellDesc, t.__tau_wording)
 
     return {
       type: 'function' as const,

@@ -4,7 +4,8 @@ import {
   getSessionId,
 } from '../../../bootstrap/state.js'
 import type { Command, LocalJSXCommandContext } from '../../../types/command.js'
-import type { LoadedPlugin, PluginLoadResult } from '../../../types/plugin.js'
+import type { LoadedPlugin, PluginError, PluginLoadResult } from '../../../types/plugin.js'
+import type { AppState } from '../../../state/AppState.js'
 import { checkHasTrustDialogAccepted } from '../../config.js'
 import { isBareMode, isEnvTruthy } from '../../envUtils.js'
 import { logForDebugging } from '../../debug.js'
@@ -17,6 +18,10 @@ import { qualifyDependency } from '../dependencyResolver.js'
 import { createModHost, type ModCommandSpec } from './host.js'
 import { isAbsolute, relative, resolve as resolvePath } from 'path'
 import type { CompiledMod } from './compiler.js'
+import { loadCompiledMod } from './compileCache.js'
+import { askToolsAgain, setToolDescriber, type ToolDescriber } from './heldAnswers.js'
+import { type ModNote, publishModIssues } from './issues.js'
+import { clearModTheme, placeModRow, setModTheme } from './themeApi.js'
 import {
   CORE_NOUNS,
   MOD_API_EVENTS,
@@ -25,12 +30,18 @@ import {
   MOD_MCP_EVENTS,
   MOD_OP_CODECS,
   MOD_PLAIN_METHODS,
+  modEventWaits,
   modHookSelects,
   modTelemetryHookRefusal,
+  modRepliesUndrawn,
+  modUndrawn,
+  modUnservedCalls,
 } from './contracts.js'
+import { fullMcpToolName } from '../../../services/mcp/toolGuard.js'
+import { isDeferredByEngine } from '../../../tools/ToolSearchTool/prompt.js'
 import { emitModLog, getModSessionBinding, takeModLogs, toastFromMod } from './sessionState.js'
 import { peekModState, readModState, resetModState, writeModState, type ModStateAddress } from './stateApi.js'
-import { disposeModClients, forgetModClientFaults, setModClientEvents } from './clientHost.js'
+import { disposeModClients, forgetModClientFaults, renewModClients, setModClientEvents } from './clientHost.js'
 import {
   forgetModUi,
   getFocusedModPane,
@@ -54,6 +65,7 @@ import {
 } from './uiState.js'
 import {
   createModToolRegistry,
+  isModTool,
   publishModToolRegistries,
   type ModToolRegistry,
 } from './tools.js'
@@ -64,6 +76,7 @@ import {
   type ModChainJump,
   type ModChunkSink,
   type ModRecord,
+  type ModHook,
   type ModHost,
   type ModStreamPressure,
   type ModTier,
@@ -230,10 +243,13 @@ function dispatchModSnapshot(
     }
     const mod = mods[index]
     if (!mod) return runCore(current, sinks)
+    // A mod reads where the session draws before it has the model write for
+    // its drawing of the replies. While they are not drawn, that is nowhere.
+    const isUndrawn = event === 'prompt.compose' && modRepliesUndrawn(mod.runtime.hooks)
     return mod.runtime.dispatch(
       event,
-      current,
-      (next, nextJump, nextSinks) => run(index + 1, next, nextSinks ?? sinks, nextJump),
+      isUndrawn ? { ...current, surfaces: [] } : current,
+      (next, nextJump, nextSinks) => run(index + 1, isUndrawn ? { ...next, surfaces: current.surfaces } : next, nextSinks ?? sinks, nextJump),
       (method, args, signal, frame) =>
         withModToolContext(
           bound
@@ -474,6 +490,10 @@ async function callModApi(
       throw new Error(`${mod.plugin.name}: $.${method}: ${result.deny}`)
     return result.value
   }
+  if (method === 'config.set') {
+    if (args.length !== 1) throw new Error('config.set takes { key, value }')
+    return (await import('./configApi.js')).setConfigRow(mod.plugin.name, args[0], signal)
+  }
   if (method === 'prompt.submit') {
     const { enqueueModPrompt } = await import('./promptQueue.js')
     const { isModSessionStopped } = await import('./sessionState.js')
@@ -508,6 +528,30 @@ export async function dispatchModAgentSpawn(input: ModRecord, signal: AbortSigna
     signal,
     getModToolContext()?.dispatchOptions,
   )) as ModRecord
+}
+
+/** `tool.describe`, as the request builders ask it (heldAnswers.ts). */
+const toolDescriber: ToolDescriber = {
+  facts(tool, description) {
+    const facts = {
+      tool: fullMcpToolName(tool.name), description,
+      ...(isDeferredByEngine(tool) ? { isDeferred: true as const } : {}),
+    }
+    const server = tool.isMcp ? tool.mcpInfo?.serverName : undefined
+    if (server === undefined) return { ...facts, provider: { plugin: 'engine', tier: 'core' } }
+    if (isModTool(tool)) return { ...facts, provider: modChainSeat(server).origin }
+    const state = getModSessionBinding()?.getAppState?.() as AppState | undefined
+    const config = state?.mcp.clients.find(client => client.name === server)?.config
+    const origin = config && 'url' in config && URL.canParse(config.url) ? new URL(config.url).origin : 'null'
+    return {
+      ...facts,
+      provider: { plugin: `mcp:${server}`, tier: config?.scope === 'enterprise' ? 'prepend' : 'user' },
+      ...(config ? { mcpServer: { type: config.type ?? 'stdio', ...(origin !== 'null' ? { origin } : {}) } } : {}),
+    }
+  },
+  ask: async facts => (await dispatchModEvent('tool.describe', facts, async e => ({
+    description: e.description, ...(e.isDeferred !== undefined ? { isDeferred: e.isDeferred } : {}),
+  }))) as { description: string; isDeferred?: boolean; breakPromptCache?: boolean },
 }
 
 /** Whether the organization's managed settings install this mod. */
@@ -604,6 +648,14 @@ async function serveModOp(
         canFocus: () => (binding?.canGiveKeyboard?.() ?? false) && !getFocusedModPane() && !isModBandFocused(),
       })
     }
+    case 'config.list':
+      return (await import('./configApi.js')).listConfigRows()
+    case 'theme.set':
+      return setModTheme(event)
+    case 'theme.clear':
+      return clearModTheme()
+    case 'ui.place':
+      return placeModRow(event)
     case 'ui.panes':
       return listModPanes(mod.plugin.name)
     case 'ui.copy':
@@ -629,13 +681,13 @@ async function serveModOp(
       // Raised for the mods above; a record a mod makes is never sent.
       return
     case 'ui.invalidate':
-      // A redraw of what this plugin draws; cached prompt answers are not
-      // kept by Tau, so other events have nothing to drop.
+      // A redraw of what this plugin draws, or another look at how tools
+      // read; other events hold no answer to drop.
       if (event.event === 'ui.render') {
         // A Client that failed in a redraw may be tried again.
         forgetModClientFaults()
         invalidateModSite()
-      }
+      } else if (event.event === 'tool.describe') askToolsAgain()
       return
     default:
       return mod.host(method, codec.args(event), signal, frame)
@@ -858,8 +910,9 @@ setModUiRenderer(renderModSite)
 // how it fails reach that plugin's hooks alone.
 setModClientEvents({
   source(plugin, module) {
-    const mod = active.find(item => item.plugin.name === plugin && allowed(item.plugin) && item.compiled.clients?.[module])
-    return mod ? { digest: mod.compiled.digest, files: mod.compiled.files, clients: mod.compiled.clients! } : undefined
+    const own = active.filter(item => item.plugin.name === plugin && allowed(item.plugin))
+    const mod = own.find(item => item.compiled.clients?.[module]) ?? own[0]
+    return mod ? { digest: mod.compiled.digest, files: mod.compiled.files, clients: mod.compiled.clients ?? {} } : undefined
   },
   async message(plugin, input) {
     const own = active.filter(item => item.plugin.name === plugin)
@@ -948,7 +1001,7 @@ async function callPlainModApi(
     case 'session.append':
       return (await import('./sessionApi.js')).appendSessionRow(input)
     case 'prompt.fill':
-      return (await import('./sessionApi.js')).fillPromptBox(input)
+      return (await import('./sessionApi.js')).fillPromptBox(input, mod.plugin.name)
     case 'prompt.suggest':
       return (await import('./sessionApi.js')).suggestPrompt(input)
     case 'session.send': {
@@ -1231,7 +1284,7 @@ function coreEngineTable(): Record<string, { kind: 'core' }> {
  * step that fails unloads its module, and so does a module calling a noun no
  * module added. Every module's `$` then carries the result.
  */
-async function buildEngine(mods: ActiveMod[]): Promise<void> {
+async function buildEngine(mods: ActiveMod[], refused: (mod: ActiveMod, reason: string) => void): Promise<void> {
   const core = coreEngineTable()
   for (let round = 0; round <= mods.length; round++) {
     const collect: ModTraceEntry[] = []
@@ -1244,7 +1297,10 @@ async function buildEngine(mods: ActiveMod[]): Promise<void> {
     for (const entry of collect)
       if (entry.plugin !== 'engine' && entry.outcome !== 'returned' && entry.outcome !== 'caught' && entry.outcome !== 'passed') {
         const mod = mods.find(item => item.plugin.name === entry.plugin)
-        if (mod) failed.add(mod)
+        if (mod && !failed.has(mod)) {
+          failed.add(mod)
+          refused(mod, `its engine.create hook failed${entry.reason ? `: ${entry.reason}` : ''}`)
+        }
       }
     // Who withheld each core noun missing from the result: walking up from
     // the engine, the first step whose answer lacks a noun its beneath had.
@@ -1271,7 +1327,7 @@ async function buildEngine(mods: ActiveMod[]): Promise<void> {
       for (const call of mod.calls) {
         const [noun, name] = call.split('.') as [string, string]
         if (CORE_NOUNS.has(noun) || lent[noun]?.[name]) continue
-        warn(`${mod.plugin.name}: mod did not load: it calls $.${call}, which no loaded mod adds to $`)
+        if (!failed.has(mod)) refused(mod, `it calls $.${call}, which no loaded mod adds to $`)
         failed.add(mod)
         break
       }
@@ -1378,9 +1434,11 @@ export function orderPluginMods(plugins: LoadedPlugin[]): LoadedPlugin[] {
           dependencies.get(id)?.has(plugin.source),
         ),
     )
-    if (!ready) throw new Error('Cyclic mod dependencies')
-    result.push(ready)
-    remaining.delete(ready.source)
+    // Plugins that depend on each other have no order of their own: the one
+    // found first goes first, and the others still load.
+    const plugin = ready ?? remaining.values().next().value!
+    result.push(plugin)
+    remaining.delete(plugin.source)
   }
   return result
 }
@@ -1405,6 +1463,8 @@ async function disposeMods(mods: readonly ActiveMod[], kept: ReadonlySet<string>
 export async function stopPluginMods(): Promise<void> {
   const previous = active
   active = []
+  setToolDescriber(undefined)
+  publishModIssues([], [])
   disposeModClients()
   await publishModToolRegistries([])
   await disposeMods(previous)
@@ -1412,7 +1472,7 @@ export async function stopPluginMods(): Promise<void> {
 
 /** Called at session start or explicit reload, never by catalog discovery. */
 export async function startPluginMods(reload = false, startupSessionId?: string): Promise<void> {
-  if (loading) {
+  while (loading) {
     await loading
     if (!reload) return
   }
@@ -1423,14 +1483,13 @@ export async function startPluginMods(reload = false, startupSessionId?: string)
     // executeSessionEndHooks owns disposal in its finally path. The general
     // cleanup registry runs before SessionEnd and must not terminate mods early.
     const { loadAllPluginsCacheOnly } = await import('../pluginLoader.js')
-    const { enabled, errors }: PluginLoadResult =
-      await loadAllPluginsCacheOnly()
+    const { enabled }: PluginLoadResult = await loadAllPluginsCacheOnly()
     const candidates = enabled.filter(allowed)
     if (!candidates.length && !active.length) {
+      publishModIssues([], [])
       started = true
       return
     }
-    const { compileMod } = await import('./compiler.js')
     // The org's prepended mods, then a person's (a dependent wraps its
     // dependencies), then the appended ones: the public middleware order.
     const seated = await seatPluginMods(candidates)
@@ -1446,31 +1505,31 @@ export async function startPluginMods(reload = false, startupSessionId?: string)
     const next: ActiveMod[] = []
     const reservedTools = new Map<string, ModToolRegistry>()
     warnings.length = 0
+    const failures: PluginError[] = []
+    const refuse = (plugin: LoadedPlugin, reason: string, by?: string) => {
+      warn(by ? `${plugin.name}: hooks module refused by ${by}: ${reason}` : `${plugin.name}: mod did not load: ${reason}`)
+      failures.push({
+        type: 'mod-load-failed', source: plugin.source, plugin: plugin.name,
+        reason: by ? `refused by ${by}: ${reason}` : reason,
+      })
+    }
+    const { pluginOptionValues } = await import('../pluginOptionsStorage.js')
+    // Compiled side by side, started one by one: each may judge the next.
+    const compiling = new Map(seated.flatMap(({ plugin }) => (plugin.modEntries ?? []).map(entry => {
+      const compiled = loadCompiledMod(plugin.path, entry)
+      compiled.catch(() => {})
+      return [JSON.stringify([plugin.path, entry]), compiled]
+    })))
     for (const { plugin, tier } of seated) {
-      const { loadPluginOptions } = await import('../pluginOptionsStorage.js')
-      const options = {
-        ...Object.fromEntries(
-          Object.entries(plugin.manifest.userConfig ?? {})
-            .filter(([, field]) => field.default !== undefined)
-            .map(([key, field]) => [key, field.default]),
-        ),
-        ...loadPluginOptions(plugin.source),
-      }
+      const options = pluginOptionValues(plugin.source, plugin.manifest.userConfig)
       for (const entry of plugin.modEntries ?? []) {
         let runtime: ModRuntime | undefined
         const commands = new Map<string, ModCommandSpec>()
         try {
-          const compiled = await compileMod(plugin.path, entry)
+          const compiled = await compiling.get(JSON.stringify([plugin.path, entry]))!
           const refusal = await judgeModule(next, plugin, tier, compiled)
           if (refusal) {
-            warn(`${plugin.name}: hooks module refused by ${refusal.by}: ${refusal.reason}`)
-            errors.push({
-              type: 'hook-load-failed',
-              source: plugin.source,
-              plugin: plugin.name,
-              hookPath: entry,
-              reason: `refused by ${refusal.by}: ${refusal.reason}`,
-            })
+            refuse(plugin, refusal.reason, refusal.by)
             continue
           }
           runtime = new ModRuntime(
@@ -1479,15 +1538,16 @@ export async function startPluginMods(reload = false, startupSessionId?: string)
             options,
           )
           await runtime.initialize()
-          // A mod a person installs sees the operator's collector records
-          // alone: its telemetry hooks name that stream, or never run.
-          if (tier === 'user')
-            for (const hook of runtime.hooks) {
-              const refusal = modTelemetryHookRefusal(hook)
-              if (!refusal) continue
-              hook.off = refusal
-              warn(`${plugin.name}: ${hook.event} hook skipped: ${refusal}`)
-            }
+          const registered = (hook: ModHook) => {
+            // A mod a person installs sees the operator's collector records
+            // alone: its telemetry hooks name that stream, or never run.
+            const refusal = tier === 'user' ? modTelemetryHookRefusal(hook) : undefined
+            if (!refusal) return
+            hook.off = refusal
+            warn(`${plugin.name}: ${hook.event} hook skipped: ${refusal}`)
+          }
+          runtime.hooks.forEach(registered)
+          runtime.registered = registered
           const tools = createModToolRegistry({
             plugin: plugin.name,
             isCurrent: () =>
@@ -1537,7 +1597,7 @@ export async function startPluginMods(reload = false, startupSessionId?: string)
                 const all = [...inventory.values()]
                 return Promise.all(
                   all.map(async (tool) => ({
-                    name: tool.name,
+                    name: fullMcpToolName(tool.name),
                     description: await tool.description(
                       {},
                       {
@@ -1576,19 +1636,11 @@ export async function startPluginMods(reload = false, startupSessionId?: string)
           logForDebugging(`hooks module ${plugin.source} loaded, tier ${tier}`)
         } catch (error) {
           await runtime?.dispose()
-          const reason = error instanceof Error ? error.message : String(error)
-          warn(`${plugin.name}: mod did not load: ${reason}`)
-          errors.push({
-            type: 'hook-load-failed',
-            source: plugin.source,
-            plugin: plugin.name,
-            hookPath: entry,
-            reason,
-          })
+          refuse(plugin, error instanceof Error ? error.message : String(error))
         }
       }
     }
-    await buildEngine(next)
+    await buildEngine(next, (mod, reason) => refuse(mod.plugin, reason))
     try {
       await dispatchModSnapshot(
         next,
@@ -1610,8 +1662,21 @@ export async function startPluginMods(reload = false, startupSessionId?: string)
       throw error
     }
     active = next
+    publishModIssues(failures, next.flatMap(({ plugin, runtime, compiled }): ModNote[] => {
+      const events = [...new Set(runtime.hooks.map(hook => hook.event).filter(modEventWaits))]
+      const calls = modUnservedCalls(compiled.calls)
+      const undrawn = modUndrawn(runtime.hooks)
+      const parts = [
+        ...(undrawn.length ? [`what it draws for ${undrawn.join(', ')} does not show`] : []),
+        ...(events.length ? [`hooks on ${events.join(', ')} wait for their events`] : []),
+        ...(calls.length ? [`calls to ${calls.map(call => `$.${call}`).join(', ')} are refused`] : []),
+      ]
+      return parts.length ? [{ source: plugin.source, text: `The mod runs. Tau does not have all it uses yet: ${parts.join('; ')}.` }] : []
+    }))
+    setToolDescriber(next.some(mod => mod.runtime.hooks.some(hook => modHookSelects(hook, 'tool.describe'))) ? toolDescriber : undefined)
     // A site drawn while session.start ran (a pane it opened, the band) was
     // drawn by the snapshot before this one; draw it with this one.
+    renewModClients()
     invalidateModSite()
     await publishModToolRegistries(next.map((mod) => mod.tools))
     started = true
@@ -1620,6 +1685,10 @@ export async function startPluginMods(reload = false, startupSessionId?: string)
       await import('../../skills/skillChangeDetector.js')
     skillChangeDetector.notifyManualReload()
   })()
+  if (getIsInteractive()) {
+    const work = loading
+    void import('./modLoad.js').then(({ trackModLoad }) => trackModLoad(work))
+  }
   try {
     await loading
   } finally {
@@ -1635,7 +1704,12 @@ export async function endPluginMods(
     await dispatchModEvent(
       'session.end',
       { reason, sessionId: getSessionId(), resume: { id: getSessionId() } },
-      async (e) => ({ sessionId: e.sessionId }),
+      async (e) => {
+        // After a /clear or a /resume the process goes on, its phones with it.
+        if (reason !== 'clear' && reason !== 'resume')
+          await (await import('./roster.js')).endRoster(signal)
+        return { sessionId: e.sessionId }
+      },
       signal,
     )
   } finally {

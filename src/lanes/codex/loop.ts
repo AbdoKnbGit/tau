@@ -1,6 +1,7 @@
 import { createHash } from 'crypto'
 import { decodeToolArguments, toolDecodeFields } from '../../services/mcp/decodeStatus.js'
 import { logForDebugging } from '../../utils/debug.js'
+import { applyWordingChange } from '../../utils/plugins/mods/heldAnswers.js'
 /**
  * Codex Lane — Agent Loop + Provider-Shim Entry
  *
@@ -1209,7 +1210,7 @@ function buildCodexToolDeclarations(
         out.push({
           type: 'custom',
           name: 'apply_patch',
-          description: reg.nativeDescription,
+          description: applyWordingChange(reg.nativeDescription, tool.__tau_wording),
           format: { type: 'text' },
         })
       } else {
@@ -1217,7 +1218,7 @@ function buildCodexToolDeclarations(
         out.push({
           type: 'function',
           name: reg.nativeName,
-          description: appendStrictParamsHint(reg.nativeDescription, parameters),
+          description: appendStrictParamsHint(applyWordingChange(reg.nativeDescription, tool.__tau_wording), parameters),
           parameters,
           strict: false,
         })

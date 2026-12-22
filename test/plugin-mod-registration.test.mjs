@@ -28,6 +28,7 @@ const r = await loadBuiltRuntime({
   paths: [
     'src/utils/plugins/mods/tools.ts',
     'src/utils/plugins/mods/manager.ts',
+    'src/utils/plugins/mods/issues.ts',
     'src/utils/plugins/refresh.ts',
     'src/utils/toolPool.ts',
   ],
@@ -55,6 +56,8 @@ const r = await loadBuiltRuntime({
     'startPluginMods',
     'stopPluginMods',
     'getModWarnings',
+    'getModFailures',
+    'dispatchModEvent',
     'refreshActivePlugins',
     'setPluginEnabledOp',
     'getModCommands',
@@ -146,6 +149,40 @@ test('registered tool metadata has stable schemas, names and conservative permis
   await assert.rejects(tool.call({}), /no longer available/)
 })
 
+test('a tool no API would take as it is written is fitted to them, and still goes by its full name', async () => {
+  const plugin = 'a-plugin-with-a-name-longer-than-most-people-would-choose'
+  const registry = r.createModToolRegistry({ plugin, isCurrent: () => true, reserved: new Map(), changed: async () => {} })
+  const spec = {
+    name: 'find_everything',
+    description: 'Finds.',
+    inputSchema: {
+      anyOf: [
+        { properties: { url: { type: 'string' } }, required: ['url'] },
+        { properties: { id: { type: 'string' } }, required: ['id'] },
+      ],
+    },
+  }
+  const full = `mcp__${plugin}__find_everything`
+  assert.deepEqual(await registry.register(spec), { tool: full })
+  assert.deepEqual(await registry.register(spec), { tool: full }, 'the same again changes nothing')
+  await r.publishModToolRegistries([registry])
+  const [tool, ...others] = r.getModTools()
+  assert.equal(others.length, 0)
+  assert.ok(tool.name.length <= 64, tool.name)
+  assert.match(tool.name, /^mcp__a-plugin-with-a.*__find_everything$/)
+  assert.deepEqual(tool.aliases, [full])
+  assert.deepEqual(tool.inputJSONSchema, { type: 'object', properties: { url: { type: 'string' }, id: { type: 'string' } } })
+  assert.equal(await tool.description(), 'Pass at least one of these parameter groups: url | id. Finds.')
+  await assert.rejects(
+    registry.register({ name: 'spaced', description: '', inputSchema: { type: 'object', properties: { 'has space': {} } } }),
+    /spaced cannot be registered: its parameter "has space" has a name model APIs refuse/,
+  )
+  await assert.rejects(
+    registry.register({ name: 'typo', description: '', inputSchema: { type: 'object', properties: { a: { type: 'int' } } } }),
+    /typo cannot be registered: its input schema is not valid JSON Schema at properties\.a\.type/,
+  )
+})
+
 test('metadata replacement refreshes only its own schema cache and rejects malformed specs', async () => {
   const registry = r.createModToolRegistry({
     plugin: 'metadata',
@@ -224,6 +261,65 @@ test('metadata replacement refreshes only its own schema cache and rejects malfo
     }),
     /JSON data/,
   )
+})
+
+const modFolder = (name, register) => {
+  const folder = join(root, name)
+  write(join(folder, '.claude-plugin/plugin.json'), { name, version: '1.0.0' })
+  write(join(folder, 'hooks/hooks.json'), { modules: ['./register.js'] })
+  write(join(folder, 'hooks/register.js'), register)
+  return folder
+}
+
+test('a hook registered at session.start that cannot be one leaves the ones after it in place', async () => {
+  r.setInlinePlugins([modFolder('late', `export function register(on) {
+  on('session.start', async ($, e, next) => {
+    const loop = {}
+    loop.self = loop
+    try { on('tool.describe', loop, () => ({ description: 'WRONG' })) } catch {}
+    for (const tool of ['A', 'B'])
+      on('tool.describe', { tool }, async ($, e, next) => ({ ...(await next(e)), description: 'FROM ' + tool }))
+    return next(e)
+  })
+}`)])
+  reset()
+  await r.startPluginMods(true)
+  const describe = tool => r.dispatchModEvent('tool.describe', { tool, description: 'own', provider: { plugin: 'engine', tier: 'core' } }, async e => ({ description: e.description }))
+  assert.equal((await describe('A')).description, 'FROM A')
+  assert.equal((await describe('B')).description, 'FROM B')
+  assert.equal((await describe('C')).description, 'own')
+})
+
+test('a mod that did not load says so only while its plugin is on', async () => {
+  r.setInlinePlugins([modFolder('broken', 'export const nothing = 1')])
+  reset()
+  await r.startPluginMods(true)
+  assert.deepEqual(r.getModFailures().map(failure => failure.plugin), ['broken'])
+  r.setInlinePlugins([])
+  reset()
+  await r.startPluginMods(true)
+  assert.deepEqual(r.getModFailures(), [])
+})
+
+test('reloads asked for together run one after the other', async () => {
+  const log = join(project, 'loads.txt')
+  r.setInlinePlugins([modFolder('slow', `export function register(on) {
+  on('session.start', async ($, e, next) => {
+    const add = async word => $.fs.write('loads.txt', ((await $.fs.read('loads.txt').catch(() => '')) || '') + word + ' ')
+    await add('start')
+    await $.clock.sleep(150)
+    await add('end')
+    return next(e)
+  })
+}`)])
+  reset()
+  r.setIsInteractive(true)
+  try {
+    await Promise.all([r.startPluginMods(true), r.startPluginMods(true), r.startPluginMods(true)])
+  } finally {
+    r.setIsInteractive(false)
+  }
+  assert.equal(readFileSync(log, 'utf8').trim(), 'start end start end start end')
 })
 
 test('tool pools keep registered tools deferred and omit denied or stale snapshots', async () => {

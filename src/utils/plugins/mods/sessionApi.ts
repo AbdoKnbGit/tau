@@ -154,14 +154,16 @@ export function readPromptBox(): ModRecord {
   return getModSessionBinding()?.readPrompt?.() ?? { text: '', cursor: 0 }
 }
 
-export function fillPromptBox(input: unknown): ModRecord {
+export function fillPromptBox(input: unknown, plugin?: string): ModRecord {
   if (!isRecord(input) || typeof input.text !== 'string')
     throw new Error('prompt.fill takes { text, mode }')
   const mode = input.mode ?? 'replace'
   if (!['replace', 'append', 'insert'].includes(mode))
     throw new Error('prompt.fill mode is replace, append or insert')
+  if (input.cursor !== undefined && !Number.isInteger(input.cursor))
+    throw new Error('prompt.fill cursor is a whole number')
   const binding = getModSessionBinding()
-  const filled = binding?.fillPrompt?.(input.text, mode)
+  const filled = binding?.fillPrompt?.(input.text, mode, plugin, input.cursor === undefined ? undefined : Math.max(0, input.cursor))
   const box = readPromptBox()
   return { isFilled: filled === true, text: box.text, cursor: box.cursor }
 }

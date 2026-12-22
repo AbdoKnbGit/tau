@@ -36,6 +36,7 @@ function fixture() {
     clearClassifierApprovals: noop,
     clearSessionMessagesCache: noop,
     clearBetaTracingState: noop,
+    dropModAnswers: noop,
     resetMicrocompactState: noop,
   }
   for (const path of [

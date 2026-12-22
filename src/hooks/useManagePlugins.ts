@@ -17,7 +17,7 @@ import { loadPluginAgents } from '../utils/plugins/loadPluginAgents.js'
 import { getPluginCommands } from '../utils/plugins/loadPluginCommands.js'
 import { loadPluginHooks } from '../utils/plugins/loadPluginHooks.js'
 import { loadPluginLspServers } from '../utils/plugins/lspPluginIntegration.js'
-import { loadPluginMcpServers } from '../utils/plugins/mcpPluginIntegration.js'
+import { getPluginMcpLoadErrors, loadPluginMcpServers } from '../utils/plugins/mcpPluginIntegration.js'
 import { rerunCommandSourcePlugins } from '../utils/plugins/commandSourceRefresh.js'
 import { notifyPluginsUpdated } from '../utils/plugins/pluginAutoupdate.js'
 import { detectAndUninstallDelistedPlugins } from '../utils/plugins/pluginBlocklist.js'
@@ -121,7 +121,10 @@ export function useManagePlugins({
       // into AppState.plugins.errors (Doctor UI), not just telemetry.
       const mcpServerCounts = await Promise.all(
         enabled.map(async p => {
-          if (p.mcpServers) return Object.keys(p.mcpServers).length
+          if (p.mcpServers) {
+            errors.push(...getPluginMcpLoadErrors(p))
+            return Object.keys(p.mcpServers).length
+          }
           const servers = await loadPluginMcpServers(p, errors)
           if (servers) p.mcpServers = servers
           return servers ? Object.keys(servers).length : 0

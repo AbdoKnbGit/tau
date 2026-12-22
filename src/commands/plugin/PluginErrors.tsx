@@ -55,6 +55,7 @@ export function formatErrorMessage(error: PluginError): string {
     case 'plugin-cache-miss':
       return `Plugin "${error.plugin}" not cached at ${error.installPath}`;
     case 'plugin-renamed':
+    case 'mod-load-failed':
       return getPluginErrorMessage(error);
     case 'generic-error':
       return error.error;
@@ -94,6 +95,8 @@ export function getErrorGuidance(error: PluginError): string | null {
       }
     case 'hook-load-failed':
       return 'Check hooks.json file syntax and structure';
+    case 'mod-load-failed':
+      return 'The rest of the plugin works. /reload-plugins tries the mod again';
     case 'component-load-failed':
       return `Check ${error.component} directory structure and file permissions`;
     case 'mcpb-download-failed':

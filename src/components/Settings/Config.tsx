@@ -59,6 +59,8 @@ import { isFullscreenEnvEnabled } from '../../utils/fullscreen.js';
 import { syncLspServerManagerWithSettings } from '../../services/lsp/manager.js';
 import { commitModelSwitch, restoreModelSnapshot } from '../../utils/hooks/commitModelSwitch.js';
 import { type EffortLevel, toPersistableEffort } from '../../utils/effort.js';
+import { writeConfigRow } from '../../utils/plugins/mods/configChange.js';
+import { THEME_SETTINGS } from '../../utils/theme.js';
 type Props = {
   onClose: (result?: string, options?: {
     display?: CommandResultDisplay;
@@ -1540,6 +1542,18 @@ export function Config({
     isActive: showSubmenu === null && !isSearchMode && !headerFocused
   });
 
+  // Mods watching `config.set` see a change first, and may refuse or replace it.
+  function change<T extends boolean | string>(id: string, value: T, previous: boolean | string, write: (value: T) => void, options?: readonly string[]): void {
+    void writeConfigRow(id, value, previous, write, options)?.then(setModelSwitchError);
+  }
+  // What a dialog of its own picked is taken as it is, or refused.
+  function pick(id: string, picked: string, previous: string, write: () => void): void {
+    change(id, picked, previous, value => {
+      if (value !== picked) throw new Error('only its own dialog in /config changes this setting');
+      write();
+    });
+  }
+
   // Settings navigation and toggle actions via configurable keybindings.
   // Only active when not in search mode and no submenu is open.
   const toggleSetting = useCallback(() => {
@@ -1548,17 +1562,18 @@ export function Config({
       return;
     }
     if (setting_0.type === 'boolean') {
-      isDirty.current = true;
-      setting_0.onChange(!setting_0.value);
-      if (setting_0.id === 'thinkingEnabled') {
-        const newValue = !setting_0.value;
-        const backToInitial = newValue === initialThinkingEnabled.current;
-        if (backToInitial) {
-          setShowThinkingWarning(false);
-        } else if (context.messages.some(m_0 => m_0.type === 'assistant')) {
-          setShowThinkingWarning(true);
+      change(setting_0.id, !setting_0.value, setting_0.value, newValue => {
+        isDirty.current = true;
+        setting_0.onChange(newValue);
+        if (setting_0.id === 'thinkingEnabled') {
+          const backToInitial = newValue === initialThinkingEnabled.current;
+          if (backToInitial) {
+            setShowThinkingWarning(false);
+          } else if (context.messages.some(m_0 => m_0.type === 'assistant')) {
+            setShowThinkingWarning(true);
+          }
         }
-      }
+      });
       return;
     }
     if (setting_0.id === 'theme' || setting_0.id === 'model' || setting_0.id === 'subagentModel' || setting_0.id === 'teammateDefaultModel' || setting_0.id === 'showExternalIncludesDialog' || setting_0.id === 'outputStyle' || setting_0.id === 'language' || setting_0.id === 'spinnerVerbs') {
@@ -1617,27 +1632,31 @@ export function Config({
         return;
       } else {
         // Switching to latest - just do it and clear minimumVersion
-        isDirty.current = true;
-        updateSettingsForSource('userSettings', {
-          autoUpdatesChannel: 'latest',
-          minimumVersion: undefined
-        });
-        setSettingsData(prev_24 => ({
-          ...prev_24,
-          autoUpdatesChannel: 'latest',
-          minimumVersion: undefined
-        }));
-        logEvent('tengu_autoupdate_channel_changed', {
-          channel: 'latest' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+        pick('autoUpdatesChannel', 'latest', currentChannel, () => {
+          isDirty.current = true;
+          updateSettingsForSource('userSettings', {
+            autoUpdatesChannel: 'latest',
+            minimumVersion: undefined
+          });
+          setSettingsData(prev_24 => ({
+            ...prev_24,
+            autoUpdatesChannel: 'latest',
+            minimumVersion: undefined
+          }));
+          logEvent('tengu_autoupdate_channel_changed', {
+            channel: 'latest' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+          });
         });
       }
       return;
     }
     if (setting_0.type === 'enum') {
-      isDirty.current = true;
       const currentIndex = setting_0.options.indexOf(setting_0.value);
       const nextIndex = (currentIndex + 1) % setting_0.options.length;
-      setting_0.onChange(setting_0.options[nextIndex]!);
+      change(setting_0.id, setting_0.options[nextIndex]!, setting_0.value, newValue => {
+        isDirty.current = true;
+        setting_0.onChange(newValue);
+      }, setting_0.options);
       return;
     }
   }, [autoUpdaterDisabledReason, filteredSettingsItems, selectedIndex, settingsData?.autoUpdatesChannel, setTabsHidden]);
@@ -1726,8 +1745,10 @@ export function Config({
       {modelSwitchError && <Text color="error">{modelSwitchError}</Text>}
       {showSubmenu === 'Theme' ? <>
           <ThemePicker onThemeSelect={setting_1 => {
-        isDirty.current = true;
-        setTheme(setting_1);
+        change('theme', setting_1, themeSetting, theme => {
+          isDirty.current = true;
+          setTheme(theme);
+        }, THEME_SETTINGS);
         setShowSubmenu(null);
         setTabsHidden(false);
       }} onCancel={() => {
@@ -1745,7 +1766,7 @@ export function Config({
           </Box>
         </> : showSubmenu === 'Model' ? <>
           <ModelPicker initial={mainLoopModel} deferSelectionEffects onSelect={(model_0, effort, commitSelection) => {
-        void onChangeMainModelConfig(model_0, effort, commitSelection);
+        pick('model', model_0 ?? 'Default (recommended)', mainLoopModel ?? 'Default (recommended)', () => void onChangeMainModelConfig(model_0, effort, commitSelection));
         setShowSubmenu(null);
         setTabsHidden(false);
       }} onCancel={() => {
@@ -1769,15 +1790,17 @@ export function Config({
         // User settings, so the choice applies in every project. The picker
         // only adds or replaces a pick, writing each of its keys, so merging
         // the whole value into the file is exact; undefined deletes a key.
-        const result = updateSettingsForSource('userSettings', {
-          subagentModel
+        pick('subagentModel', describeSubagentModel(subagentModel), describeSubagentModel(settingsData?.subagentModel), () => {
+          const result = updateSettingsForSource('userSettings', {
+            subagentModel
+          });
+          if (result.error) {
+            logError(result.error);
+            return;
+          }
+          isDirty.current = true;
+          setSettingsData(getInitialSettings());
         });
-        if (result.error) {
-          logError(result.error);
-          return;
-        }
-        isDirty.current = true;
-        setSettingsData(getInitialSettings());
       }} onCancel={() => {
         setShowSubmenu(null);
         setTabsHidden(false);
@@ -1798,21 +1821,23 @@ export function Config({
         if (globalConfig.teammateDefaultModel === undefined && model_1 === null) {
           return;
         }
-        isDirty.current = true;
-        saveGlobalConfig(current_23 => current_23.teammateDefaultModel === model_1 ? current_23 : {
-          ...current_23,
-          teammateDefaultModel: model_1
-        });
-        setGlobalConfig({
-          ...getGlobalConfig(),
-          teammateDefaultModel: model_1
-        });
-        setChanges(prev_25 => ({
-          ...prev_25,
-          teammateDefaultModel: teammateModelDisplayString(model_1)
-        }));
-        logEvent('tengu_teammate_default_model_changed', {
-          model: model_1 as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+        pick('teammateDefaultModel', teammateModelDisplayString(model_1), teammateModelDisplayString(globalConfig.teammateDefaultModel), () => {
+          isDirty.current = true;
+          saveGlobalConfig(current_23 => current_23.teammateDefaultModel === model_1 ? current_23 : {
+            ...current_23,
+            teammateDefaultModel: model_1
+          });
+          setGlobalConfig({
+            ...getGlobalConfig(),
+            teammateDefaultModel: model_1
+          });
+          setChanges(prev_25 => ({
+            ...prev_25,
+            teammateDefaultModel: teammateModelDisplayString(model_1)
+          }));
+          logEvent('tengu_teammate_default_model_changed', {
+            model: model_1 as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+          });
         });
       }} onCancel={() => {
         setShowSubmenu(null);
@@ -1837,19 +1862,21 @@ export function Config({
           </Text>
         </> : showSubmenu === 'OutputStyle' ? <>
           <OutputStylePicker initialStyle={currentOutputStyle} onComplete={style => {
-        isDirty.current = true;
-        setCurrentOutputStyle(style ?? DEFAULT_OUTPUT_STYLE_NAME);
         setShowSubmenu(null);
         setTabsHidden(false);
+        pick('outputStyle', style ?? DEFAULT_OUTPUT_STYLE_NAME, currentOutputStyle, () => {
+          isDirty.current = true;
+          setCurrentOutputStyle(style ?? DEFAULT_OUTPUT_STYLE_NAME);
 
-        // Save to local settings
-        updateSettingsForSource('localSettings', {
-          outputStyle: style
-        });
-        void logEvent('tengu_output_style_changed', {
-          style: (style ?? DEFAULT_OUTPUT_STYLE_NAME) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          source: 'config_panel' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          settings_source: 'localSettings' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+          // Save to local settings
+          updateSettingsForSource('localSettings', {
+            outputStyle: style
+          });
+          void logEvent('tengu_output_style_changed', {
+            style: (style ?? DEFAULT_OUTPUT_STYLE_NAME) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+            source: 'config_panel' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+            settings_source: 'localSettings' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+          });
         });
       }} onCancel={() => {
         setShowSubmenu(null);
@@ -1863,18 +1890,20 @@ export function Config({
           </Text>
         </> : showSubmenu === 'Language' ? <>
           <LanguagePicker initialLanguage={currentLanguage} onComplete={language => {
-        isDirty.current = true;
-        setCurrentLanguage(language);
         setShowSubmenu(null);
         setTabsHidden(false);
+        pick('language', language ?? 'Default (English)', currentLanguage ?? 'Default (English)', () => {
+          isDirty.current = true;
+          setCurrentLanguage(language);
 
-        // Save to user settings
-        updateSettingsForSource('userSettings', {
-          language
-        });
-        void logEvent('tengu_language_changed', {
-          language: (language ?? 'default') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          source: 'config_panel' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+          // Save to user settings
+          updateSettingsForSource('userSettings', {
+            language
+          });
+          void logEvent('tengu_language_changed', {
+            language: (language ?? 'default') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+            source: 'config_panel' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+          });
         });
       }} onCancel={() => {
         setShowSubmenu(null);
@@ -1893,15 +1922,17 @@ export function Config({
 
         // Save to user settings so the choice applies in every project.
         // undefined (On) deletes the key and brings back the built-in verbs.
-        const result = updateSettingsForSource('userSettings', {
-          spinnerVerbs
+        pick('spinnerVerbs', describeSpinnerVerbs(spinnerVerbs), describeSpinnerVerbs(settingsData?.spinnerVerbs), () => {
+          const result = updateSettingsForSource('userSettings', {
+            spinnerVerbs
+          });
+          if (result.error) {
+            logError(result.error);
+            return;
+          }
+          isDirty.current = true;
+          setSettingsData(getInitialSettings());
         });
-        if (result.error) {
-          logError(result.error);
-          return;
-        }
-        isDirty.current = true;
-        setSettingsData(getInitialSettings());
       }} onCancel={() => {
         setShowSubmenu(null);
         setTabsHidden(false);

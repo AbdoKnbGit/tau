@@ -13,7 +13,7 @@ import { errorMessage } from '../../utils/errors.js';
 import { loadMcpServerUserConfig, saveMcpServerUserConfig } from '../../utils/plugins/mcpbHandler.js';
 import { getUnconfiguredChannels, type UnconfiguredChannel } from '../../utils/plugins/mcpPluginIntegration.js';
 import { loadAllPlugins } from '../../utils/plugins/pluginLoader.js';
-import { getUnconfiguredOptions, loadPluginOptions, type PluginOptionSchema, type PluginOptionValues, savePluginOptions } from '../../utils/plugins/pluginOptionsStorage.js';
+import { getUnconfiguredOptions, pluginOptionValues, type PluginOptionSchema, type PluginOptionValues, savePluginOptions } from '../../utils/plugins/pluginOptionsStorage.js';
 import { PluginOptionsDialog } from './PluginOptionsDialog.js';
 
 /**
@@ -74,7 +74,7 @@ export function PluginOptionsFlow({
         title: `Configure ${plugin.name}`,
         subtitle: 'Plugin options',
         schema: unconfigured,
-        load: () => loadPluginOptions(pluginId),
+        load: () => pluginOptionValues(pluginId, plugin.manifest.userConfig),
         save: values => savePluginOptions(pluginId, values, plugin.manifest.userConfig!)
       });
     }

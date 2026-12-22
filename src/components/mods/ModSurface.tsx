@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { Box, Link, Text, useInput } from '../../ink.js';
+import { Box, Link, Text, useAnimationFrame, useInput } from '../../ink.js';
 import ScrollBox, { type ScrollBoxHandle } from '../../ink/components/ScrollBox.js';
 import type { DOMElement } from '../../ink/dom.js';
 import { isFullscreenEnvEnabled } from '../../utils/fullscreen.js';
+import { getInitialSettings } from '../../utils/settings/settings.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
 import type { ClickEvent } from '../../ink/events/click-event.js';
@@ -222,6 +223,31 @@ function RasterView({ props, cells }: { props: Rec; cells: string }): React.Reac
       <Text key={index} color={run.fg as never} backgroundColor={run.bg as never}>{run.text}</Text>)}</Text>)}</Box>;
 }
 
+const PROGRESS_CELLS = 20;
+/** A Progress: its label and a bar with its figure, or a spinner for a task
+ * with no known end (no value, or a value and max that make no fraction). */
+function ProgressView({ props }: { props: Rec }): React.ReactNode {
+  const max = props.max === undefined ? 1 : props.max;
+  const known = typeof props.value === 'number' && Number.isFinite(props.value) &&
+    typeof max === 'number' && Number.isFinite(max) && max > 0;
+  const label = String(props.label);
+  const figure = typeof props.valueText === 'string' && props.valueText ? props.valueText : undefined;
+  const tint = (color(props.color) ?? 'claude') as never;
+  if (!known) return <ProgressRunning label={label} figure={figure} tint={tint} />;
+  const part = Math.min(1, Math.max(0, (props.value as number) / (max as number)));
+  const filled = Math.round(part * PROGRESS_CELLS);
+  return <Text wrap="truncate-end">{label} <Text color={tint}>{'█'.repeat(filled)}</Text><Text dimColor>{'░'.repeat(PROGRESS_CELLS - filled)} {figure ?? `${Math.round(part * 100)}%`}</Text></Text>;
+}
+
+const PROGRESS_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const PROGRESS_FRAME_MS = 120;
+function ProgressRunning({ label, figure, tint }: { label: string; figure?: string; tint: never }): React.ReactNode {
+  const [still] = React.useState(() => getInitialSettings().prefersReducedMotion === true);
+  const [ref, time] = useAnimationFrame(still ? null : PROGRESS_FRAME_MS);
+  const frame = still ? '●' : PROGRESS_FRAMES[Math.floor(time / PROGRESS_FRAME_MS) % PROGRESS_FRAMES.length];
+  return <Box ref={ref as never}><Text wrap="truncate-end"><Text color={tint}>{frame}</Text> {label}{figure ? <Text dimColor> {figure}</Text> : null}</Text></Box>;
+}
+
 type TreeState = {
   site: string;
   columns: number;
@@ -371,6 +397,8 @@ function NodeBody({ node, state, inText, scope }: { node: ModUiNode; state: Tree
     }
     case 'Raster':
       return <RasterView props={props} cells={getModRasterCells(state.site, String(props.key)) ?? String(props.cells)} />;
+    case 'Progress':
+      return <ProgressView props={props} />;
     case 'Image':
       return <Text dimColor>[{typeof props.alt === 'string' ? props.alt : 'image'}]</Text>;
     case 'Client':
@@ -402,10 +430,11 @@ function ModClientRegion({ node, state }: { node: Element; state: TreeState }): 
   const module = typeof props.module === 'string' ? props.module : '';
   const site = state.site;
   const plugin = site.startsWith('Pane:') ? site.slice(5, site.lastIndexOf(':')) : getModSite(site)?.owners?.get(key) ?? '';
-  // A reload of the mods ends every instance: this region mounts the new code.
+  // A reload of the mods ends what runs code no longer loaded: this region
+  // mounts the new code. One release for each mount, the same instance or not.
   const generation = useSyncExternalStore(subscribeModClients, getModClientGeneration);
   const instance = useMemo(() => mountModClient(plugin, site, key, module), [plugin, site, key, module, generation]);
-  useEffect(() => () => releaseModClient(instance), [instance]);
+  useEffect(() => () => releaseModClient(instance), [instance, generation]);
   useSyncExternalStore(instance.subscribe, () => instance.version);
   // Redrawn when the keyboard comes to it or leaves it.
   useSyncExternalStore(subscribeModClientKeyboard, () => getModClientKeyboard(site) === instance);

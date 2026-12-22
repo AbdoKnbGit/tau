@@ -14,7 +14,8 @@ import { jsonParse } from '../slowOperations.js'
 import { getPluginDataDir } from './pluginDirectories.js'
 import {
   getPluginStorageId,
-  loadPluginOptions,
+  emptyOptionValues,
+  pluginOptionValues,
   type PluginOptionValues,
   substitutePluginVariables,
   substituteUserConfigVariables,
@@ -338,13 +339,12 @@ export async function getPluginLspServers(
 
   // Resolve environment variables. Top-level manifest.userConfig values
   // become available as ${user_config.KEY} in LSP command/args/env.
-  // Gate on manifest.userConfig — same rationale as buildMcpUserConfig:
-  // loadPluginOptions always returns {} so without this guard userConfig is
-  // truthy for every plugin and substituteUserConfigVariables throws on any
-  // unresolved ${user_config.X}. Also skips unneeded keychain reads.
-  const userConfig = plugin.manifest.userConfig
-    ? loadPluginOptions(getPluginStorageId(plugin))
-    : undefined
+  // Gate on manifest.userConfig — same rationale as buildMcpUserConfig.
+  const schema = plugin.manifest.userConfig
+  const userConfig = schema && {
+    ...emptyOptionValues(schema),
+    ...pluginOptionValues(getPluginStorageId(plugin), schema),
+  }
   const resolvedServers: Record<string, LspServerConfig> = {}
   for (const [name, config] of Object.entries(servers)) {
     resolvedServers[name] = resolvePluginLspEnvironment(

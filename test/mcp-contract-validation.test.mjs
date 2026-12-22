@@ -224,12 +224,18 @@ test('an unknown $schema dialect does not stop validation', () => {
   assert.equal(c.checkMcpArguments(tool, {}).ok, false)
 })
 
-test('an uncompilable contract is reported as such, not as bad arguments', () => {
+test('a contract this validator cannot read is left to the server that wrote it, and never trusted blind', () => {
+  const python = mcpTool('mcp__fixture__python', {
+    type: 'object',
+    properties: { id: { type: 'string', pattern: '(?i)^[a-z]+$' } },
+  })
+  assert.deepEqual(c.checkMcpArguments(python, { id: 'a' }), { ok: true })
   const tool = mcpTool('mcp__fixture__broken', {
     type: 'object',
     properties: { id: { $ref: '#/$defs/Missing' } },
   })
-  const result = c.checkMcpArguments(tool, { id: 'a' })
+  assert.deepEqual(c.checkMcpArguments(tool, { id: 'a' }), { ok: true })
+  const result = c.checkMcpArguments(tool, { id: 'a' }, { blind: true })
   assert.equal(result.ok, false)
   assert.equal(result.reason, 'unsupported_contract')
 })

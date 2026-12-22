@@ -2,6 +2,16 @@
  * Shared utilities for expanding environment variables in MCP server configurations
  */
 
+import { getProjectRoot } from '../../bootstrap/state.js'
+
+/** What Tau itself defines for a server's config, when the environment does
+ * not: the project folder, spelled so that it survives a shell. */
+function ownVariable(name: string): string | undefined {
+  if (name !== 'CLAUDE_PROJECT_DIR') return undefined
+  const root = getProjectRoot()
+  return process.platform === 'win32' ? root.replaceAll('\\', '/') : root
+}
+
 /**
  * Expand environment variables in a string value
  * Handles ${VAR} and ${VAR:-default} syntax
@@ -16,7 +26,7 @@ export function expandEnvVarsInString(value: string): {
   const expanded = value.replace(/\$\{([^}]+)\}/g, (match, varContent) => {
     // Split on :- to support default values (limit to 2 parts to preserve :- in defaults)
     const [varName, defaultValue] = varContent.split(':-', 2)
-    const envValue = process.env[varName]
+    const envValue = process.env[varName] ?? ownVariable(varName)
 
     if (envValue !== undefined) {
       return envValue

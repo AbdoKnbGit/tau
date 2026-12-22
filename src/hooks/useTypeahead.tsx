@@ -29,6 +29,8 @@ import { getSlackChannelSuggestions, hasSlackMcpServer } from '../utils/suggesti
 import { TEAM_LEAD_NAME } from '../utils/swarm/constants.js';
 import { applyFileSuggestion, findLongestCommonPrefix, onIndexBuildComplete, startBackgroundCacheRefresh } from './fileSuggestions.js';
 import { generateUnifiedSuggestions } from './unifiedSuggestions.js';
+import { isModCommand, MODS_LOADING, pendingCommand } from '../utils/plugins/mods/modLoad.js';
+import { isModSuggestion, type ModSuggestion, useModSuggestions } from './useModSuggestions.js';
 
 // Unicode-aware character class for file path tokens:
 // \p{L} = letters (CJK, Latin, Cyrillic, etc.)
@@ -428,7 +430,7 @@ export function useTypeahead({
   setSuggestionsState,
   suggestionsState: {
     suggestions,
-    selectedSuggestion,
+    selectedSuggestion: selectedRow,
     commandArgumentHint
   },
   suppressSuggestions = false,
@@ -436,10 +438,64 @@ export function useTypeahead({
   onModeChange
 }: Props): UseTypeaheadResult {
   const {
-    addNotification
+    addNotification,
+    removeNotification
   } = useNotifications();
   const thinkingToggleShortcut = useShortcutDisplay('chat:thinkingToggle', 'Chat', 'alt+t');
   const [suggestionType, setSuggestionType] = useState<SuggestionType>('none');
+  // Rows mods add lie beneath the engine's own, unhighlighted until reached.
+  const {
+    rows: modRows,
+    dismiss: dismissModRows
+  } = useModSuggestions(input, cursorOffset, suppressSuggestions, () => setSuggestionsState(prev => prev.selectedSuggestion < prev.suggestions.length ? prev : {
+    ...prev,
+    selectedSuggestion: prev.suggestions.length > 0 ? 0 : -1
+  }));
+  // The draft whose Enter waits for the mods; the note saying so is drawn
+  // where the rows are.
+  const [waitingFor, setWaitingFor] = useState<string | undefined>(undefined);
+  const isWaiting = waitingFor !== undefined && waitingFor === input;
+  const rows = useMemo(() => isWaiting ? [] : modRows.length > 0 ? [...suggestions, ...modRows] : suggestions, [isWaiting, suggestions, modRows]);
+  const selectedSuggestion = selectedRow < rows.length ? selectedRow : suggestions.length > 0 ? 0 : -1;
+  // Enter on a `/name` that is no command yet, while the mods come up: it runs
+  // once one brought it, else the highlighted row does as ever.
+  const draft = useRef({
+    input,
+    commands,
+    onSubmit,
+    waitingFor
+  });
+  draft.current = {
+    input,
+    commands,
+    onSubmit,
+    waitingFor
+  };
+  const waitForModCommand = useCallback((typed: string, otherwise: () => void): boolean => {
+    const pending = pendingCommand(typed, draft.current.commands);
+    if (!pending) return false;
+    if (draft.current.waitingFor === typed) return true;
+    draft.current.waitingFor = typed;
+    setWaitingFor(typed);
+    if (!isModCommand(typed)) addNotification(MODS_LOADING);
+    void pending.then(() => {
+      setWaitingFor(undefined);
+      removeNotification(MODS_LOADING.key);
+      // Typed on meanwhile: that Enter was for another draft.
+      if (draft.current.input !== typed) return;
+      if (isModCommand(typed)) draft.current.onSubmit(typed.trimEnd(), /* isSubmittingSlashCommand */true);else otherwise();
+    });
+    return true;
+  }, [addNotification, removeNotification]);
+  const takeModRow = useCallback((row: ModSuggestion) => {
+    const {
+      text,
+      start
+    } = row.metadata;
+    dismissModRows();
+    onInputChange(input.slice(0, start) + text + input.slice(cursorOffset));
+    setCursorOffset(start + text.length);
+  }, [dismissModRows, onInputChange, setCursorOffset, input, cursorOffset]);
 
   // Compute max column width from ALL commands once (not filtered results)
   // This prevents layout shift when filtering
@@ -1004,6 +1060,12 @@ export function useTypeahead({
       }
     }
 
+    const row = rows[Math.max(0, selectedSuggestion)];
+    if (isModSuggestion(row)) {
+      takeModRow(row);
+      return;
+    }
+
     // If we have active suggestions, select one
     if (suggestions.length > 0) {
       // Cancel any pending debounced fetches to prevent flicker when accepting
@@ -1212,19 +1274,26 @@ export function useTypeahead({
         setMaxColumnWidth(undefined);
       }
     }
-  }, [suggestions, selectedSuggestion, input, suggestionType, commands, mode, onInputChange, setCursorOffset, onSubmit, clearSuggestions, cursorOffset, updateSuggestions, mcpResources, setSuggestionsState, agents, debouncedFetchFileSuggestions, debouncedFetchSlackChannels, effectiveGhostText, getAtMemberSuggestions]);
+  }, [suggestions, rows, takeModRow, selectedSuggestion, input, suggestionType, commands, mode, onInputChange, setCursorOffset, onSubmit, clearSuggestions, cursorOffset, updateSuggestions, mcpResources, setSuggestionsState, agents, debouncedFetchFileSuggestions, debouncedFetchSlackChannels, effectiveGhostText, getAtMemberSuggestions]);
 
   // Handle enter key press - apply and execute suggestions
   const handleEnter = useCallback(() => {
-    if (selectedSuggestion < 0 || suggestions.length === 0) return;
-    const suggestion = suggestions[selectedSuggestion];
+    if (selectedSuggestion < 0 || rows.length === 0) return;
+    const suggestion = rows[selectedSuggestion];
+    if (isModSuggestion(suggestion)) {
+      takeModRow(suggestion);
+      return;
+    }
     if (suggestionType === 'command' && selectedSuggestion < suggestions.length) {
       if (suggestion) {
-        applyCommandSuggestion(suggestion, true,
-        // execute on return
-        commands, onInputChange, setCursorOffset, onSubmit);
-        debouncedFetchFileSuggestions.cancel();
-        clearSuggestions();
+        const run = () => {
+          applyCommandSuggestion(suggestion, true,
+          // execute on return
+          draft.current.commands, onInputChange, setCursorOffset, draft.current.onSubmit);
+          debouncedFetchFileSuggestions.cancel();
+          clearSuggestions();
+        };
+        if (!waitForModCommand(input, run)) run();
       }
     } else if (suggestionType === 'command-argument' && selectedSuggestion < suggestions.length) {
       if (suggestion && applyReportFormatSuggestion(suggestion, true, onInputChange, setCursorOffset, onSubmit)) {
@@ -1314,7 +1383,7 @@ export function useTypeahead({
         clearSuggestions();
       }
     }
-  }, [suggestions, selectedSuggestion, suggestionType, commands, input, cursorOffset, mode, onInputChange, setCursorOffset, onSubmit, clearSuggestions, debouncedFetchFileSuggestions, debouncedFetchSlackChannels]);
+  }, [suggestions, rows, takeModRow, waitForModCommand, selectedSuggestion, suggestionType, commands, input, cursorOffset, mode, onInputChange, setCursorOffset, onSubmit, clearSuggestions, debouncedFetchFileSuggestions, debouncedFetchSlackChannels]);
 
   // Handler for autocomplete:accept - accepts current suggestion via Tab or Right Arrow
   const handleAutocompleteAccept = useCallback(() => {
@@ -1326,25 +1395,26 @@ export function useTypeahead({
     debouncedFetchFileSuggestions.cancel();
     debouncedFetchSlackChannels.cancel();
     clearSuggestions();
+    dismissModRows();
     // Remember the input when dismissed to prevent immediate re-triggering
     dismissedForInputRef.current = input;
-  }, [debouncedFetchFileSuggestions, debouncedFetchSlackChannels, clearSuggestions, input]);
+  }, [debouncedFetchFileSuggestions, debouncedFetchSlackChannels, clearSuggestions, dismissModRows, input]);
 
   // Handler for autocomplete:previous - selects previous suggestion
   const handleAutocompletePrevious = useCallback(() => {
     setSuggestionsState(prev => ({
       ...prev,
-      selectedSuggestion: prev.selectedSuggestion <= 0 ? suggestions.length - 1 : prev.selectedSuggestion - 1
+      selectedSuggestion: prev.selectedSuggestion <= 0 ? rows.length - 1 : prev.selectedSuggestion - 1
     }));
-  }, [suggestions.length, setSuggestionsState]);
+  }, [rows.length, setSuggestionsState]);
 
   // Handler for autocomplete:next - selects next suggestion
   const handleAutocompleteNext = useCallback(() => {
     setSuggestionsState(prev => ({
       ...prev,
-      selectedSuggestion: prev.selectedSuggestion >= suggestions.length - 1 ? 0 : prev.selectedSuggestion + 1
+      selectedSuggestion: prev.selectedSuggestion >= rows.length - 1 ? 0 : prev.selectedSuggestion + 1
     }));
-  }, [suggestions.length, setSuggestionsState]);
+  }, [rows.length, setSuggestionsState]);
 
   // Autocomplete context keybindings - only active when suggestions are visible
   const autocompleteHandlers = useMemo(() => ({
@@ -1356,7 +1426,7 @@ export function useTypeahead({
 
   // Register autocomplete as an overlay so CancelRequestHandler defers ESC handling
   // This ensures ESC dismisses autocomplete before canceling running tasks
-  const isAutocompleteActive = suggestions.length > 0 || !!effectiveGhostText;
+  const isAutocompleteActive = rows.length > 0 || !!effectiveGhostText;
   const isModalOverlayActive = useIsModalOverlayActive();
   useRegisterOverlay('autocomplete', isAutocompleteActive);
   // Register Autocomplete context so it appears in activeContexts for other handlers.
@@ -1400,7 +1470,7 @@ export function useTypeahead({
     // Don't handle tab if shift is pressed (used for mode cycle)
     if (e.key === 'tab' && !e.shift) {
       // Skip if autocomplete is handling this (suggestions or ghost text exist)
-      if (suggestions.length > 0 || effectiveGhostText) {
+      if (rows.length > 0 || effectiveGhostText) {
         return;
       }
       // Accept prompt suggestion if it exists in AppState
@@ -1428,7 +1498,7 @@ export function useTypeahead({
     }
 
     // Only continue with navigation if we have suggestions
-    if (suggestions.length === 0) return;
+    if (rows.length === 0) return;
 
     // Handle Ctrl-N/P for navigation (arrows handled by keybindings)
     // Skip if we're in the middle of a chord sequence to allow chords like ctrl+f n
@@ -1465,7 +1535,7 @@ export function useTypeahead({
     }
   });
   return {
-    suggestions,
+    suggestions: rows,
     selectedSuggestion,
     suggestionType,
     maxColumnWidth,

@@ -66,6 +66,8 @@ on('command.run',{command:'api-read'},async($,e)=>{const r=await $.tool.call({to
         return
       }
       let raw = ''
+      // A character may be split over two chunks; the bodies are compared.
+      request.setEncoding('utf8')
       for await (const part of request) raw += part
       if (
         !request.url.includes('/messages') ||

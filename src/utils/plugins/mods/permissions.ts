@@ -1,3 +1,4 @@
+import { fullMcpToolName } from '../../../services/mcp/toolGuard.js'
 import type { Tool, ToolUseContext } from '../../../Tool.js'
 import type {
   PermissionDecision,
@@ -121,7 +122,7 @@ async function evaluate(
   const ceiling = protectedDecision?.behavior
   const core = describe(baseline, ceiling)
   const event = {
-    tool: tool.name,
+    tool: fullMcpToolName(tool.name),
     input,
     ...(options.toolUseID ? { tool_use_id: options.toolUseID } : {}),
     ...(readonly ? { isReadOnly: true as const } : {}),

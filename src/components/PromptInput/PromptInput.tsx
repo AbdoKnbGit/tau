@@ -31,6 +31,8 @@ import { useInputBuffer } from '../../hooks/useInputBuffer.js';
 import { useMainLoopModel } from '../../hooks/useMainLoopModel.js';
 import { usePromptSuggestion } from '../../hooks/usePromptSuggestion.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
+import { type BoxWriter, useModPromptBox } from '../../hooks/useModPromptBox.js';
+import { isModSuggestion } from '../../hooks/useModSuggestions.js';
 import { useTypeahead } from '../../hooks/useTypeahead.js';
 import type { BorderTextOptions } from '../../ink/render-border.js';
 import { stringWidth } from '../../ink/stringWidth.js';
@@ -188,6 +190,7 @@ type Props = {
   insertTextRef?: React.MutableRefObject<{
     insert: (text: string) => void;
     setInputWithCursor: (value: string, cursor: number) => void;
+    sign?: (value: string, by: BoxWriter) => void;
     cursorOffset: number;
   } | null>;
   voiceInterimRange?: {
@@ -275,6 +278,20 @@ function PromptInput({
     lastInternalInputRef.current = value;
     onInputChange(value);
   }, [onInputChange]);
+  const modBox = useModPromptBox(input, cursorOffset, box => {
+    trackAndSetInput(box.text);
+    setCursorOffset(box.cursor);
+  });
+  // A write mods are told the author of; the others are the engine's own.
+  const writeInput = React.useCallback((value: string, by: BoxWriter, from?: { text: string; cursor: number }) => {
+    modBox.writes(value, by, from);
+    trackAndSetInput(value);
+  }, [modBox, trackAndSetInput]);
+  const recallInput = React.useCallback((value: string) => writeInput(value, {
+    kind: 'history'
+  }), [writeInput]);
+  // Whether the highlighted row is one a mod added: Enter takes it then.
+  const isModRowLitRef = useRef(false);
   // Expose an insertText function so callers (e.g. STT) can splice text at the
   // current cursor position instead of replacing the entire input.
   if (insertTextRef) {
@@ -292,7 +309,8 @@ function PromptInput({
         lastInternalInputRef.current = value;
         onInputChange(value);
         setCursorOffset(cursor);
-      }
+      },
+      sign: modBox.writes
     };
   }
   const store = useAppStateStore();
@@ -372,7 +390,7 @@ function PromptInput({
   } = useHistorySearch(entry => {
     setPastedContents(entry.pastedContents);
     void onSubmit(entry.display);
-  }, input, trackAndSetInput, setCursorOffset, cursorOffset, onModeChange, mode, isSearchingHistory, setIsSearchingHistory, setPastedContents, pastedContents);
+  }, input, recallInput, setCursorOffset, cursorOffset, onModeChange, mode, isSearchingHistory, setIsSearchingHistory, setPastedContents, pastedContents);
   // Counter for paste IDs (shared between images and text).
   // Compute initial value once from existing messages (for --continue/--resume).
   // useRef(fn()) evaluates fn() on every render and discards the result after
@@ -879,7 +897,7 @@ function PromptInput({
   });
   // detectModeCharacter is false when restoring text that already belongs to
   // a mode (history): a restored `!!cmd` keeps its second `!`.
-  const applyInputChange = useCallback((value: string, detectModeCharacter: boolean) => {
+  const applyInputChange = useCallback((value: string, detectModeCharacter: boolean, by: BoxWriter) => {
     if (value === '?') {
       logEvent('tengu_help_toggled', {});
       setHelpOpen(v => !v);
@@ -913,7 +931,7 @@ function PromptInput({
         onModeChange(newMode);
         const valueWithoutMode = getValueFromInput(value).replaceAll('\t', '    ');
         pushToBuffer(input, cursorOffset, pastedContents);
-        trackAndSetInput(valueWithoutMode);
+        writeInput(valueWithoutMode, by);
         setCursorOffset(valueWithoutMode.length);
         return;
       }
@@ -930,9 +948,12 @@ function PromptInput({
       ...prev,
       footerSelection: null
     });
-    trackAndSetInput(processedValue);
-  }, [trackAndSetInput, onModeChange, mode, input, cursorOffset, pushToBuffer, pastedContents, dismissStashHint, setAppState]);
-  const onChange = useCallback((value: string) => applyInputChange(value, true), [applyInputChange]);
+    writeInput(processedValue, by, {
+      text: input,
+      cursor: cursorOffset
+    });
+  }, [writeInput, onModeChange, mode, input, cursorOffset, pushToBuffer, pastedContents, dismissStashHint, setAppState]);
+  const onChange = useCallback((value: string) => applyInputChange(value, true, 'typed'), [applyInputChange]);
   const {
     resetHistory,
     onHistoryUp,
@@ -940,7 +961,9 @@ function PromptInput({
     dismissSearchHint,
     historyIndex
   } = useArrowKeyHistory((value: string, historyMode: HistoryMode, pastedContents: Record<number, PastedContent>) => {
-    applyInputChange(value, false);
+    applyInputChange(value, false, {
+      kind: 'history'
+    });
     onModeChange(historyMode);
     setPastedContents(pastedContents);
   }, input, pastedContents, setCursorOffset, mode);
@@ -1109,6 +1132,9 @@ function PromptInput({
       logForDebugging(`[onSubmit] early return: suggestions showing (count=${suggestionsState.suggestions.length})`);
       return; // Don't submit, user needs to clear suggestions first
     }
+    if (isModRowLitRef.current && !isSubmittingSlashCommand) {
+      return;
+    }
 
     // Log suggestion outcome if one exists
     if (promptSuggestionState.text && promptSuggestionState.shownAt > 0) {
@@ -1161,6 +1187,7 @@ function PromptInput({
     markAccepted,
     onModeChange
   });
+  isModRowLitRef.current = isModSuggestion(suggestions[selectedSuggestion]);
 
   // Track if prompt suggestion should be shown (computed later with terminal width).
   // Hidden in teammate view — suggestion is leader-context only.
@@ -1272,7 +1299,9 @@ function PromptInput({
       insertTextAtCursor(formatPastedTextRef(pasteId, numLines));
     } else {
       // For shorter pastes, just insert the text normally
-      insertTextAtCursor(text);
+      insertTextAtCursor(text, {
+        kind: 'edit'
+      });
     }
   }
   const lazySpaceInputFilter = useCallback((input: string, key: Key): string => {
@@ -1281,11 +1310,20 @@ function PromptInput({
     if (isNonSpacePrintable(input, key)) return ' ' + input;
     return input;
   }, []);
-  function insertTextAtCursor(text: string) {
+  const readInputKey = useCallback((input: string, key: Key): string => {
+    modBox.presses(input, key);
+    return lazySpaceInputFilter(input, key);
+  }, [modBox, lazySpaceInputFilter]);
+  function insertTextAtCursor(text: string, by: BoxWriter = {
+    kind: 'engine'
+  }) {
     // Push current state to buffer before inserting
     pushToBuffer(input, cursorOffset, pastedContents);
     const newInput = input.slice(0, cursorOffset) + text + input.slice(cursorOffset);
-    trackAndSetInput(newInput);
+    writeInput(newInput, by, {
+      text: input,
+      cursor: cursorOffset
+    });
     setCursorOffset(cursorOffset + text.length);
   }
   const doublePressEscFromEmpty = useDoublePress(() => {}, () => onShowMessageSelector());
@@ -1339,20 +1377,27 @@ function PromptInput({
     if (canUndo) {
       const previousState = undo();
       if (previousState) {
-        trackAndSetInput(previousState.text);
+        writeInput(previousState.text, {
+          kind: 'undo'
+        });
         setCursorOffset(previousState.cursorOffset);
         setPastedContents(previousState.pastedContents);
       }
     }
-  }, [canUndo, undo, trackAndSetInput, setPastedContents]);
+  }, [canUndo, undo, writeInput, setPastedContents]);
 
   // Handler for chat:newline - insert a newline at the cursor position
   const handleNewline = useCallback(() => {
     pushToBuffer(input, cursorOffset, pastedContents);
     const newInput = input.slice(0, cursorOffset) + '\n' + input.slice(cursorOffset);
-    trackAndSetInput(newInput);
+    writeInput(newInput, {
+      kind: 'edit'
+    }, {
+      text: input,
+      cursor: cursorOffset
+    });
     setCursorOffset(cursorOffset + 1);
-  }, [input, cursorOffset, trackAndSetInput, setCursorOffset, pushToBuffer, pastedContents]);
+  }, [input, cursorOffset, writeInput, setCursorOffset, pushToBuffer, pastedContents]);
 
   // Handler for chat:externalEditor - edit in $EDITOR
   const handleExternalEditor = useCallback(async () => {
@@ -2253,7 +2298,13 @@ function PromptInput({
     // cursor can't move further (important for wrapped text and multi-line input).
     onHistoryUp: handleHistoryUp,
     onHistoryDown: handleHistoryDown,
-    onHistoryReset: resetHistory,
+    onHistoryReset: () => {
+      // Ctrl+C and Esc Esc empty the box; that is no edit of the text.
+      modBox.writes('', {
+        kind: 'clear'
+      });
+      resetHistory();
+    },
     placeholder,
     onExit,
     onExitMessage: (show, key) => setExitMessage({
@@ -2266,7 +2317,10 @@ function PromptInput({
     disableCursorMovementForUpDownKeys: suggestions.length > 0 || !!footerItemSelected,
     disableEscapeDoublePress: suggestions.length > 0,
     cursorOffset,
-    onChangeCursorOffset: setCursorOffset,
+    onChangeCursorOffset: offset => {
+      modBox.moves();
+      setCursorOffset(offset);
+    },
     onPaste: onTextPaste,
     onIsPastingChange: setIsPasting,
     focus: !isSearchingHistory && !isModalOverlayActive && !footerItemSelected,
@@ -2275,14 +2329,16 @@ function PromptInput({
     onUndo: canUndo ? () => {
       const previousState = undo();
       if (previousState) {
-        trackAndSetInput(previousState.text);
+        writeInput(previousState.text, {
+          kind: 'undo'
+        });
         setCursorOffset(previousState.cursorOffset);
         setPastedContents(previousState.pastedContents);
       }
     } : undefined,
     highlights: combinedHighlights,
     inlineGhostText,
-    inputFilter: lazySpaceInputFilter,
+    inputFilter: readInputKey,
     inputMode: mode
   };
   const getBorderColor = (): keyof Theme => {

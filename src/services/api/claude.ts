@@ -61,6 +61,7 @@ import {
   splitSysPromptPrefix,
   toolToAPISchema,
 } from '../../utils/api.js'
+import { hasToolDescriber } from '../../utils/plugins/mods/heldAnswers.js'
 import { getOauthAccountInfo } from '../../utils/auth.js'
 import {
   getBedrockExtraBodyParamsBetas,
@@ -1629,6 +1630,17 @@ async function* queryModel(
       }
     }
   }
+
+  // A loaded mod may word a tool or say where it waits: settled before
+  // anything below reads either.
+  if (hasToolDescriber())
+    await Promise.all(tools.map(tool => toolToAPISchema(tool, {
+      getToolPermissionContext: options.getToolPermissionContext,
+      tools,
+      agents: options.agents,
+      allowedAgentTypes: options.allowedAgentTypes,
+      model: options.model,
+    })))
 
   // Check if tool search is enabled (checks mode, model support, and threshold for auto mode)
   // This is async because it may need to calculate MCP tool description sizes for TstAuto mode

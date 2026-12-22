@@ -257,6 +257,12 @@ export const MOD_OP_CODECS: Readonly<Record<string, ModOpCodec>> = {
     args: event => [event],
     pinned: ['to'],
   },
+  'config.list': noArgs,
+  // The whole theme in one object (themeApi.ts checks it); a hook above may
+  // rewrite any part of it.
+  'theme.set': { event: ([theme]) => options(theme), args: event => [event] },
+  'theme.clear': noArgs,
+  'ui.place': { event: ([row]) => options(row), args: event => [event], pinned: ['id'] },
   // A mark always means anthropic: it takes no `to`.
   'telemetry.mark': {
     event: ([entry]) => {
@@ -318,6 +324,18 @@ const ENGINE_EVENTS = [
   'engine.create',
   // A system prompt rendered: its sections, each { id, text, scope }.
   'prompt.compose',
+  // The prompt box: an edit the person makes, a change nothing they typed
+  // made, and the token at the cursor for the typeahead (promptBox.ts).
+  'prompt.edit',
+  'prompt.change',
+  'prompt.autocomplete',
+  // A settings row about to change, and what the model reads about a tool.
+  'config.set',
+  'tool.describe',
+  // A remote client joining or leaving, and a row the conversation keeps.
+  'session.attach',
+  'session.detach',
+  'session.append',
 ]
 
 /** Every settings hook event Tau raises to mods as `classic.<Event>`; `e` is
@@ -346,7 +364,27 @@ export const MOD_EVENTS = new Set([
 export const CORE_NOUNS = new Set([
   'agent', 'attribution', 'audio', 'clock', 'command', 'config', 'env', 'fs',
   'http', 'mcp', 'model', 'plugin', 'process', 'prompt', 'session', 'settings',
-  'skill', 'state', 'store', 'telemetry', 'theme', 'tool', 'turn', 'ui',
+  'skill', 'state', 'store', 'telemetry', 'theme', 'tool', 'turn', 'ui', 'vcs',
+  'wasm',
+])
+
+/**
+ * Claude Code events Tau does not raise yet that only watch, restyle, or stand
+ * above a `$` call Tau does not serve. A module that hooks one loads, its other
+ * hooks work, and the person is told which one waits (modEventWaits). An event
+ * that can refuse or rewrite what runs is not here: a guard nobody would ask
+ * must not look installed, so its module is refused (modEventPatternError).
+ */
+const WAITING_EVENTS = new Set([
+  'agent.call', 'agent.limits', 'attribution.text', 'classic.Interrupt',
+  'command.describe', 'config.describe', 'fs.copy', 'fs.remove', 'fs.rename',
+  'process.close', 'process.end', 'process.hookEnv', 'process.open',
+  'process.read', 'process.send', 'process.signal', 'prompt.paint',
+  'session.info', 'session.machine', 'session.measure', 'session.redact',
+  'session.state', 'session.stop', 'session.waitUntil', 'ui.cancelNotify',
+  'ui.key', 'ui.offer', 'ui.pointer', 'ui.resolve', 'ui.tip', 'ui.view',
+  'vcs.detect', 'vcs.diff', 'vcs.isolate', 'vcs.list', 'vcs.release',
+  'vcs.status', 'wasm.compile',
 ])
 
 export const MOD_METHODS = new Set([
@@ -358,27 +396,37 @@ export const MOD_METHODS = new Set([
   'prompt.compose',
   'tool.call',
   'tool.check',
+  'config.set',
 ])
+
+/** The calls of `calls` on Claude Code's own nouns that Tau does not serve
+ * yet: each rejects when it is made, as an unknown method does there, and the
+ * rest of the module works. */
+export const modUnservedCalls = (calls: readonly string[]): string[] =>
+  [...new Set(calls)].filter(call => CORE_NOUNS.has(call.split('.')[0]!) && !MOD_METHODS.has(call)).sort()
 
 /** Every namespace Claude Code's events live under. A glob over one that Tau
  * does not raise yet selects nothing rather than failing the module. */
-const NAMESPACES = new Set([
-  'agent', 'attribution', 'audio', 'classic', 'clock', 'command', 'config',
-  'engine', 'env', 'fs', 'http', 'mcp', 'model', 'plugin', 'process', 'prompt',
-  'session', 'settings', 'skill', 'state', 'store', 'telemetry', 'tool',
-  'turn', 'ui',
-])
+const NAMESPACES = new Set([...CORE_NOUNS, 'classic', 'engine'])
 
 const isGlob = (pattern: string) =>
   pattern === '*' ||
   (pattern.endsWith('.*') && NAMESPACES.has(pattern.slice(0, -2)))
 
+/** An event under a noun of another mod's, which Claude Code has none of. */
+const isOtherNoun = (pattern: string) => {
+  const [noun, name, ...rest] = pattern.split('.')
+  return !!noun && !!name && !rest.length && !NAMESPACES.has(noun) &&
+    /^[a-z][A-Za-z0-9]*$/.test(noun) && /^\w+$/.test(name)
+}
+
 /**
  * Why `on()` refuses a pattern, or undefined when it accepts it: a supported
- * event, every event (`*`), a namespace (`tool.*`), or all but some (`!tool.*`).
+ * event, one that may wait (modEventWaits), every event (`*`), a namespace
+ * (`tool.*`), or all but some (`!tool.*`).
  */
 export function modEventPatternError(pattern: string): string | undefined {
-  if (MOD_EVENTS.has(pattern) || isGlob(pattern)) return undefined
+  if (MOD_EVENTS.has(pattern) || WAITING_EVENTS.has(pattern) || isGlob(pattern) || isOtherNoun(pattern)) return undefined
   if (pattern.startsWith('!')) {
     const negated = pattern.slice(1)
     const [namespace, name, ...rest] = negated.split('.')
@@ -391,6 +439,43 @@ export function modEventPatternError(pattern: string): string | undefined {
     return `Invalid mod event pattern "${pattern}"`
   }
   return `Tau does not yet support mod event "${pattern}"`
+}
+
+/** Whether a hook on the event loads and is never asked: the person is told. */
+export const modEventWaits = (pattern: string): boolean => WAITING_EVENTS.has(pattern) || isOtherNoun(pattern)
+
+/** The components Tau asks a mod to draw. */
+const DRAWN_COMPONENTS = new Set(['Pane', 'AbovePrompt'])
+
+/** The components a module's `ui.render` hooks name that Tau never asks them
+ * to draw: the person is told. */
+export function modUndrawn(hooks: readonly { event: string; matcher?: unknown }[]): string[] {
+  const named = hooks.filter(hook => hook.event === 'ui.render')
+    .flatMap(hook => (hook.matcher as Record<string, unknown> | undefined)?.component ?? [])
+  return [...new Set(named)].filter((name): name is string => typeof name === 'string' && !DRAWN_COMPONENTS.has(name)).sort()
+}
+
+/** Whether a module redraws the model's replies, and Tau would show them as
+ * they were written. */
+export const modRepliesUndrawn = (hooks: readonly { event: string; matcher?: unknown }[]): boolean =>
+  modUndrawn(hooks).some(name => name === 'AssistantMessage' || name === 'CodeBlock')
+
+/** The doors a conversation's row comes in by that Tau raises `session.append` for. */
+const APPEND_DOORS = new Set(['response'])
+
+/**
+ * Why a registered hook would miss part of what it asks for, which only its
+ * filter tells: a `session.append` hook must name doors Tau raises. One that
+ * rewrites every row a session keeps (to take secrets out, say) would leave
+ * the others as they are without a word. A filter crosses from the worker as
+ * JSON, a RegExp as `{ __tauRegexp, flags }`.
+ */
+export function modHookGap(hook: { event: string; matcher?: unknown }): string | undefined {
+  if (hook.event !== 'session.append') return undefined
+  const door = (hook.matcher as Record<string, unknown> | undefined)?.door
+  const wanted = Array.isArray(door) ? door : [door]
+  if (wanted.length && wanted.every(item => typeof item === 'string' && APPEND_DOORS.has(item))) return undefined
+  return `Tau raises session.append for the doors ${[...APPEND_DOORS].join(', ')} only; its hook must name them, as in on('session.append', { door: 'response' }, hook)`
 }
 
 /** Events a glob or negation never selects, only their own name: hooking

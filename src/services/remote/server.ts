@@ -598,9 +598,11 @@ export async function startRemoteServer(
         shut(client.ws, 1001, 'host stopped')
       }
       for (const ws of waiting) shut(ws, 1001, 'host stopped')
+      const left = [...clients.values()]
       clients.clear()
       waiting.clear()
       setClientCount(0)
+      for (const { connection } of left) hooks.onConnection?.({ type: 'left', connection })
       clearInterval(heartbeat)
       wss.close()
       http.close()

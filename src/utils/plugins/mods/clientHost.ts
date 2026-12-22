@@ -30,6 +30,8 @@ export type ModClientInstance = {
 
 type Live = ModClientInstance & {
   realm?: ModClientRealm
+  /** The load of the plugin whose code it runs. */
+  digest?: string
   props?: string
   /** Props a ui.message hook answered, until the drawing hands new ones. */
   answered?: string
@@ -111,8 +113,11 @@ export function mountModClient(plugin: string, site: string, key: string, module
   live.set(id, instance)
   const source = events?.source(plugin, module)
   const entry = source?.clients[module]
+  instance.digest = source?.digest
   if (!source || !entry) {
-    fail(instance, 'load', source ? `${module} is not one of the plugin's Client modules` : 'the plugin is not loaded')
+    fail(instance, 'load', !source ? 'the plugin is not loaded'
+      : module ? `the plugin's hooks module gives no Client this path as a string literal`
+        : 'it names no module: give it its file as a string literal, like module="./spinner.tsx"')
     return instance
   }
   try {
@@ -325,14 +330,34 @@ export function subscribeModClients(listener: () => void): () => void {
   hostListeners.add(listener)
   return () => { hostListeners.delete(listener) }
 }
-/** The mods stopped (a reload, the session's end): every instance ends, its
- * timers with it, and what is drawn again runs the code loaded next. */
+function mountAfresh(): void {
+  generation++
+  for (const listener of [...hostListeners]) listener()
+}
+/** The mods stopped: every instance ends, its timers with it. */
 export function disposeModClients(): void {
   for (const instance of listModClients()) dispose(instance as Live)
   keyboards.clear()
   faultRedraws.clear()
-  generation++
-  for (const listener of [...hostListeners]) listener()
+  mountAfresh()
+}
+/**
+ * The mods were loaded again. An instance that failed, or runs code that is
+ * not what is loaded now, ends, and its region mounts anew; one whose code is
+ * the same keeps its state. A plugin or module that is gone is left to the
+ * redraw that takes its drawing away.
+ */
+export function renewModClients(): void {
+  let hasEnded = false
+  for (const instance of live.values()) {
+    const source = events?.source(instance.plugin, instance.module)
+    if (!source?.clients[instance.module] || (source.digest === instance.digest && !instance.fault)) continue
+    if (keyboards.get(instance.site) === instance) keyboards.delete(instance.site)
+    dispose(instance)
+    hasEnded = true
+  }
+  faultRedraws.clear()
+  if (hasEnded) mountAfresh()
 }
 
 /** Which Client of a site holds the keyboard: a click gave it, Esc gives it back. */

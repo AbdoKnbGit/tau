@@ -10,6 +10,8 @@ import { tmpdir } from 'os';
 import figures from 'figures';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- / n N Esc [ v are bare letters in transcript modal context, same class as g/G/j/k in ScrollKeybindingHandler
 import { useInput } from '../ink.js';
+import { type BoxWriter, useModPromptDraft } from '../hooks/useModPromptBox.js';
+import { areModsLoading, MODS_LOADING, withModCommands } from '../utils/plugins/mods/modLoad.js';
 import { useSearchInput } from '../hooks/useSearchInput.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { useSearchHighlight } from '../ink/hooks/use-search-highlight.js';
@@ -296,6 +298,7 @@ import { LspRecommendationMenu } from 'src/components/LspRecommendation/LspRecom
 import { useClaudeCodeHintRecommendation } from 'src/hooks/useClaudeCodeHintRecommendation.js';
 import { PluginHintMenu } from 'src/components/ClaudeCodeHint/PluginHintMenu.js';
 import { DesktopUpsellStartup, shouldShowDesktopUpsellStartup } from 'src/components/DesktopUpsell/DesktopUpsellStartup.js';
+import { useModLoadStatus } from 'src/hooks/notifs/useModLoadStatus.js';
 import { usePluginInstallationStatus } from 'src/hooks/notifs/usePluginInstallationStatus.js';
 import { usePluginAutoupdateNotification } from 'src/hooks/notifs/usePluginAutoupdateNotification.js';
 import { useNpmUpdateNotification } from 'src/hooks/notifs/useNpmUpdateNotification.js';
@@ -862,6 +865,7 @@ export function REPL({
   });
   useAutoModeUnavailableNotification();
   usePluginInstallationStatus();
+  useModLoadStatus();
   usePluginAutoupdateNotification();
   useNpmUpdateNotification();
   useSettingsErrors();
@@ -1491,10 +1495,13 @@ export function REPL({
   const [inputValue, setInputValueRaw] = useState(() => consumeEarlyInput());
   const inputValueRef = useRef(inputValue);
   inputValueRef.current = inputValue;
+  useModPromptDraft(inputValue);
   const insertTextRef = useRef<{
     insert: (text: string) => void;
     setInputWithCursor: (value: string, cursor: number) => void;
     cursorOffset: number;
+    /** Says who writes `value` next, for the mods watching the box. */
+    sign?: (value: string, by: BoxWriter) => void;
   } | null>(null);
 
   // Wrap setInputValue to co-locate suppression state updates.
@@ -2905,11 +2912,21 @@ export function REPL({
       text: inputValueRef.current,
       cursor: insertTextRef.current?.cursorOffset ?? inputValueRef.current.length
     }),
-    fillPrompt: (text, mode) => {
+    fillPrompt: (text, mode, plugin, caret) => {
       if (modDialogRef.current) return false;
       const current = inputValueRef.current;
       const cursor = Math.min(insertTextRef.current?.cursorOffset ?? current.length, current.length);
-      modSetInputRef.current(mode === 'append' ? current + text : mode === 'insert' ? current.slice(0, cursor) + text + current.slice(cursor) : text);
+      const filled = mode === 'append' ? current + text : mode === 'insert' ? current.slice(0, cursor) + text + current.slice(cursor) : text;
+      const box = insertTextRef.current;
+      if (plugin) box?.sign?.(filled, {
+        kind: 'plugin',
+        name: plugin
+      });
+      if (box) {
+        const at = Math.min(caret ?? (mode === 'insert' ? cursor + text.length : filled.length), filled.length);
+        box.setInputWithCursor(filled, at);
+        box.cursorOffset = at;
+      } else modSetInputRef.current(filled);
       return true;
     },
     suggestPrompt: text => {
@@ -2927,6 +2944,7 @@ export function REPL({
       return true;
     },
     getAppState: () => store.getState(),
+    setAppState: update => store.setState(update),
     toast: (plugin, text, timeoutMs) => {
       if (isModToastHold()) {
         const held = modHeldToastsRef.current;
@@ -3757,7 +3775,9 @@ export function REPL({
         });
         idleHintShownRef.current = false;
       }
-      const shouldTreatAsImmediate = queryGuard.isActive && (matchingCommand?.immediate || options?.fromKeybinding);
+      // A slow mod does not keep /plugin or /mcp from opening either. With
+      // arguments a command may ask the model, which the start hooks precede.
+      const shouldTreatAsImmediate = queryGuard.isActive ? matchingCommand?.immediate || options?.fromKeybinding : matchingCommand?.immediate && !commandArgs && areModsLoading();
       if (matchingCommand && shouldTreatAsImmediate && matchingCommand.type === 'local-jsx') {
         // Only clear input if the submitted text matches what's in the prompt.
         // When a command keybinding fires, input is "/<command>" but the actual
@@ -4077,7 +4097,14 @@ export function REPL({
     }
 
     // Ensure SessionStart hook context is available before the first API call.
+    // A mod still loading at Enter may bring the command typed. A prompt shows
+    // as being worked on meanwhile; a command or a shell line has to say so.
+    const mayBeModCommand = isSlashCommand && !disableSlashCommands && !options?.voiceMode;
+    const isAwaited = (isSlashCommand || inputMode === 'bash') && areModsLoading();
+    if (isAwaited) addNotification(MODS_LOADING);
     await awaitPendingHooks();
+    const known = mayBeModCommand ? await withModCommands(input, commands) : commands;
+    if (isAwaited) removeNotification(MODS_LOADING.key);
     await handlePromptSubmit({
       input,
       uuid: submissionUuid,
@@ -4085,11 +4112,20 @@ export function REPL({
       queryGuard,
       isExternalLoading,
       mode: options?.voiceMode ? 'prompt' : inputMode,
-      commands,
+      commands: known,
       onInputChange: options?.voiceMode ? () => {} : setInputValue,
       setPastedContents: options?.voiceMode ? () => {} : setPastedContents,
       setToolJSX,
-      getToolUseContext,
+      getToolUseContext: known === commands ? getToolUseContext : (...args) => {
+        const context = getToolUseContext(...args);
+        return {
+          ...context,
+          options: {
+            ...context.options,
+            commands: known
+          }
+        };
+      },
       messages: messagesRef.current,
       mainLoopModel,
       pastedContents: options?.voiceMode ? {} : pastedContents,
@@ -4136,7 +4172,7 @@ export function REPL({
   // messages array in downstream closures (PromptInput, handleAutoRunIssue).
   // Heap analysis showed ~9 REPL scopes and ~15 messages array versions
   // accumulating after #20174/#20175, all traced to this dep.
-  mainLoopModel, pastedContents, ideSelection, setUserInputOnProcessing, setAbortController, addNotification, onQuery, stashedPrompt, setStashedPrompt, setAppState, onBeforeQuery, canUseTool, remoteSession, setMessages, awaitPendingHooks, repinScroll]);
+  mainLoopModel, pastedContents, ideSelection, setUserInputOnProcessing, setAbortController, addNotification, onQuery, stashedPrompt, setStashedPrompt, setAppState, onBeforeQuery, canUseTool, remoteSession, setMessages, awaitPendingHooks, repinScroll, disableSlashCommands, removeNotification]);
 
   // Resume a stopped subagent with a message, on its own conversation (the
   // path SendMessage takes too). While one resume is starting, a second

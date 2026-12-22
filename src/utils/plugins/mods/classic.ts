@@ -85,6 +85,47 @@ function validateClassicResult(event: string, value: ModRecord): void {
       throw new Error(`${key} must be a string`)
   }
 }
+/** The answers of the prompt box, settings, tool description and roster
+ * events. Hooks spread `e` into some of them, so keys an answer does not name
+ * are left alone rather than refused. */
+const ANSWERS: Readonly<Record<string, (value: ModRecord) => void>> = {
+  'prompt.edit': value => {
+    if (typeof value.text !== 'string' || !Number.isInteger(value.cursor) || value.cursor < 0 || value.cursor > value.text.length)
+      throw new Error('prompt.edit must return { text, cursor }, the cursor within the text')
+    if (value.decorations !== undefined && !Array.isArray(value.decorations))
+      throw new Error('prompt.edit decorations is a list')
+  },
+  'prompt.change': value => {
+    if (typeof value.text !== 'string') throw new Error('prompt.change must return { text }')
+  },
+  'prompt.autocomplete': value => {
+    if (!Array.isArray(value.suggestions) || value.suggestions.some((row: unknown) =>
+      !isRecord(row) || typeof row.text !== 'string' || !row.text ||
+      ['label', 'description'].some(field => row[field] !== undefined && typeof row[field] !== 'string')))
+      throw new Error('prompt.autocomplete must return { suggestions: [{ text, label?, description? }] }')
+  },
+  'config.set': value => {
+    const denied = value.deny !== undefined
+    if (denied ? typeof value.deny !== 'string' || !value.deny.trim() || value.value !== undefined : value.value === undefined)
+      throw new Error('config.set must return { value } or { deny: reason }')
+  },
+  'tool.describe': value => {
+    if (typeof value.description !== 'string') throw new Error('tool.describe must return { description }')
+    for (const field of ['isDeferred', 'breakPromptCache'])
+      if (value[field] !== undefined && typeof value[field] !== 'boolean') throw new Error(`tool.describe ${field} is true or false`)
+  },
+  'session.attach': value => {
+    if (typeof value.clientId !== 'string') throw new Error('session.attach must return { clientId }')
+  },
+  'session.detach': value => {
+    if (typeof value.clientId !== 'string') throw new Error('session.detach must return { clientId }')
+  },
+  'session.append': value => {
+    if (!isRecord(value.message) || !Array.isArray(value.message.content) || typeof value.uuid !== 'string')
+      throw new Error('session.append must return { message, uuid }, as its next() gave them')
+  },
+}
+
 export function validateModResult(
   event: string,
   result: unknown,
@@ -153,6 +194,10 @@ export function validateModResult(
       total += section.text.length
     }
     if (total > 2_000_000) throw new Error('prompt.compose sections hold at most 2,000,000 characters')
+    return
+  }
+  if (ANSWERS[event]) {
+    ANSWERS[event]!(value)
     return
   }
   // The worker hands `$` across as a table of noun descriptors.

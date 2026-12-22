@@ -34,7 +34,6 @@ import {
   ListResourcesResultSchema,
   ListRootsRequestSchema,
   type ListToolsResult,
-  ListToolsResultSchema,
   McpError,
   type PromptMessage,
   type ResourceLink,
@@ -43,7 +42,12 @@ import mapValues from 'lodash-es/mapValues.js'
 import memoize from 'lodash-es/memoize.js'
 import zipObject from 'lodash-es/zipObject.js'
 import pMap from 'p-map'
-import { getOriginalCwd, getSessionId } from '../../bootstrap/state.js'
+import { z } from 'zod/v4'
+import {
+  getOriginalCwd,
+  getProjectRoot,
+  getSessionId,
+} from '../../bootstrap/state.js'
 import type { Command } from '../../commands.js'
 import { getOauthConfig } from '../../constants/oauth.js'
 import { PRODUCT_URL } from '../../constants/product.js'
@@ -113,11 +117,18 @@ import {
 } from './elicitationHandler.js'
 import { buildMcpToolName } from './mcpStringUtils.js'
 import { listAllPages, memoizeDiscovery } from './discovery.js'
+import { describeConnectionFailure } from './connectionFailure.js'
 import { normalizeNameForMCP } from './normalization.js'
+import {
+  guardListedTools,
+  noteDroppedMcpTools,
+  wireMcpToolName,
+} from './toolGuard.js'
 import {
   attachOutcome,
   cancelledBeforeSendOutcome,
   describeOutcome,
+  failedOutcome,
   succeededOutcome,
   unknownOutcome,
   type OutcomeRecord,
@@ -152,12 +163,13 @@ import { markClaudeAiMcpConnected } from './claudeai.js'
 import { getAllMcpConfigs, isMcpServerDisabled } from './config.js'
 import { getMcpServerHeaders } from './headersHelper.js'
 import { SdkControlClientTransport } from './SdkControlTransport.js'
-import type {
-  ConnectedMCPServer,
-  MCPServerConnection,
-  McpSdkServerConfig,
-  ScopedMcpServerConfig,
-  ServerResource,
+import {
+  type ConnectedMCPServer,
+  describeSchemaIssues,
+  type MCPServerConnection,
+  type McpSdkServerConfig,
+  type ScopedMcpServerConfig,
+  type ServerResource,
 } from './types.js'
 
 /**
@@ -703,6 +715,8 @@ export const connectToServer = memoize(
     },
   ): Promise<MCPServerConnection> => {
     const connectStartTime = Date.now()
+    /** What a local server printed before its connection failed. */
+    let serverSaid = ''
     let inProcessServer:
       | { connect(t: Transport): Promise<void>; close(): Promise<void> }
       | undefined
@@ -1046,6 +1060,7 @@ export const connectToServer = memoize(
           : serverRef.args
         const env = {
           ...subprocessEnv(),
+          CLAUDE_PROJECT_DIR: getProjectRoot(),
           ...serverRef.env,
         } as Record<string, string>
         transport = new StdioClientTransport({
@@ -1246,6 +1261,7 @@ export const connectToServer = memoize(
         transport.close().catch(() => {})
         if (stderrOutput) {
           logMCPError(name, `Server stderr: ${stderrOutput}`)
+          serverSaid = stderrOutput
         }
         throw error
       }
@@ -1751,7 +1767,7 @@ export const connectToServer = memoize(
         name,
         type: 'failed' as const,
         config: serverRef,
-        error: errorMessage(error),
+        error: describeConnectionFailure(serverRef, error, serverSaid),
       }
     }
   },
@@ -1965,6 +1981,15 @@ export function mcpToolInputToAutoClassifierInput(
     : toolName
 }
 
+/** One page of a listing, its entries unread: they are checked one by one,
+ * so a malformed tool never costs the server its good ones. */
+const ListedToolsPageSchema = z
+  .object({
+    tools: z.array(z.unknown()),
+    nextCursor: z.string().optional(),
+  })
+  .passthrough()
+
 export const fetchToolsForClient = memoizeDiscovery(
   async (client: MCPServerConnection): Promise<Tool[]> => {
     if (client.type !== 'connected') return []
@@ -1979,19 +2004,33 @@ export const fetchToolsForClient = memoizeDiscovery(
       client.name,
       'tools/list',
       async cursor => {
-        const page = (await client.client.request(
+        const page = await client.client.request(
           {
             method: 'tools/list',
             ...(cursor === undefined ? {} : { params: { cursor } }),
           },
-          ListToolsResultSchema,
-        )) as ListToolsResult
+          ListedToolsPageSchema,
+        )
         return { items: page.tools, nextCursor: page.nextCursor }
       },
     )
 
-    // Sanitize tool data from MCP server
-    const toolsToProcess = recursivelySanitizeUnicode(listed.items)
+    // Sanitize tool data from MCP server, and keep what every API takes
+    const {
+      tools: toolsToProcess,
+      dropped,
+      mended,
+    } = guardListedTools(recursivelySanitizeUnicode(listed.items))
+    noteDroppedMcpTools(client.name, dropped)
+    for (const { name, reason } of dropped) {
+      logMCPError(client.name, `Tool "${name}" is left out: ${reason}`)
+    }
+    for (const { name, removed } of mended) {
+      logMCPDebug(
+        client.name,
+        `Tool "${name}" is sent without what is not valid JSON Schema in its input schema: ${removed.join(', ')}`,
+      )
+    }
 
     // Check if we should skip the mcp__ prefix for SDK MCP servers
     const skipPrefix =
@@ -1999,14 +2038,22 @@ export const fetchToolsForClient = memoizeDiscovery(
       isEnvTruthy(process.env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX)
 
     // Convert MCP tools to our Tool format
-    return toolsToProcess
+    return (toolsToProcess as unknown as ListToolsResult['tools'])
       .map((tool): Tool => {
         const fullyQualifiedName = buildMcpToolName(client.name, tool.name)
+        const wireName = wireMcpToolName(client.name, tool.name)
+        const needsPerson =
+          tool._meta?.['anthropic/requiresUserInteraction'] === true
         return {
           ...MCPTool,
           // In skip-prefix mode, use the original name for model invocation so MCP tools
           // can override builtins by name. mcpInfo is used for permission checking.
-          name: skipPrefix ? tool.name : fullyQualifiedName,
+          name: skipPrefix ? tool.name : wireName,
+          // Permission rules, agents' tool lists and saved conversations
+          // may spell a shortened tool by its full name.
+          ...(!skipPrefix && wireName !== fullyQualifiedName
+            ? { aliases: [fullyQualifiedName] }
+            : {}),
           mcpInfo: { serverName: client.name, toolName: tool.name },
           isMcp: true,
           // Collapse whitespace: _meta is open to external MCP servers, and
@@ -2047,7 +2094,15 @@ export const fetchToolsForClient = memoizeDiscovery(
             return classifyMcpToolForCollapse(client.name, tool.name)
           },
           inputJSONSchema: tool.inputSchema as Tool['inputJSONSchema'],
+          // The server asks that a person approve each call of this tool.
+          ...(needsPerson ? { requiresUserInteraction: () => true } : {}),
           async checkPermissions() {
+            if (needsPerson) {
+              return {
+                behavior: 'ask' as const,
+                message: `The MCP server "${client.name}" asks that a person approve every call of ${tool.name}.`,
+              }
+            }
             return {
               behavior: 'passthrough' as const,
               message: 'MCPTool requires permission.',
@@ -3596,6 +3651,18 @@ async function callMCPTool({
       logMCPDebug(
         name,
         `Tool '${tool}' failed after ${Math.floor(elapsed / 1000)}s: ${e.message}`,
+      )
+    }
+
+    // The server answered, only not with a result: the call reached it, and
+    // must not read as one that never did.
+    if (e instanceof Error && 'issues' in e && Array.isArray(e.issues)) {
+      throw attachOutcome(
+        new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+          `MCP server "${name}" answered ${tool} with a malformed result (${describeSchemaIssues(e.issues)}). The call did reach it, so check the current state before repeating it.`,
+          'MCP tool malformed result',
+        ),
+        failedOutcome('result_processing', 'malformed_result', elapsed),
       )
     }
 
