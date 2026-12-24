@@ -24,6 +24,8 @@
  * blank the outline.
  */
 
+import { FRAME_PLACE_JS } from "./pageScripts.js";
+
 /** How long a pick waits for a person before giving up. */
 export const PICK_TIMEOUT_MS = 120_000;
 
@@ -108,6 +110,7 @@ export function buildPickScript(hint: string, timeoutMs: number = PICK_TIMEOUT_M
       } catch (e2) { styleEl = null; }
     }
 
+    ${FRAME_PLACE_JS}
     function isFrame(el) {
       var tag = String((el && el.tagName) || '').toUpperCase();
       return tag === 'IFRAME' || tag === 'FRAME';
@@ -117,15 +120,16 @@ export function buildPickScript(hint: string, timeoutMs: number = PICK_TIMEOUT_M
       var r = el.getBoundingClientRect();
       var x = r.left, y = r.top;
       var view = el.ownerDocument && el.ownerDocument.defaultView;
-      var guard = 0;
+      var guard = 0, kx = 1, ky = 1;
       while (view && view !== window && view.frameElement && guard++ < 5) {
-        var fe = view.frameElement;
-        var fr = fe.getBoundingClientRect();
-        x += fr.left + (fe.clientLeft || 0);
-        y += fr.top + (fe.clientTop || 0);
+        var at = tauFramePlace(view.frameElement);
+        x = at.x + x * at.kx;
+        y = at.y + y * at.ky;
+        kx *= at.kx;
+        ky *= at.ky;
         view = view.parent;
       }
-      return { left: x, top: y, width: r.width, height: r.height };
+      return { left: x, top: y, width: r.width * kx, height: r.height * ky };
     }
     // A frame inside el (or el itself) that contains the point.
     function frameIn(el, x, y) {
@@ -148,9 +152,9 @@ export function buildPickScript(hint: string, timeoutMs: number = PICK_TIMEOUT_M
         var inner = null;
         try { inner = frame.contentDocument; } catch (e) { inner = null; }
         if (!inner) return frame;
-        var fr = frame.getBoundingClientRect();
-        x -= fr.left + (frame.clientLeft || 0);
-        y -= fr.top + (frame.clientTop || 0);
+        var at = tauFramePlace(frame);
+        x = (x - at.x) / at.kx;
+        y = (y - at.y) / at.ky;
         var hit = null;
         try { hit = inner.elementFromPoint(x, y); } catch (e) { hit = null; }
         if (!hit) return frame;

@@ -72,10 +72,10 @@ test('prompt compression leaves all four parameter schemas unchanged', async () 
   // names, types, descriptions, enums, defaults, bounds and required fields.
   // Agent's was re-pinned after a677b2b reworded its `model` description for
   // Mistral routing; with the old sentence it still hashes to b8d1fa71...
-  // Browser's includes the new frame action and flow guidance on the existing
-  // fields property; its 43 input fields and deterministic schema are retained.
+  // Browser's was re-pinned when toX, toY and button joined its 43 input fields,
+  // positions became pixels of the latest screenshot and drag learned to draw a path.
   const expected = {
-    Browser: 'eb63d4387af96f351747a347b0ad65fd0c3aa898d2d944abf506394d7e045842',
+    Browser: '6f57a1f46c9d465f531a17b496ed5409231c568b3f8636e2b474e33a25b68aee',
     Agent: '22e6ea016a31c1c1cb909e7cc2663fa309efa7307c4ee78689315062011fbfdc',
     Bash: '753cf35982446613ce9c6768358e8702a64dd0cc3ea6f69b056c66f778d92a4b',
     Eval: '2599a200679af39f9daaa3938e69dc4a09a48eae6fbc6903211f836aaa0948d6',
@@ -127,7 +127,7 @@ test('Browser retains evidence, targeting, recovery and intervention rules', asy
     ['no guessed results', /Never fill missing data from memory/],
     ['fresh references', /latest observation of the current tab/],
     ['coordinate restriction', /ONLY for canvas\/map\/video\/drawing surfaces without DOM targets/],
-    ['no repeated blind clicks', /coordinate_guessing blocks blind clicks/],
+    ['positions come from the picture', /after a screenshot shows the location; they are pixels of that latest screenshot/],
     ['state notes do not prove a cause', /State notes are observations, not causes/],
     ['recovery changes approach', /two failures of one tactic or blocker, change approach/],
     ['covered-element distinctions', /element_covered:[\s\S]*Fixed\/sticky[\s\S]*z-index[\s\S]*off-screen/],

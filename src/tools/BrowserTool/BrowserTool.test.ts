@@ -21,6 +21,7 @@ const recorded: Flow['steps'] = []
 let running = true
 let typedValue = ''
 let effectUrlChanged = false
+let effectPatch: Record<string, unknown> = {}
 const observation = {
   url: 'https://app.test/', title: 'App', text_sample: '',
   interactive_elements: [{ id: 12, tag: 'iframe', text: 'Embedded' }, { id: 13, tag: 'input', text: 'Search' }],
@@ -61,7 +62,7 @@ patch('withEffect', async (_action: string, run: () => Promise<unknown>) => {
   await beforeQueuedRun?.()
   const result = await run()
   events.push('queue:finished')
-  return { result, effect: { step: 1, ms: 0, url: observation.url, urlChanged: effectUrlChanged, docChanged: false, domChanged: true, scrolled: false, noop: false } }
+  return { result, effect: { step: 1, ms: 0, url: observation.url, urlChanged: effectUrlChanged, docChanged: false, domChanged: true, scrolled: false, noop: false, ...effectPatch } }
 })
 const context = { abortController: new AbortController() }
 const call = (input: Record<string, unknown>) => runWithCwdOverride(directory, async () =>
@@ -227,9 +228,139 @@ try {
   })
   await check('frame and flow state never change the static tool definition', async () => {
     assert.equal(await definition(), initialDefinition)
-    assert.equal(Object.keys(BrowserTool.inputSchema.shape).length, 43)
+    assert.equal(Object.keys(BrowserTool.inputSchema.shape).length, 46)
     assert.equal(BrowserTool.inputSchema.safeParse({ action: 'frame', ref: 12 }).success, true)
   })
+  await check('a call that was closed inside the name of the action is understood, and nothing else is guessed', async () => {
+    const read = (action: unknown) => BrowserTool.inputSchema.safeParse({ action }).data?.action
+    for (const action of ['observe}', 'observe"}', 'observe}}\n', 'observe']) assert.equal(read(action), 'observe')
+    for (const action of ['look}', '}', '', 'observe} click', 5, undefined]) assert.equal(read(action), undefined, String(action))
+    const { action } = (zodToJsonSchema(BrowserTool.inputSchema) as { properties: Record<string, { type?: string; enum?: string[] }> }).properties
+    assert.ok(action!.type === 'string' && action!.enum!.includes('observe'))
+  })
+  const refused = async (input: Record<string, unknown>) => {
+    const verdict = await BrowserTool.validateInput!(input as never, context as never)
+    return verdict.result === false ? verdict.message : undefined
+  }
+  await check('an action that lacks its target is refused with what it needs', async () => {
+    assert.match((await refused({ action: 'drag', ref: 1 })) ?? '', /where from and where to/)
+    assert.match((await refused({ action: 'hover', x: 5 })) ?? '', /needs a target/)
+    assert.match((await refused({ action: 'click', ref: 1, key: 'Enter' })) ?? '', /cannot be held during a click/)
+    for (const input of [
+      { action: 'drag', path: 'M10 10 L90 40' }, { action: 'drag', ref: 1, path: 'M10 10 h9' },
+      { action: 'drag', ref: 1, toRef: 2 }, { action: 'drag', x: 1, y: 2, toX: 3, toY: 4 }, { action: 'drag', ref: 1, toX: 3, toY: 4 },
+      { action: 'hover', x: 5, y: 6 }, { action: 'click', ref: 1, key: 'Control+Shift', button: 'right' }, { action: 'press', key: 'Tab Tab Enter', ms: 50 },
+    ]) assert.equal(await refused(input), undefined, JSON.stringify(input))
+  })
+  await check('a drawing goes to the page as it is, and names no file', async () => {
+    const path = 'M10 10 L90 40 M20 60 L50 60'
+    let asked: unknown[] = []
+    patch('draw', async (...input: unknown[]) => {
+      asked = input.slice(0, 2)
+      return { ok: true, strokes: 2, warnings: [] }
+    })
+    const drawn = await call({ action: 'drag', path, ref: 7 })
+    assert.deepEqual(asked, [path, 7])
+    assert.match(drawn.message, /^Drew 2 strokes\./)
+    assert.equal((await BrowserTool.checkPermissions({ action: 'drag', path } as never, context as never)).behavior, 'allow')
+    assert.equal((BrowserTool.toAutoClassifierInput({ action: 'drag', path } as never) as { path?: string }).path, undefined)
+    assert.equal((BrowserTool.toAutoClassifierInput({ action: 'pdf', path: 'a.pdf' } as never) as { path?: string }).path, 'a.pdf')
+  })
+  await check('controls with equal names are told with their row, and a form that was not sent with its reason', async () => {
+    const before = observation.interactive_elements
+    observation.interactive_elements = [{ id: 1, tag: 'a', text: 'Choose', row: '09:15 €23' }, { id: 2, tag: 'button', text: 'Send' }] as never
+    assert.match((await call({ action: 'observe' })).elementsText!, /@1 a "Choose" \(row: 09:15 €23\)\n@2 button "Send"$/)
+    effectPatch = { unsent: { field: '@4', why: 'Please fill out this field.', shown: true } }
+    assert.match((await call({ action: 'click', ref: 2 })).warnings.join(), /The form was not sent\. At @4 the browser says: "Please fill out this field\."/)
+    assert.doesNotMatch((await call({ action: 'press', key: 'a' })).warnings.join(), /not sent/)
+    effectPatch = {}
+    observation.interactive_elements = before
+  })
+  await check('whatever presses a risky control asks first, in every way to press it', async () => {
+    const before = cachedElements
+    cachedElements = [{ id: 1, tag: 'button', text: 'Delete all files' }, { id: 2, tag: 'button', text: 'Attach' }, { id: 3, tag: 'input', type: 'file', text: 'Files to delete' }] as never
+    let atPoint = cachedElements[0]
+    patch('elementAtPoint', () => atPoint)
+    let question: string | undefined
+    patch('pendingQuestion', () => question)
+    const asks = async (input: Record<string, unknown>) => (await BrowserTool.checkPermissions(input as never, context as never)).behavior
+    for (const input of [{ action: 'click', ref: 1 }, { action: 'click', x: 9, y: 9 }, { action: 'upload', ref: 1, files: ['a'] }, { action: 'drag', x: 9, y: 9, toX: 9, toY: 9 }, { action: 'drag', ref: 1, toRef: 2 }]) {
+      assert.equal(await asks(input), 'ask', JSON.stringify(input))
+    }
+    atPoint = undefined as never
+    for (const input of [{ action: 'click', ref: 2 }, { action: 'upload', ref: 2, files: ['a'] }, { action: 'upload', ref: 3, files: ['a'] }, { action: 'click', x: 9, y: 9 }]) {
+      assert.equal(await asks(input), 'allow', JSON.stringify(input))
+    }
+    question = 'Delete these 14 files?'
+    assert.equal(await asks({ action: 'click', ref: 2 }), 'ask', 'the page asked, and the same action again would say yes')
+    cachedElements = before
+  })
+  // A call the way the model makes it: its reply holds the call, and `messages` is what it has seen.
+  const asModel = async (id: string, messages: unknown[], input: Record<string, unknown>) =>
+    (await BrowserTool.call(input as never, { ...context, toolUseId: id, messages } as never, undefined as never, { message: { content: [{ type: 'tool_use', id, name: 'Browser', input }] } } as never)).data
+  const listed = observation.interactive_elements
+  await check('after an action only new and changed elements are sent, while the model still has the list', async () => {
+    const row = (id: number, text = `Row ${id}`) => ({ id, tag: 'button', text })
+    observation.interactive_elements = Array.from({ length: 30 }, (_, i) => row(100 + i))
+    const start: unknown[] = []
+    const whole = (await asModel('one', start, { action: 'observe' })).elementsText!
+    assert.equal(whole.split('\n').length, 30)
+    observation.interactive_elements = [...observation.interactive_elements.slice(0, 28), row(128, 'Renamed'), row(140, 'New')]
+    const short = await asModel('two', start, { action: 'click', ref: 101 })
+    assert.match(short.elementsText!, /^@128 button "Renamed".*\n@140 button "New".*\nLeft the list: @129$/)
+    assert.match(short.elementsNote!, /2 new or changed; the other 28 are as before/)
+    // Compacted or trimmed away: the model no longer has that list.
+    const forgotten = await asModel('three', [{ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: '[cleared]' }] } }], { action: 'click', ref: 101 })
+    assert.equal(forgotten.elementsText!.split('\n').length, 30)
+    const kept = await asModel('four', [{ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'three', content: `x\n${forgotten.elementsText}` }] } }], { action: 'click', ref: 101 })
+    assert.equal(kept.elementsText, '(no change)')
+    assert.equal((await call({ action: 'click', ref: 101 })).elementsText!.split('\n').length, 30, 'a script gets the whole list')
+  })
+  await check('the address is named when it is new, and again once the model no longer has it', async () => {
+    const at = observation.url, start: unknown[] = []
+    const held = (id: string, content: string) => [{ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } }]
+    const first = (await asModel('p1', start, { action: 'observe' })).message
+    assert.ok(first.includes(at), first)
+    assert.ok(!(await asModel('p2', held('p1', first), { action: 'click', ref: 13 })).message.includes(at))
+    assert.ok((await asModel('p3', held('p1', '[cleared]'), { action: 'click', ref: 13 })).message.includes(at))
+    observation.url = 'https://example.test/next'
+    effectUrlChanged = true
+    const moved = await asModel('p4', held('p3', at), { action: 'click', ref: 13 })
+    assert.match(moved.message, /example\.test\/next/)
+    assert.match(moved.receipt!, /url changed/)
+    assert.match((await call({ action: 'click', ref: 13 })).receipt!, /url → /, 'a script gets the whole line')
+    observation.url = at
+    effectUrlChanged = false
+  })
+  await check('a small page tells its words, less what the list says, and a page full of controls does not', async () => {
+    const words = observation.text_sample
+    observation.text_sample = 'Payment failed Try again The card was declined by the bank'
+    observation.interactive_elements = [{ id: 13, tag: 'button', text: 'Try again' }]
+    assert.equal((await call({ action: 'observe' })).pageWords, 'Payment failed The card was declined by the bank')
+    assert.equal((await call({ action: 'fill', ref: 13, value: '1' })).pageWords, undefined, 'the page is the one from before')
+    observation.interactive_elements = Array.from({ length: 13 }, (_, i) => ({ id: 13 + i, tag: 'button', text: `Row ${i}` }))
+    assert.equal((await call({ action: 'observe' })).pageWords, undefined)
+    observation.text_sample = words
+    observation.interactive_elements = listed
+  })
+  await check('after a failed call the rest of the same reply is not run', async () => {
+    patch('click', async () => ({ ok: false, reason: 'no_match', error: 'Nothing matches.', observation, warnings: [] }))
+    const reply: unknown[] = []
+    assert.equal((await asModel('five', reply, { action: 'click', text: 'Gone' })).ok, false)
+    events.length = 0
+    const skipped = await asModel('six', reply, { action: 'fill', ref: 13, value: 'x' })
+    assert.equal(skipped.reason, 'skipped')
+    assert.ok(!events.includes('fill'))
+    assert.equal((await asModel('seven', reply, { action: 'observe' })).ok, true, 'looking is still allowed')
+    assert.equal((await asModel('eight', [], { action: 'fill', ref: 13, value: 'x' })).ok, true, 'the next reply goes on')
+  })
+  await check('text that an action brings up is named, and what the list shows already is not repeated', async () => {
+    observation.interactive_elements = [{ id: 13, tag: 'button', text: 'Try again' }]
+    effectPatch = { fresh: ['Card number is not valid', 'Try again', 'x'] }
+    assert.equal((await call({ action: 'fill', ref: 13, value: '1' })).newText, '"Card number is not valid"')
+    effectPatch = {}
+  })
+  observation.interactive_elements = listed
   console.log(`${passed} browser tool checks passed`)
 } finally {
   for (const [name, value] of originals) session[name] = value

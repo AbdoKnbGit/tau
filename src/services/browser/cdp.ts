@@ -25,11 +25,42 @@ export class CdpError extends Error {
   }
 }
 
+/** How long a page may take to answer at all while its own code keeps it busy. */
+const SILENCE_MS = 20_000
+
+/** Answered by the browser itself, or needed to get away from a page that is stuck. */
+const WITHOUT_PAGE = /^(Page\.(navigate|reload|getNavigationHistory|handleJavaScriptDialog)|Runtime\.terminateExecution|Emulation\.setFocusEmulationEnabled)/
+
+/** A page that answers nothing: since when, how long it may still take, and why. */
+interface Silence {
+  since: number
+  until: number
+  /** A press or key of the running action came before. */
+  sent?: boolean
+  /** Its process died, or the next address has not answered yet. Else its own code keeps it busy. */
+  why?: 'crashed' | 'arriving'
+}
+
+/** Nothing can be read, pressed or typed in that page now. */
+export class PageSilentError extends Error {
+  constructor(page: Silence) {
+    const time = `${Math.round((Date.now() - page.since) / 1000)} s`
+    super(
+      page.why === 'crashed'
+        ? 'The page crashed. Reload it or open another address.'
+        : page.why === 'arriving'
+          ? `The address has not answered for ${time}, and the browser goes on waiting for it. Observe again to give it more time, or open another one.`
+          : `The page has not answered for ${time}: its own code keeps it busy.${page.sent ? ' Your press or key had been sent.' : ''} ` +
+            'Observe again in a moment; if it stays like this, reload it or open another address.',
+    )
+  }
+}
+
 export class CdpClient {
   private nextId = 1
   private pending = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void; method: string }
+    { resolve: (value: unknown) => void; reject: (error: Error) => void; method: string; sessionId?: string }
   >()
   private listeners = new Map<string, Set<EventListener>>()
   private closeCallbacks = new Set<() => void>()
@@ -72,6 +103,61 @@ export class CdpClient {
     return !this.closed && this.ws.readyState === WebSocket.OPEN
   }
 
+  /** When the last key, press or wheel turn was sent. */
+  lastInputAt = 0
+
+  /** Pages that stopped answering. Each gets its time once per action, not once per question. */
+  private silent = new Map<string, Silence>()
+
+  private begunAt = 0
+
+  /** Before the next action: a page that was silent gets a short new chance. */
+  askAgain(ms: number): void {
+    this.begunAt = Date.now()
+    for (const page of this.silent.values()) {
+      if (page.why !== 'crashed') page.until = Date.now() + (page.why ? SILENCE_MS : ms)
+    }
+  }
+
+  /** Why that page answers nothing, if it does not. */
+  silence(sessionId: string): 'busy' | 'crashed' | 'arriving' | undefined {
+    const page = this.silent.get(sessionId)
+    return page && (page.why ?? 'busy')
+  }
+
+  /** The browser says itself when a page's process died, so nothing goes on waiting for it. */
+  private pageCrashed(sessionId: string): void {
+    const page: Silence = { since: Date.now(), until: 0, why: 'crashed' }
+    this.endQuestions(sessionId, new PageSilentError(page), method => !WITHOUT_PAGE.test(method))
+    this.silent.set(sessionId, page)
+  }
+
+  /**
+   * A key or press can close the very frame that has to confirm it, like the last
+   * digit of a code. Then sometimes nobody does. It has arrived, so after a moment
+   * for a confirmation that is under way, the work goes on.
+   */
+  private confirmInput(): void {
+    const waiting = [...this.pending].filter(([, entry]) => entry.method.startsWith('Input.'))
+    if (waiting.length === 0) return
+    setTimeout(() => {
+      for (const [id, entry] of waiting) if (this.pending.delete(id)) entry.resolve({})
+    }, 300)
+  }
+
+  private endQuestions(sessionId: string, error: Error, which: (method: string) => boolean = () => true): void {
+    for (const [id, entry] of this.pending) {
+      if (entry.sessionId !== sessionId || !which(entry.method)) continue
+      this.pending.delete(id)
+      entry.reject(error)
+    }
+  }
+
+  /** Another page has opened in that tab. */
+  forgetSilence(sessionId: string): void {
+    this.silent.delete(sessionId)
+  }
+
   send<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -83,20 +169,46 @@ export class CdpClient {
         new Error('Browser connection is closed. Reopen the browser with the open action.'),
       )
     }
+    // Only the page itself can answer these, so they tell whether it is alive.
+    const page = /^(Runtime\.evaluate$|Input\.)/.test(method) ? sessionId : undefined
+    const asked = Date.now()
+    const input = method.startsWith('Input.')
+    if (input) timeoutMs = Math.min(timeoutMs, SILENCE_MS)
+    const held = sessionId && !WITHOUT_PAGE.test(method) ? this.silent.get(sessionId) : undefined
+    if (held) {
+      if (asked >= held.until) return Promise.reject(new PageSilentError(held))
+      timeoutMs = Math.min(timeoutMs, held.until - asked)
+    }
+    if (input) this.lastInputAt = asked
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
+        // Until the address answers, the browser holds back every question to that tab.
+        if (sessionId && method === 'Page.navigate') {
+          const next: Silence = { since: asked, until: 0, why: 'arriving' }
+          this.silent.set(sessionId, next)
+          return reject(new PageSilentError(next))
+        }
+        // A promise that is never kept says nothing about the page.
+        if (page && !held && !params?.awaitPromise) {
+          this.silent.set(page, { since: asked, until: asked + SILENCE_MS, sent: this.lastInputAt >= this.begunAt })
+        }
+        const silent = held ?? (page && this.silent.get(page))
+        if (silent && Date.now() >= silent.until - 20) return reject(new PageSilentError(silent))
         reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`))
       }, timeoutMs)
       this.pending.set(id, {
         method,
+        sessionId,
         resolve: value => {
           clearTimeout(timer)
+          if (page) this.silent.delete(page)
           resolve(value as T)
         },
         reject: error => {
           clearTimeout(timer)
+          if (page) this.silent.delete(page)
           reject(error)
         },
       })
@@ -185,7 +297,11 @@ export class CdpClient {
     }
     if (message.id !== undefined) {
       const entry = this.pending.get(message.id)
-      if (!entry) return
+      if (!entry) {
+        // Too late for its question, but the page is alive.
+        if (message.sessionId) this.silent.delete(message.sessionId)
+        return
+      }
       this.pending.delete(message.id)
       if (message.error) {
         entry.reject(
@@ -197,6 +313,14 @@ export class CdpClient {
       return
     }
     if (message.method) {
+      if (message.sessionId && message.method === 'Inspector.targetCrashed') this.pageCrashed(message.sessionId)
+      // A tab or frame that has gone never answers what it was asked.
+      const gone = message.method === 'Target.detachedFromTarget' && (message.params as { sessionId?: string } | undefined)?.sessionId
+      if (gone) {
+        this.endQuestions(gone, new Error('That tab or frame was closed.'))
+        this.confirmInput()
+      }
+      if (message.sessionId && message.method === 'Inspector.targetReloadedAfterCrash') this.silent.delete(message.sessionId)
       const set = this.listeners.get(message.method)
       if (set) {
         for (const listener of set) {

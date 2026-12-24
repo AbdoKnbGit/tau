@@ -46,7 +46,7 @@ export interface FlowSessionLike {
   ): Promise<ActionOutcomeLike>;
   fill(ref: number, value: string, signal?: AbortSignal): Promise<ActionOutcomeLike>;
   typeText(text: string, submit: boolean, signal?: AbortSignal): Promise<ActionOutcomeLike>;
-  press(key: string, signal?: AbortSignal): Promise<ActionOutcomeLike>;
+  press(key: string, signal?: AbortSignal, holdMs?: number): Promise<ActionOutcomeLike>;
   scroll(
     options: { direction?: string; amount?: number; ref?: number },
     signal?: AbortSignal,
@@ -79,6 +79,9 @@ export interface RecordableAction {
   ms?: number;
   selector?: string;
   gone?: boolean;
+  x?: number;
+  double?: boolean;
+  button?: string;
 }
 
 /** Actions worth writing into a replayable flow. */
@@ -99,8 +102,13 @@ export const RECORDABLE_ACTIONS: ReadonlySet<string> = new Set([
 
 /** Printable key presses can carry a credential one character at a time. */
 function printablePress(key: string | undefined): boolean {
-  if (!key) return false;
+  const keys = key?.trim().replace(/(\S)\s*\+\s*(?=\S)/g, "$1+").split(/\s+/) ?? [];
+  return keys.some(printableKey);
+}
+
+function printableKey(key: string): boolean {
   const parts = key.split("+").map(part => part.trim()).filter(Boolean);
+  if (!parts.length) return key.includes("+");
   if (parts.some(part => /^(?:ctrl|control|alt|option|meta|cmd|command|win)$/i.test(part))) return false;
   const main = parts.filter(part => !/^shift$/i.test(part));
   return main.length === 1 && (Array.from(main[0]!).length === 1 || /^space$/i.test(main[0]!));
@@ -124,6 +132,12 @@ export function buildStepFromAction(
   const action = input.action as FlowStep["action"];
   if (action === "press" && printablePress(input.key) && (!focusedField || isSensitiveFlowField(focusedField))) {
     return { action, unreplayable: "sensitive input was excluded from the recording" };
+  }
+  if (action === "click" && input.ref === undefined && !input.text) {
+    return { action, unreplayable: "a click by position has no label to find it by" };
+  }
+  if (action === "click" && (input.double || input.key || input.ms || (input.button && input.button !== "left"))) {
+    return { action, unreplayable: "a double, held, right or modified click cannot be replayed by label alone" };
   }
   if (action === "type" && !focusedField) {
     return { action, unreplayable: "the focused field could not be inspected before typing" };
@@ -150,6 +164,8 @@ export function buildStepFromAction(
       action,
       target: resolved.target,
       ...(input.value !== undefined ? { value: input.value } : {}),
+      ...(input.direction ? { direction: input.direction } : {}),
+      ...(input.amount !== undefined ? { amount: input.amount } : {}),
     };
   }
   return {
@@ -221,6 +237,11 @@ export async function resolveRecordedTarget(
       normalize(element.placeholder).includes(wanted),
   );
   if (partial.length > 0) return pick(partial, "partial match");
+  // Names are read more exactly than when older flows were recorded, so one may
+  // differ in signs, spaces or invisible characters only.
+  const letters = (value?: string) => normalize(value).normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "");
+  const alike = letters(label) ? elements.filter(element => [element.text, element.aria, element.placeholder].some(value => letters(value) === letters(label))) : [];
+  if (alike.length > 0) return pick(alike, "match");
   return { error: `nothing on the page matches "${label}"` };
 }
 
@@ -275,12 +296,15 @@ export async function replayStep(
       return outcome.ok ? { ok: true } : { ok: false, error: "the type action did not succeed" };
     }
     case "press": {
-      const outcome = await session.press(step.key ?? "Enter", signal);
+      const outcome = await session.press(step.key ?? "Enter", signal, step.ms);
       return outcome.ok ? { ok: true } : fail(outcome);
     }
     case "scroll": {
+      const resolved = step.target ? await resolveRecordedTarget(session, step, signal) : undefined;
+      if (resolved && "error" in resolved) return { ok: false, error: resolved.error };
       const outcome = await session.scroll(
         {
+          ...(resolved ? { ref: resolved.ref } : {}),
           ...(step.direction ? { direction: step.direction } : {}),
           ...(step.amount !== undefined ? { amount: step.amount } : {}),
         },

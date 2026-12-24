@@ -8,7 +8,9 @@
  */
 
 import {
-  classifyCoordinateStreak,
+  parseKeySequence,
+  parseModifiers,
+  pictureScale,
   clipBody,
   formatConsoleEntries,
   formatNetworkEntries,
@@ -34,6 +36,7 @@ import {
   type InteractiveElement,
   type ObservedState,
 } from "./pageScripts.js";
+import { leadsOut, PAGE_DOOR_JS } from "./pageWatch.js";
 
 let passed = 0;
 let failed = 0;
@@ -128,6 +131,15 @@ async function main(): Promise<void> {
     assert(out.length === 3, `distinct items must survive, got ${out.length}`);
   });
 
+  test("wordless controls that differ are never folded into one", () => {
+    const icons = ["reply", "share", "print", "trash", "sync", "tags", "bell"].map((icon, id) => el({ id, tag: "button", text: "", icon }));
+    assert(prunePayloadElements(icons).length === 7, "icon buttons were folded");
+    const links = [1, 2, 3, 4, 5, 6, 7].map((id) => el({ id, tag: "a", text: "", href: `https://x.test/photo/${id}` }));
+    assert(prunePayloadElements(links).length === 7, "links to different pages were folded");
+    const same = links.map((link) => ({ ...link, href: "https://x.test/#" }));
+    assert(prunePayloadElements(same).length < 7, "copies of one link stay folded");
+  });
+
   test("merges parent/child duplicate at the same exact point", () => {
     const dup = [
       el({ id: 0, tag: "div", text: "Sign in", x: 100, y: 50 }),
@@ -161,6 +173,14 @@ async function main(): Promise<void> {
   test('detects "I am not a robot"', () => {
     const b = detectBlocker(obs({ text_sample: "confirm you're not a robot" }));
     assert(b?.kind === "captcha", "should detect captcha");
+  });
+
+  test("takes the badge and the small print of an ordinary page for no wall", () => {
+    const links = Array.from({ length: 20 }, (_, id) => ({ id, tag: "a", text: `Article ${id}` })) as InteractiveElement[];
+    assert(detectBlocker(obs({ text_sample: "Send. This site is protected by reCAPTCHA and the Google Privacy Policy apply." })) === null, "small print");
+    assert(detectBlocker(obs({ text_sample: "What is a CAPTCHA? It asks whether you are a robot.", interactive_elements: links })) === null, "an article");
+    assert(detectBlocker(obs({ interactive_elements: links, humanCheck: true }))?.kind === "captcha", "a real box on a full page");
+    assert(detectBlocker(obs({ humanCheck: true }))?.kind === "captcha", "a real box without words");
   });
 
   test("detects a login wall", () => {
@@ -873,35 +893,48 @@ async function main(): Promise<void> {
     );
   });
 
-  console.log("classifyCoordinateStreak:");
+  console.log("pictureScale:");
 
-  test("allows the first blind coordinate click", () => {
-    assert(
-      classifyCoordinateStreak([], 100, 100) === null,
-      "first click is fine",
-    );
+  test("keeps the asked size while every provider takes it as it is", () => {
+    assert(pictureScale(1280, 800, 0.66) === 0.66, "a normal window is sent at the asked size");
   });
 
-  test("blocks a repeat of the same spot (did nothing)", () => {
-    const verdict = classifyCoordinateStreak([{ x: 100, y: 100 }], 110, 105);
-    assert(verdict === "repeat", `expected repeat, got ${verdict}`);
+  test("never makes a picture that a provider would shrink", () => {
+    for (const [w, h] of [[1280, 800], [2560, 1440], [3840, 2160], [400, 5000]] as const) {
+      const s = pictureScale(w, h, 1);
+      assert(Math.max(w, h) * s <= 1568 && Math.ceil((w * s) / 28) * Math.ceil((h * s) / 28) <= 1500, `${w}x${h} at ${s}`);
+    }
   });
 
-  test("allows a genuinely different second spot", () => {
-    const verdict = classifyCoordinateStreak([{ x: 100, y: 100 }], 800, 600);
-    assert(verdict === null, `expected allow, got ${verdict}`);
+  console.log("parseKeySequence / parseModifiers:");
+
+  test("reads several keys separated by spaces", () => {
+    const keys = parseKeySequence("ArrowDown ArrowDown Control + a Enter");
+    assert(Array.isArray(keys) && keys.map((k) => k.entry.key).join() === "ArrowDown,ArrowDown,a,Enter", JSON.stringify(keys));
   });
 
-  test("blocks the third blind click in a row (streak)", () => {
-    const verdict = classifyCoordinateStreak(
-      [
-        { x: 100, y: 100 },
-        { x: 800, y: 600 },
-      ],
-      400,
-      300,
-    );
-    assert(verdict === "streak", `expected streak, got ${verdict}`);
+  test("the space bar and the plus key are keys", () => {
+    const space = parseKeySequence(" "), plus = parseKeySequence("+"), zoom = parseKeySequence("Control++");
+    assert(Array.isArray(space) && space[0]!.entry.code === "Space", JSON.stringify(space));
+    assert(Array.isArray(plus) && plus[0]!.entry.text === "+" && plus[0]!.entry.code === "Equal", JSON.stringify(plus));
+    assert(Array.isArray(zoom) && zoom[0]!.modifiers === 2 && zoom[0]!.entry.text === undefined, JSON.stringify(zoom));
+  });
+
+  test("capitals and signs are typed with Shift held", () => {
+    for (const [ch, code] of [["I", "KeyI"], ["?", "Slash"], ["!", "Digit1"]] as const) {
+      const key = parseChord(ch);
+      assert(!("error" in key) && key.modifiers === 8 && key.entry.text === ch && key.entry.code === code, `${ch}: ${JSON.stringify(key)}`);
+    }
+  });
+
+  test("a wrong key in a sequence is named", () => {
+    assert("error" in parseKeySequence("Enter NotAKey"), "unknown key must error");
+    assert("error" in parseKeySequence(""), "nothing must error");
+  });
+
+  test("only modifier keys can be held during a click", () => {
+    assert(parseModifiers("Control+Shift") === 10, "ctrl|shift");
+    assert(typeof parseModifiers("a") !== "number", "a letter is not a modifier");
   });
 
   console.log("parseChord:");
@@ -978,6 +1011,13 @@ async function main(): Promise<void> {
       normalizeUrlForNavigation("about:blank", noFile) === "about:blank",
       "about passthrough",
     );
+  });
+
+  test("an address of another program is not made a web address", () => {
+    for (const url of ["mailto:a@b.test", "zoommtg://zoom.us/join"]) {
+      assert(normalizeUrlForNavigation(url, noFile) === url, url);
+    }
+    assert(normalizeUrlForNavigation("user:key@b.test/x", noFile) === "https://user:key@b.test/x", "a name and a key");
   });
 
   test("bare domains get https", () => {
@@ -1096,11 +1136,12 @@ async function main(): Promise<void> {
     drag: BrowserSessionService["drag"];
     callPageTools<T>(invocation: string): Promise<T>;
     observe: BrowserSessionService["observe"];
-    realClick(
+    moveMouse(x: number, y: number): Promise<{ tx: number; ty: number }>;
+    pressMouse(
       x: number,
       y: number,
       signal?: AbortSignal,
-      clickCount?: number,
+      style?: { count?: number },
     ): Promise<void>;
     evaluate<T>(expression: string): Promise<T>;
     pageFingerprint(): Promise<{ url: string; elementCount: number } | null>;
@@ -1131,7 +1172,9 @@ async function main(): Promise<void> {
       let inputAttempts = 0;
       let observations = 0;
       session.callPageTools = async <T>(invocation: string): Promise<T> => {
-        assert(invocation === "prepareRef(19)", `unexpected probe or fallback: ${invocation}`);
+        if (invocation === "aim(112, 130)") return { on: true } as T;
+        if (invocation === "heard()") return { heard: true, delivered: true } as T;
+        assert(invocation === "prepareSteady(19)", `unexpected probe or fallback: ${invocation}`);
         preparations++;
         return {
           success: true,
@@ -1142,9 +1185,10 @@ async function main(): Promise<void> {
           offCentre: true,
         } as T;
       };
-      session.realClick = async (x, y, _signal, clickCount) => {
+      session.moveMouse = async (tx, ty) => ({ tx, ty });
+      session.pressMouse = async (x, y, _signal, style) => {
         inputAttempts++;
-        assert(x === 112 && y === 130 && clickCount === 1, "must dispatch one click at the prepared uncovered point");
+        assert(x === 112 && y === 130 && style?.count === 1, "must dispatch one click at the prepared uncovered point");
       };
       session.pageFingerprint = async () => ({
         url: freshObservation.url,
@@ -1193,7 +1237,8 @@ async function main(): Promise<void> {
         }),
         warnings: ["fresh registry"],
       });
-      session.realClick = async () => {
+      session.moveMouse = async (tx, ty) => ({ tx, ty });
+      session.pressMouse = async () => {
         clickDispatched = true;
       };
 
@@ -1236,7 +1281,8 @@ async function main(): Promise<void> {
         coveredObserves++;
         return { observation: freshObservation, warnings: [] };
       };
-      coveredSession.realClick = async () => {
+      coveredSession.moveMouse = async (tx, ty) => ({ tx, ty });
+      coveredSession.pressMouse = async () => {
         throw new Error("covered target must not receive a click");
       };
       const covered = await coveredSession.click({ ref: 19 });
@@ -1289,7 +1335,7 @@ async function main(): Promise<void> {
       let dragged = false;
       let fingerprints = 0;
       session.callPageTools = async <T>(invocation: string): Promise<T> => {
-        if (invocation.startsWith("prepareRef(")) {
+        if (invocation.startsWith("prepareDrag(")) {
           return {
             success: true,
             x: 100,
@@ -1304,9 +1350,9 @@ async function main(): Promise<void> {
             info: { x: 400, y: 300, w: 80, h: 40 },
           } as T;
         }
+        if (invocation === "shownPart()") return [0, 0, 1000, 800] as T;
         throw new Error(`unexpected page tool call: ${invocation}`);
       };
-      session.evaluate = async <T>(): Promise<T> => ({ w: 1000, h: 800 }) as T;
       session.pageFingerprint = async () => ({
         url: "https://x.test/",
         elementCount: ++fingerprints,
@@ -1335,9 +1381,11 @@ async function main(): Promise<void> {
     tauFieldName(el: AnyNode): string;
     tauShownValue(el: AnyNode): string | undefined;
     tauStateOf(el: AnyNode): Record<string, unknown>;
+    tauIconName(el: AnyNode): string;
+    tauHint(el: AnyNode): string;
   };
   const info = new Function(
-    `${ELEMENT_INFO_JS}\nreturn { tauFieldName, tauShownValue, tauStateOf };`,
+    `${ELEMENT_INFO_JS}\nreturn { tauFieldName, tauShownValue, tauStateOf, tauIconName, tauHint };`,
   )() as ElementInfo;
   const textNode = (value: string): AnyNode => ({ nodeType: 3, nodeValue: value });
   const node = (
@@ -1438,6 +1486,37 @@ async function main(): Promise<void> {
       Object.keys(info.tauStateOf(node("BUTTON", { attrs: { "aria-invalid": "false" } }))).length === 0,
       "false flags are left out",
     );
+  });
+
+  test("a control without a word goes by what its icon is called", () => {
+    const button = (attrs: Record<string, string>, ...inside: AnyNode[]) =>
+      info.tauIconName(node("BUTTON", { attrs, id: attrs.id, querySelectorAll: () => inside }));
+    const icon = (name: string) => node("I", { attrs: { class: name } });
+    for (const [got, want] of [
+      [button({ class: "btn btn-danger" }, icon("fa fa-trash-o")), "trash"],
+      [button({}, icon("bi bi-gear-fill")), "gear"],
+      [button({}, icon("icon-shopping-cart")), "shopping cart"],
+      [button({}, node("SVG", { attrs: { "data-testid": "DeleteIcon", class: "MuiSvgIcon-root css-vubbuv" } })), "delete"],
+      [button({}, node("SVG"), node("USE", { attrs: { href: "/sprite.svg#icon-bookmark" } })), "bookmark"],
+      [button({}, node("ICONIFY-ICON", { attrs: { icon: "mdi:upload" } })), "upload"],
+      [button({ class: "closeButton md:btn-lg" }), "close"],
+      [button({ id: "btnDownload" }), "download"],
+      // Styling and made-up words are no name.
+      [button({ class: "btn btn-primary btn-sm" }, node("SVG")), ""],
+      [button({ class: "css-1x2y3z MuiIconButton-root" }, node("SVG")), ""],
+    ]) {
+      assert(got === want, `got "${got}" for "${want}"`);
+    }
+  });
+
+  test("the hint a page draws itself is a name, its settings are not", () => {
+    const hint = (name: string, value: string) => info.tauHint({ attributes: [{ name, value }] });
+    assert(hint("data-tooltip", "Copy link") === "Copy link", "data-tooltip");
+    assert(hint("data-bs-original-title", "Mark as done") === "Mark as done", "data-bs-original-title");
+    assert(hint("data-title", String.fromCharCode(0x524a, 0x9664)) !== "", "two characters are a word in Japanese");
+    for (const [name, value] of [["data-tooltip-placement", "top"], ["data-title", "true"], ["data-label", "x1"], ["data-tooltip", '{"a":1}']]) {
+      assert(hint(name!, value!) === "", `${name}=${value} was taken for a name`);
+    }
   });
 
   console.log("read paging (READ_HELPERS_JS):");
@@ -1590,6 +1669,46 @@ async function main(): Promise<void> {
     assert(shown.every((row) => row.url.includes("orders")), "filter applied");
     const listed = formatNetworkEntries(rows, { filter: "orders", limit: 5 });
     assert(shown.every((row) => listed.includes(row.url)), "listing and selection agree");
+  });
+
+  test("addresses of other programs are told from those of the browser", () => {
+    for (const url of ["zoommtg://zoom.us/join", "mailto:a@b.test", "tel:+100", "web+x:1"]) assert(leadsOut(url), url);
+    for (const url of ["https://a.test/", "about:blank", "blob:https://a.test/1", "data:text/html,x", "javascript:void 0", "chrome-extension://x/", "/zoom:1", ""]) {
+      assert(!leadsOut(url), url || "no address");
+    }
+  });
+
+  test("only a press of the user leads out of the browser", () => {
+    type Handler = (event: object) => void;
+    let now = 10_000;
+    const install = (href: string) => {
+      const heard: Record<string, Handler> = {};
+      const on = (type: string, run: Handler) => void (heard[type] = run);
+      const win: Record<string, any> = { location: { href }, navigation: { addEventListener: on } };
+      new Function("window", "top", "navigation", "addEventListener", "performance", "MutationObserver", "document", PAGE_DOOR_JS)(
+        win, win, win.navigation, on, { now: () => now }, class { observe() {} }, {},
+      );
+      return { win, heard };
+    };
+    assert(!install("app://notes/index.html").heard.navigate, "a program made of web pages is left alone");
+    const { win, heard } = install("https://a.test/");
+    const held = (url: string) => {
+      let stopped = false;
+      heard.navigate!({ destination: { url }, preventDefault: () => (stopped = true) });
+      return stopped;
+    };
+    assert(held("zoom:1") && win.__tauDoor.asked === "zoom:1", "what the page wants by itself is held back and named");
+    assert(!held("https://a.test/next") && !held("about:blank"), "pages of the browser open");
+    win.__tauWatch = { acting: true };
+    heard.pointerdown!({ isTrusted: true });
+    assert(held("zoom:2"), "a press of the tool");
+    win.__tauWatch.acting = false;
+    heard.pointerdown!({ isTrusted: false });
+    assert(held("zoom:3"), "a press made up by the page");
+    heard.keydown!({ isTrusted: true });
+    assert(!held("zoom:4") && win.__tauDoor.asked === "zoom:3" && win.__tauDoor.keys === 1, "a press of the user");
+    now += 6_000;
+    assert(held("zoom:5"), "a press long ago");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

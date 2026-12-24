@@ -18,6 +18,7 @@ import {
   formatRung,
   hostPlatformTokens,
   htmlToReadableText,
+  mainText,
   shouldEscalate,
 } from "./httpRung.js";
 
@@ -145,8 +146,34 @@ async function main(): Promise<void> {
     assert(text.split("\n").length > 3, "block tags must produce line breaks");
   });
 
+  test("reads the part a page marks as its content, not the menus around it", () => {
+    const words = "The rover landed at dawn and sent its first picture an hour later. ".repeat(8);
+    const page = (body: string) => `<html><body><nav>Home Shop Login</nav>${body}<footer>Imprint</footer></body></html>`;
+    const main = mainText(page(`<main><nav>On this page</nav><h1>Landing</h1><p>${words}</p><aside>Also popular</aside></main>`)) ?? "";
+    assert(main.includes("Landing") && main.includes("first picture"), main.slice(0, 80));
+    assert(!/Home Shop|On this page|Also popular|Imprint/.test(main), main.slice(0, 200));
+    assert(mainText(page(`<article><p>${words}</p></article>`))?.includes("rover") === true, "an article counts as well");
+    assert(mainText(page("<main><p>Loading</p></main>")) === undefined, "too little to stand for the page");
+    assert(mainText(page(`<p>${words}</p>`)) === undefined, "nothing is marked");
+  });
+
   test("an empty shell extracts to almost nothing", () => {
     assert(htmlToReadableText(SPA_HTML).length < 20, htmlToReadableText(SPA_HTML));
+  });
+
+  test("thousands of tags that never close do not hold the program up", () => {
+    const many = (part: string) => part.repeat(Math.floor(400_000 / part.length));
+    const started = performance.now();
+    for (const html of [many("<svg>"), many("<!--"), many("<"), `${many("<title ")}>`, `${many('<div id="root" ')}>`, `<main>${many("<nav>")}</main>`]) {
+      const text = htmlToReadableText(html);
+      mainText(html);
+      extractTitle(html);
+      shouldEscalate({ status: 200, contentType: "text/html", html, text });
+    }
+    // Read once this takes well under a second; following each tag to the end of the page takes a minute.
+    const took = Math.round(performance.now() - started);
+    assert(took < 10_000, `${took} ms`);
+    assert(htmlToReadableText("<svg>open <p>one</p> <!-- open <p>two</p>").includes("two"), "what never closes hides nothing");
   });
 
   console.log("escalation decision:");

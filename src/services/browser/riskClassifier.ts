@@ -60,6 +60,11 @@ export function classifyBrowserRisk(
   return null
 }
 
+/** What the brake goes by: the words of a control or, when it has none, a trash can as its icon. */
+export function brakeWords(el?: { text?: string; icon?: string }): string | undefined {
+  return el?.text || (/\b(trash|trashcan|delete|bin|garbage)\b/.test(el?.icon ?? '') ? `delete (${el!.icon} icon)` : undefined)
+}
+
 /**
  * Risk of pressing a key: Enter can submit a payment. With no label to
  * inspect, only brake when the current page looks like a checkout flow.

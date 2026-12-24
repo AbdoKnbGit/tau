@@ -8,6 +8,7 @@
  */
 
 import {
+  brakeWords,
   classifyBrowserRisk,
   classifyPressRisk,
 } from './riskClassifier.js'
@@ -83,6 +84,17 @@ function main(): void {
   test('payment word in a fill (not card) is null', () => {
     // Filling a field is only risky for card data; "Pay now" as a field label is not.
     assert(classifyBrowserRisk('fill', 'Pay now') === null, 'fills are only card-risky')
+  })
+
+  console.log('brakeWords (controls without a word):')
+  test('a trash can as the only sign of a button asks like "Delete" does', () => {
+    assert(classifyBrowserRisk('click', brakeWords({ text: '', icon: 'trash alt' }))?.kind === 'deletion', 'should be deletion')
+  })
+  test('other icons, and the cross that only closes, never nag', () => {
+    for (const icon of ['remove', 'bell', 'cabinet', undefined]) assert(!classifyBrowserRisk('click', brakeWords({ text: '', icon })), `${icon} should pass`)
+  })
+  test('words always count before the icon', () => {
+    assert(brakeWords({ text: 'Archive', icon: 'trash' }) === 'Archive', 'the words were lost')
   })
 
   console.log('classifyPressRisk (Enter):')

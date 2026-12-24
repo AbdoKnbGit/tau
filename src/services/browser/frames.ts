@@ -1,4 +1,5 @@
 import type { CdpClient } from './cdp.js'
+import { FRAME_PLACE_JS } from './pageScripts.js'
 
 export interface FrameScope {
   sessionId: string
@@ -19,6 +20,8 @@ export class FrameRouter {
   private attachments = new Map<string, Promise<string>>()
   private trees = new Map<string, Set<string>>()
   private epochs = new Map<string, number>()
+  /** A tab whose selected frame was removed, and the frame that held it, if it was in one. */
+  private closed = new Map<string, string | undefined>()
 
   constructor(private client: CdpClient) {
     client.on('Runtime.executionContextCreated', ((p: { context: { id: number; auxData?: { frameId?: string; isDefault?: boolean } } }, sessionId?: string) => {
@@ -62,6 +65,12 @@ export class FrameRouter {
           changed = true
         }
       }
+      for (const [targetId, selected] of this.focused) {
+        let around = this.closed.has(targetId) ? this.closed.get(targetId) : selected
+        if (around === undefined || !removed.has(around)) continue
+        while (around !== undefined && removed.has(around)) around = this.parents.get(around)
+        this.closed.set(targetId, around !== undefined && this.parents.has(around) ? around : undefined)
+      }
       for (const frameId of removed) this.parents.delete(frameId)
       for (const entries of this.contexts.values()) {
         for (const [id, context] of entries) if (removed.has(context.frameId)) entries.delete(id)
@@ -84,6 +93,31 @@ export class FrameRouter {
   }
 
   selected(targetId: string): string | undefined { return this.focused.get(targetId) }
+  /** Whether the selected frame was removed from its page. */
+  hasClosed(targetId: string): boolean { return this.closed.has(targetId) }
+  /** Leaves a frame that was removed, for the page or frame that held it. */
+  leaveClosed(targetId: string): boolean {
+    if (!this.closed.has(targetId)) return false
+    this.back(targetId, this.closed.get(targetId))
+    return true
+  }
+  /** Selects a frame that was selected before, or the page itself. */
+  back(targetId: string, frameId?: string): void {
+    this.top(targetId)
+    if (frameId !== undefined) this.focused.set(targetId, frameId)
+  }
+  /** The frames that lead to the selected one, from the outside in. */
+  wayIn(targetId: string): string[] {
+    try { return this.chain(targetId).reverse() } catch { return [this.focused.get(targetId)!] }
+  }
+  /** Over a new connection to the same page: into those frames again. One that is gone counts as closed. */
+  async resume(targetId: string, way: string[]): Promise<void> {
+    try {
+      for (const frameId of way) await this.enter(targetId, frameId)
+    } catch {
+      this.closed.set(targetId, undefined)
+    }
+  }
   guard(targetId: string): () => void {
     const epoch = this.epochs.get(targetId) ?? 0
     const focus = this.focused.get(targetId)
@@ -96,6 +130,7 @@ export class FrameRouter {
   }
   top(targetId: string): void {
     this.focused.delete(targetId)
+    this.closed.delete(targetId)
     this.epochs.set(targetId, (this.epochs.get(targetId) ?? 0) + 1)
   }
   forget(targetId: string): void {
@@ -184,6 +219,7 @@ export class FrameRouter {
     if (proof.exceptionDetails || proof.result?.value !== true || this.roots.get(targetId) !== root || (this.epochs.get(targetId) ?? 0) !== epoch) {
       throw new Error('frame_unreachable: the frame or tab changed while entering it.')
     }
+    this.closed.delete(targetId)
     this.focused.set(targetId, frameId)
   }
 
@@ -232,7 +268,7 @@ export class FrameRouter {
 
   /** Parent viewport geometry, checked anew before each physical pointer input. */
   private async ownerGeometry(targetId: string, child: string, point?: { x: number; y: number }, scroll = false): Promise<{
-    x: number; y: number; sx: number; sy: number; width: number; height: number; covered?: boolean
+    x: number; y: number; sx: number; sy: number; width: number; height: number; around: Box; covered?: boolean
   }> {
     const parent = this.parents.get(child)
     if (!parent) throw new Error('frame_unreachable: the iframe was detached.')
@@ -244,9 +280,14 @@ export class FrameRouter {
       const reply = await this.client.send<{ result?: { value?: ReturnTypeShape }; exceptionDetails?: unknown }>('Runtime.callFunctionOn', {
         objectId: object.objectId,
         functionDeclaration: `function(point, scroll) {
+          ${FRAME_PLACE_JS}
           if (!this.isConnected) return null;
-          if (scroll) this.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
           const win = this.ownerDocument.defaultView;
+          if (scroll) {
+            // One that is larger than the window and shows already stays: its edge says nothing about what is wanted in it.
+            const r = this.getBoundingClientRect(), shows = r.bottom > 0 && r.right > 0 && r.top < win.innerHeight && r.left < win.innerWidth;
+            if (!shows || (r.height <= win.innerHeight && r.width <= win.innerWidth)) this.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+          }
           // Rotation/perspective need a projective transform, not a guessed offset.
           for (let node=this; node; node=node.parentElement || node.getRootNode()?.host) {
             const style=win.getComputedStyle(node);
@@ -256,17 +297,19 @@ export class FrameRouter {
               if (!m.is2D || Math.abs(m.b)>0.0001 || Math.abs(m.c)>0.0001 || m.a<=0 || m.d<=0) return null;
             }
           }
-          const r=this.getBoundingClientRect(), sx=r.width/this.offsetWidth, sy=r.height/this.offsetHeight;
-          if (!(sx>0 && sy>0 && this.clientWidth>0 && this.clientHeight>0)) return null;
-          const x=r.left+this.clientLeft*sx, y=r.top+this.clientTop*sy;
+          const r=this.getBoundingClientRect(), style=win.getComputedStyle(this), px=value=>parseFloat(value)||0;
+          const width=this.clientWidth-px(style.paddingLeft)-px(style.paddingRight), height=this.clientHeight-px(style.paddingTop)-px(style.paddingBottom);
+          if (!(r.width>0 && r.height>0 && width>0 && height>0)) return null;
+          const {x,y,kx:sx,ky:sy}=tauFramePlace(this);
+          const v=win.visualViewport, around=v&&v.scale>1.01 ? [v.offsetLeft,v.offsetTop,v.offsetLeft+v.width,v.offsetTop+v.height] : [0,0,win.innerWidth,win.innerHeight];
           let covered=false;
           if (point) {
             const px=x+point.x*sx, py=y+point.y*sy;
             let hit=this.ownerDocument.elementFromPoint(px,py);
             while (hit?.shadowRoot) { const next=hit.shadowRoot.elementFromPoint(px,py); if(!next||next===hit)break; hit=next; }
-            covered=point.x<0||point.y<0||point.x>this.clientWidth||point.y>this.clientHeight||hit!==this;
+            covered=point.x<0||point.y<0||point.x>width||point.y>height||hit!==this||px<around[0]||py<around[1]||px>around[2]||py>around[3];
           }
-          return {x,y,sx,sy,width:this.clientWidth,height:this.clientHeight,covered};
+          return {x,y,sx,sy,width,height,covered,around};
         }`,
         arguments: [{ value: point ?? null }, { value: scroll }],
         returnByValue: true,
@@ -313,6 +356,22 @@ export class FrameRouter {
     check()
     return { x, y }
   }
+
+  /** The middle of what the window shows of the selected frame, in pixels of the window. */
+  async middleShown(targetId: string): Promise<{ x: number; y: number }> {
+    const check = this.guard(targetId)
+    let part: Box | undefined
+    for (const child of this.chain(targetId)) {
+      const { x, y, sx, sy, width, height, around } = await this.ownerGeometry(targetId, child)
+      check()
+      const [left, top, right, bottom] = part ?? [0, 0, width, height]
+      part = [Math.max(around[0], x + left * sx), Math.max(around[1], y + top * sy), Math.min(around[2], x + right * sx), Math.min(around[3], y + bottom * sy)]
+    }
+    if (!part || part[0] >= part[2] || part[1] >= part[3]) throw new Error('element_covered: nothing of the selected iframe is on screen; return to the page to inspect it.')
+    return { x: (part[0] + part[2]) / 2, y: (part[1] + part[3]) / 2 }
+  }
 }
 
-type ReturnTypeShape = { x: number; y: number; sx: number; sy: number; width: number; height: number; covered?: boolean }
+type Box = [left: number, top: number, right: number, bottom: number]
+/** `around` is what can be seen of the page that holds the frame. */
+type ReturnTypeShape = { x: number; y: number; sx: number; sy: number; width: number; height: number; around: Box; covered?: boolean }

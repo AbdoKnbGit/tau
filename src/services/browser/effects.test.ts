@@ -262,6 +262,77 @@ function main(): void {
     assert(!effect.urlChanged && !effect.domChanged, "nothing may be claimed");
   });
 
+  test("a film that stops, jumps or goes quiet is an effect; playing on is not", () => {
+    const film = (patch: object) => [{ id: 1, kind: "video" as const, paused: false, volume: 100, rate: 1, at: 60, loop: false, ...patch }];
+    const before = snapshot({ media: film({}), clock: 100 });
+    const after = (patch: object) => diffEffect("press", before, snapshot({ media: film({ at: 61, ...patch }), clock: 101 }), 1, 0);
+    assert(after({}).noop, "a film that just plays on proves nothing");
+    assert(formatEffect(after({ paused: true })).includes("video stopped"), "stopped");
+    assert(formatEffect(after({ volume: 0 })).includes("video muted"), "muted");
+    assert(formatEffect(after({ rate: 1.25 })).includes("video speed 1.25"), "speed");
+    assert(formatEffect(after({ at: 71 })).includes("video 1:00 → 1:11"), "jump");
+    assert(!after({ at: 71 }).noop, "a jump is an effect");
+  });
+
+  test("selected text, a moved caret and a moved focus are effects", () => {
+    const from = (patch: Partial<PageStateSnapshot>, to: Partial<PageStateSnapshot>, action = "press") => diffEffect(action, snapshot(patch), snapshot(to), 1, 0);
+    assert(formatEffect(from({ marked: "0|4" }, { marked: "7|0" })).includes("text selected"), "selected");
+    assert(formatEffect(from({ marked: "0|4" }, { marked: "0|5" })).includes("caret moved"), "caret");
+    const drag = from({}, { marked: "12|0|12|Some words" }, "drag");
+    assert(drag.noop && formatEffect(drag).includes("only text selected"), "a drag that moves nothing selects the text on its way");
+    assert(formatEffect(from({ focus: 3 }, { focus: 4 })).includes("focus moved"), "focus");
+    assert(from({ focus: 3 }, { focus: -2 }).noop, "a pressed button takes the focus itself");
+  });
+
+  test("what a drag holds has moved: an effect; under a click the page may just shift", () => {
+    const to = (action: string, moved?: number[]) => diffEffect(action, snapshot(), snapshot({ moved }), 1, 0);
+    assert(formatEffect(to("drag", [290, 0, 0, 0])).includes("the dragged element moved by 290,0px") && !to("drag", [290, 0, 0, 0]).noop, "moved");
+    assert(formatEffect(to("drag", [0, 0, 104, 103])).includes("resized by 104,103px"), "resized");
+    assert(to("drag").noop && to("click", [0, 40, 0, 0]).noop, "nothing moved, or the page did");
+  });
+
+  test("a new look alone is an effect, and costs no words when something else changed", () => {
+    const to = (patch: Partial<PageStateSnapshot>) => diffEffect("click", snapshot(), snapshot(patch), 1, 0);
+    assert(formatEffect(to({ look: "page +dark" })).includes("the look changed: page +dark") && !to({ look: "page +dark" }).noop, "named");
+    assert(formatEffect(to({ look: "" })).includes("the look changed ·") && !to({ look: "" }).noop, "without words for it");
+    assert(!formatEffect(to({ look: "+open", textLen: 9_999 })).includes("look"), "the page shows more than that");
+    assert(to({ look: "img → 2.jpg" }).state !== to({ look: "img → 3.jpg" }).state, "the next picture is progress");
+    assert(to({}).noop, "nothing");
+  });
+
+  test("a drawing proves something only when it stood still before", () => {
+    const canvas = "0,0,900,600";
+    const still = (pixels?: string) => diffEffect("click", snapshot({ canvas, pixels: "a" }), snapshot({ canvas, pixels }), 1, 0);
+    assert(formatEffect(still("b")).includes("picture changed") && !still("b").noop, "changed");
+    assert(formatEffect(still("a")).includes("NO OBSERVABLE EFFECT"), "unchanged");
+    const moving = diffEffect("click", snapshot({ canvas }), snapshot({ canvas, pixels: "b" }), 1, 0);
+    assert(moving.noop && formatEffect(moving).includes("a screenshot shows whether this worked"), "one that moves by itself is not compared");
+  });
+
+  test("parts that change on their own are named when nothing else changed", () => {
+    const effect = diffEffect("click", snapshot({ live: true }), snapshot({ live: true }), 1, 0);
+    assert(effect.noop && formatEffect(effect).includes("parts that change on their own were not compared"), "live");
+    assert(diffEffect("click", snapshot({ text: "a" }), snapshot({ text: "b" }), 1, 0).noop === false, "other words of the same length");
+  });
+
+  test("another program that was asked for is an effect, and a key that nobody heard is named", () => {
+    assert(diffEffect("click", snapshot(), snapshot({ asked: "zoom:1" }), 1, 0).asked === "zoom:1", "asked");
+    assert(diffEffect("click", snapshot(), snapshot({ asked: "zoom:1" }), 1, 0).noop === false, "not a dead button");
+    const early = diffEffect("click", snapshot({ asked: "zoom:1" }), snapshot(), 1, 0);
+    assert(early.asked === "zoom:1" && early.noop, "asked for before this action");
+    assert(diffEffect("press", snapshot({ keys: 2 }), snapshot({ keys: 2 }), 1, 0).unheard === true, "unheard");
+    for (const [before, after] of [[2, 3], [undefined, undefined], [undefined, 2]] as const) {
+      assert(!diffEffect("press", snapshot({ keys: before }), snapshot({ keys: after }), 1, 0).unheard, `${before} to ${after}`);
+    }
+  });
+
+  test("equal pages have equal state strings, and new text is passed on", () => {
+    const one = diffEffect("click", snapshot(), snapshot({ sig: "x", fresh: ["Saved"] }), 1, 0);
+    const two = diffEffect("click", snapshot({ sig: "y" }), snapshot({ sig: "x" }), 2, 5);
+    assert(one.state === two.state && one.state !== diffEffect("click", snapshot(), snapshot({ sig: "z" }), 3, 0).state, "state");
+    assert(one.fresh?.[0] === "Saved", "fresh");
+  });
+
   test("mutating classification covers acting and excludes looking", () => {
     for (const action of ["click", "fill", "eval", "navigate", "dismiss", "get"]) {
       assert(isMutatingAction(action), `${action} must be mutating`);

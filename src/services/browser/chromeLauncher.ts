@@ -12,6 +12,9 @@ export interface LaunchedBrowser {
   /** Browser-level CDP WebSocket URL (ws://127.0.0.1:port/devtools/browser/...). */
   wsUrl: string
   executable: string
+  profileDir: string
+  /** The usual profile belongs to a browser of another session. */
+  second: boolean
 }
 
 function windowsCandidates(): string[] {
@@ -86,6 +89,25 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * Whether a browser is running on this profile. Starting a second one there
+ * only opens a tab in the first and exits, so another session would find its
+ * browser taken over. The port file outlives a browser, hence the question to
+ * the port, and the path in it tells this browser from any other.
+ */
+async function profileInUse(dir: string): Promise<boolean> {
+  try {
+    const [port, path] = readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').split('\n')
+    const url = await resolveExistingBrowser(Number(port), AbortSignal.timeout(1_500))
+    return !!path?.trim() && url.endsWith(path.trim())
+  } catch {
+    return false
+  }
+}
+
+/** The browser ended at once instead of starting. */
+export class BrowserExitedError extends Error {}
+
+/**
  * Launches the browser with a dedicated automation profile and
  * `--remote-debugging-port=0`, then reads the `DevToolsActivePort` file the
  * browser writes into the profile dir to learn the actual port and browser
@@ -104,7 +126,9 @@ export async function launchBrowser(options: {
     )
   }
 
-  const profileDir = getBrowserProfileDir()
+  const usual = getBrowserProfileDir()
+  let profileDir = usual
+  for (let n = 2; n <= 20 && (await profileInUse(profileDir)); n++) profileDir = `${usual}-${n}`
   mkdirSync(profileDir, { recursive: true })
   const portFile = join(profileDir, 'DevToolsActivePort')
   try {
@@ -157,7 +181,7 @@ export async function launchBrowser(options: {
       throw new Error(`Failed to start browser: ${spawnError.message}`)
     }
     if (child.exitCode !== null) {
-      throw new Error(
+      throw new BrowserExitedError(
         `Browser exited immediately (code ${child.exitCode}). ` +
           'Another instance may already be using the automation profile.',
       )
@@ -172,6 +196,8 @@ export async function launchBrowser(options: {
             port,
             wsUrl: `ws://127.0.0.1:${port}${wsPath.trim()}`,
             executable,
+            profileDir,
+            second: profileDir !== usual,
           }
         }
       } catch {
@@ -199,6 +225,8 @@ export async function resolveExistingBrowser(
 ): Promise<string> {
   const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
     signal: signal ?? null,
+  }).catch(() => {
+    throw new Error(`No browser answers on port ${port}. It must run with --remote-debugging-port=${port}.`)
   })
   if (!response.ok) {
     throw new Error(

@@ -200,6 +200,20 @@ async function main(): Promise<void> {
     assert(step?.target?.nth === undefined, JSON.stringify(step));
   });
 
+  test("a click that a label alone cannot repeat says so instead of replaying another one", () => {
+    const element: ObservedElementLike = { id: 7, tag: "button", text: "Row" };
+    for (const input of [{ double: true }, { button: "right" }, { key: "Shift" }, { ms: 800 }]) {
+      assert(!!buildStepFromAction({ action: "click", ref: 7, ...input }, element)?.unreplayable, JSON.stringify(input));
+    }
+    assert(!!buildStepFromAction({ action: "click", x: 10, y: 20 })?.unreplayable, "a click by position");
+    assert(!buildStepFromAction({ action: "click", ref: 7, button: "left" }, element)?.unreplayable, "a plain click");
+  });
+
+  test("scrolling a panel keeps the direction and the panel's element", () => {
+    const step = buildStepFromAction({ action: "scroll", ref: 7, direction: "down", amount: 300 }, { id: 7, tag: "li", text: "First" });
+    assert(step?.target?.text === "First" && step.direction === "down" && step.amount === 300, JSON.stringify(step));
+  });
+
   test("actions that are not part of a flow are not recorded", () => {
     for (const action of ["observe", "screenshot", "console", "network", "eval", "measure", "extract", "watch", "flow", "open", "close"]) {
       assert(buildStepFromAction({ action }, undefined) === null, `${action} must not record`);
@@ -270,6 +284,21 @@ async function main(): Promise<void> {
       "error" in resolved && resolved.error.includes("only 1 now match"),
       JSON.stringify(resolved),
     );
+  });
+
+  await testAsync("a label that differs only in signs, spaces or invisible characters still matches", async () => {
+    const elements: ObservedElementLike[] = [{ id: 4, tag: "button", text: "Show details" }, { id: 5, tag: "button", text: "Next" }];
+    const found = await resolveRecordedTarget(fakeSession({ elements }), { action: "click", target: { text: "\u200bShow\u00a0details:", tag: "button" } } as FlowStep);
+    assert("ref" in found && found.ref === 4, JSON.stringify(found));
+    const none = await resolveRecordedTarget(fakeSession({ elements }), { action: "click", target: { text: "Show prices", tag: "button" } } as FlowStep);
+    assert("error" in none, JSON.stringify(none));
+  });
+
+  await testAsync("scrolling a panel finds its element first, and a held key keeps its time", async () => {
+    const session = fakeSession({ elements: [{ id: 9, tag: "li", text: "First" }] });
+    assert((await replayStep(session, { action: "scroll", target: { text: "First", tag: "li" }, direction: "down" } as FlowStep)).ok, "scroll");
+    const scrolled = session.calls.find(call => call.method === "scroll")?.args[0] as { ref?: number; direction?: string };
+    assert(scrolled.ref === 9 && scrolled.direction === "down", JSON.stringify(scrolled));
   });
 
   await testAsync("says what it looked for when nothing matches", async () => {

@@ -5,7 +5,10 @@ import type {
 import { existsSync } from 'fs'
 import { z } from 'zod/v4'
 
+import { getSessionId } from '../../bootstrap/state.js'
 import { Text } from '../../ink.js'
+import { resetRepeatToolChain } from '../../services/tools/repeatToolGuard.js'
+import type { AssistantMessage } from '../../types/message.js'
 import {
   buildTool,
   type ToolDef,
@@ -13,6 +16,7 @@ import {
   type ValidationResult,
 } from '../../Tool.js'
 import {
+  brakeWords,
   classifyBrowserRisk,
   classifyPressRisk,
   type BrowserRisk,
@@ -20,8 +24,10 @@ import {
 import {
   getBrowserSession,
   normalizeUrlForNavigation,
-  parseChord,
+  parseKeySequence,
+  parseModifiers,
   type BrowserActionOutcome,
+  type SeenList,
   type TabInfo,
 } from '../../services/browser/browserSession.js'
 import type { ObservedState } from '../../services/browser/pageScripts.js'
@@ -36,6 +42,7 @@ import {
   parameterizeFlow,
   prepareFlowReplay,
   saveFlow,
+  targetFromElement,
   type Flow,
   FLOW_FORMAT_VERSION,
 } from '../../services/browser/flows.js'
@@ -55,9 +62,11 @@ import {
   type WatchCondition,
 } from '../../services/browser/watch.js'
 import type { PermissionResult } from '../../types/permissions.js'
+import { modelAcceptsImages } from '../../lanes/shared/vision_capability.js'
 import { getAgentContext } from '../../utils/agentContext.js'
 import { getCwd } from '../../utils/cwd.js'
 import { lazySchema } from '../../utils/lazySchema.js'
+import { getAPIProvider } from '../../utils/model/providers.js'
 import { BROWSER_TOOL_NAME } from './constants.js'
 
 const DESCRIPTION =
@@ -67,25 +76,26 @@ const PROMPT = `Operate real Chromium (Chrome/Edge/Brave) through DevTools. Unli
 
 RULES
 - THE ONE RULE: each call is { "action": "name", ...that action's params }. Exactly one action; only its params.
-- Loop: open once; observe before acting on a page you have not seen; act by @ref from the latest observation of the current tab, or by visible text. Most actions return a fresh observation: continue from it instead of guessing, and after DOM changes use its refs. observe finds what to act on; read is how you read.
+- Loop: open once; observe before acting on a page you have not seen (open and navigate show theirs); act by @ref from the latest observation of the current tab, or by visible text. Most actions return a fresh observation (after an action only new or changed elements; other @refs stay): continue from it instead of guessing, and after DOM changes use its refs. observe finds what to act on; read is how you read.
+- Send steps that do not need each other's result (a form's fields) as several calls in one reply: they run in order, and after a failure the rest are skipped.
 - Same URL does not mean same content. Update assumptions after known changes; use returned evidence first. Check against task requirements.
-- NEVER guess coordinates for buttons, links, menus or close controls (the #1 source of wasted steps): coordinates are blind, and a guess clicks the wrong element (a nav link, another product) and destroys progress. x/y are ONLY for canvas/map/video/drawing surfaces without DOM targets, after a screenshot shows the location. ref/text override x/y. coordinate_guessing blocks blind clicks: stop, observe/screenshot, then use ref/text, not another coordinate.
+- NEVER guess coordinates for buttons, links, menus or close controls (the #1 source of wasted steps): coordinates are blind, and a guess clicks the wrong element and destroys progress. x/y are ONLY for canvas/map/video/drawing surfaces without DOM targets, after a screenshot shows the location; they are pixels of that latest screenshot. ref/text override x/y.
 - Modals, popups, drawers, overlays: dismiss; never hunt the X with coordinates.
 - Every result has "Effect:" (step, URL/document change, sampled DOM/scroll, elapsed time for the whole action). "NO OBSERVABLE EFFECT" means no qualifying sampled change, not proof of failed input; do NOT repeat it blindly. "unverified" means the page could not be sampled: unknown, not success.
-- Check the expected result in available evidence. For unexplained failures or unusual duration versus comparable actions, use one cheap, safe check separating likely causes, if within scope. Otherwise report the observation and leave the cause unresolved.
+- Check the expected result in available evidence: a task is done when the page shows it (confirmation, saved value), not when a form is filled. For unexplained failures or unusual duration versus comparable actions, use one cheap, safe check separating likely causes, if within scope. Otherwise report the observation and leave the cause unresolved.
 - When an action fails or has no observed effect, SEE the page, never try other numbers: re-observe for fresh refs (most failures are a changed DOM) or screenshot ({ "annotate": true } puts @N badges on what you see), then act by ref/text. After two failures of one tactic or blocker, change approach.
 - State notes are observations, not causes: pressed toggles may still change. Avoid blind retries on disabled controls or unchanged selects. If a target's centre is covered, the tool itself clicks an uncovered point inside it and says so; this alone does not explain a missing effect.
 - NEVER describe appearance unless this turn's screenshot returned a "vision token" AND you received the image. Source code, OCR, another model's description, "[image not sent ...]", and screenshots saved via path are not seeing. Saved screenshots mint no token: report the path only. For visual facts without an image, use measure.
 
 READ / SEE
-- get { url, surface?, maxChars? }: read a page the cheap way; use it instead of open+navigate+read for anything you only need to READ. HTTP first; Chromium only when the bytes prove it is needed (empty SPA shell, bot wall, 403/429, timeout). The reply names the rung: rung=http, or rung=chromium with the escalation reason. surface:"http"|"chromium" forces one.
-- observe: URL, title, scroll state and elements as @N tag "text" [role]; fields are named by their label. States: checked/unchecked, expanded/collapsed, selected, current page, pressed/not pressed, required, invalid, disabled. Same-origin iframe elements are marked [iframe] and work like any ref.
+- get { url, surface?, maxChars? }: read a page the cheap way; use it instead of open+navigate+read for anything you only need to READ. HTTP first; Chromium only when the bytes prove it is needed (empty SPA shell, bot wall, 403/429, timeout). The reply names the rung (rung=http, or rung=chromium and why). surface:"http"|"chromium" forces one.
+- observe: URL, title, scroll state and elements as @N tag "text" [role]; fields are named by their label. States: checked/unchecked, expanded/collapsed, selected, current page, pressed/not pressed, required, invalid, disabled. Same-origin iframe elements are marked [iframe].
 - frame {ref?}: enter iframe; omit ref for top.
-- read { selector?, maxChars?, offset? }: rendered markdown with [text](url) links; defaults to the main content; selector scopes it (e.g. "#docs"). Long pages report their total length: page on with the offset each reply gives. Pages end at a sentence or paragraph. If the page shifted, the reply re-finds your place; if your text is gone it says stale_read instead of stitching two versions.
+- read { selector?, maxChars?, offset? }: rendered markdown with [text](url) links; defaults to the main content; selector scopes it (e.g. "#docs"). Long pages: continue with the offset each reply gives (cut at a sentence or paragraph). stale_read: the text you were in is gone, start over.
 - measure: what actually painted: viewport, background/text colors by area, fonts that fell back, WCAG contrast failures with real ratios, broken/oversized images, overflow, running animations, landmark boxes. Check a UI with it instead of inventing.
-- extract { fields, container?, limit? }: e.g. { "container":"article.product", "fields":{ "name":".title", "price":".price", "link":"a@href" } }. Every value comes with the selector that produced it; warnings flag selectors matching nothing or several elements, the same value in every row (the selector escaped the row), and login/redirect/wishlist links posing as item URLs. An unmatched container returns the page's actual repeating structures. Nothing outside that table came from the page. Never fill missing data from memory.
-- pick { text? }: only for a genuinely ambiguous target or the user's "this one", never to explore; visible browser only. The user's pointer outlines elements; their click returns the enclosing link/button/heading as the first @N, marked (picked), with tag, selector and text. Tell them to click once the "Tau:" bar shows; an earlier click reaches the page. Esc cancels; waits up to 2 minutes. The page ignores the pointer while picking: hover-open menus first.
-- screenshot { full?, ref?, annotate?, path? }: viewport by default; full:true whole page; ref one element; annotate:true overlays the latest @N badges. path saves instead of sending an image (use when the user wants the file, not you).
+- extract { fields, container?, limit? }: e.g. { "container":"article.product", "fields":{ "name":".title", "price":".price", "link":"a@href" } }. Every value comes with the selector that produced it; warnings flag selectors matching nothing or several, the same value in every row, and login/redirect/wishlist links posing as item URLs. An unmatched container returns the page's actual repeating structures. Never fill missing data from memory.
+- pick { text? }: only for a genuinely ambiguous target or the user's "this one", never to explore; visible browser only. The user's click returns the enclosing link/button/heading as the first @N, marked (picked), with selector and text. Tell them to click once the "Tau:" bar shows. Esc cancels; waits up to 2 minutes; hover-open menus first.
+- screenshot { full?, ref?, annotate?, path? }: viewport by default; full:true whole page; ref one element; annotate:true overlays the latest @N badges. path saves instead of sending an image.
 - console { level?, filter?, limit?, clear? }: this tab's messages and uncaught exceptions; level error|warn|info|log|all.
 - network { filter?, failed?, limit?, clear?, bodies? }: this tab's requests as METHOD status url [type]; failed:true only errors/4xx/5xx; bodies:true adds request and response bodies of the newest listed requests (up to 3; narrow with filter), truncated, credentials masked. Debug the app you are building with console + network.
 
@@ -93,14 +103,14 @@ NAVIGATE / ACT
 - open { url?, headless? }: launch/attach, once; headless defaults false so the user sees the window.
 - navigate { url }: http(s) or an existing local HTML file (open what you just built); "localhost:3000" gets http://, local paths file://.
 - back / forward: history. reload { hard? }: hard:true bypasses the cache (after a rebuild).
-- wait: { ms }, { selector, timeoutMs?, gone? } or { text, timeoutMs?, gone? }: waits for the selector/text to appear, or with gone:true to disappear (e.g. a spinner).
-- click { ref } (strongly preferred), or { text, nth? }; { x, y } only for the non-DOM surfaces above. double:true double-clicks.
-- fill { ref, value }: input/textarea/select; the value is read back and verified. Select options match value or visible label.
-- type { text, submit? }: into the focused field (click it first); submit:true presses Enter.
-- press { key }: one key, character or chord: Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home/End, PageUp/PageDown, F1-F12, Control+a, Control+Shift+ArrowRight.
-- hover { ref } or { text }: opens hover menus/tooltips; the returned observation shows what appeared.
-- scroll { direction, amount? }: up|down|left|right|top|bottom; or { ref } to bring an element into view.
-- drag { ref, toRef }: real mouse path, automatic HTML5 drag/drop fallback.
+- wait: { ms }, { selector, timeoutMs?, gone? } or { text, timeoutMs?, gone? }: waits for it to appear, or with gone:true to disappear (a spinner).
+- click { ref } (strongly preferred), or { text, nth? }; { x, y } only for the non-DOM surfaces above. double:true double-clicks; button right|middle; key holds e.g. "Shift" or "Control" meanwhile; ms = long press.
+- fill { ref, value }: text box, editor, select; the value is read back and verified. Select options match value or visible label.
+- type { text, submit? }: into the focused field, editor or sheet cell (click it first; tab/newline go to the next cell); submit:true presses Enter.
+- press { key, ms? }: a key, character or chord, or several separated by spaces ("ArrowDown ArrowDown Enter"); ms holds it. Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home/End, PageUp/PageDown, F1-F12, Control+a, Control+Shift+ArrowRight.
+- hover { ref }, { text } or { x, y }: opens menus/tooltips.
+- scroll { direction, amount? }: up|down|left|right|top|bottom; with ref, the panel that element is in; { ref } alone brings an element into view.
+- drag { ref, toRef } or { x, y, toX, toY }: real mouse path, HTML5 drag/drop fallback; { path:"M10 10 L90 40…" } draws.
 - upload { ref, files:["C:/path/report.pdf"] }: the file input, its label or a nearby upload control. Set files directly; NEVER open/wait for the native file picker (invisible here).
 - eval { js }: the escape hatch: page JavaScript, promises awaited, result JSON-serialized. Extract data in one shot, read computed styles, call the app's APIs; observe after it changes the DOM.
 - dismiss: closes the topmost modal/popup/drawer/lightbox via its close control or Escape.
@@ -114,10 +124,10 @@ WATCH / FLOWS
 - Actions record by label. flow {mode:"save",name,fields?} saves .tau/flows/<name>.json; fields maps parameter names to whole recorded fill/type values. {mode:"run",name,fields?} supplies parameters, preflights all steps, then names the first mismatched step (regression test). Other modes: list, delete with name, clear recording.
 
 WARNINGS / RECOVERY
-Automatic behaviors (read the warnings; do not fight them): JS alert/confirm/prompt are auto-accepted, text reported; downloads land in a known folder ("Download finished: name → path"); observe dismisses consent banners; hidden lazy content is nudged awake. If the user focuses or uses another tab, the tool follows it and reports the handoff.
+Automatic behaviors (read the warnings; do not fight them): JS alerts are auto-accepted, text reported; a confirm/prompt question gets Cancel first: send the same action again to accept it. Downloads land in a known folder ("Download finished: name → path"); observe dismisses consent banners; hidden lazy content is nudged awake. If the user focuses or uses another tab, the tool follows it and reports the handoff.
 The reason field names the failure; adjust, do not retry blindly:
 - stale_ref: the page changed; observe again and use fresh refs.
-- element_covered: the message names the blocker kind. Dialog/drawer/layer → dismiss the topmost (open-layer count reported), then use a fresh ref. Fixed/sticky header, language bar or cookie strip → dismiss cannot remove page chrome; scroll or act on something else. Normal z-index overlap → several points across the target already hit the blocker: a page stacking defect; report it or act on the covering element, never retry/dismiss. No visible area → off-screen or animating: wait or scroll, then observe.
+- element_covered: the message names the blocker kind. Dialog/drawer/layer → dismiss the topmost, then use a fresh ref. Fixed/sticky header or cookie strip → dismiss cannot remove page chrome; scroll or act elsewhere. Normal z-index overlap → a page stacking defect: report it or act on the covering element, never retry/dismiss. No visible area → off-screen or animating: wait or scroll, then observe.
 - not_editable: not an input, or it rejected text; click the actual input or fill another element.
 - no_match: text/selector matched nothing (or only a negation like "Don't allow"); observe and use a ref.
 - timeout: the condition never came; read/observe what the page did instead.
@@ -162,7 +172,12 @@ const ACTIONS = [
   'close',
 ] as const
 
-const actionSchema = z.enum(ACTIONS)
+// Some models close the call inside the word ("observe}"). What follows a name
+// and cannot belong to it is dropped; the schema they are sent stays the same.
+const actionSchema = z.preprocess(
+  value => (typeof value === 'string' ? value.replace(/[^a-z_]+$/, '') : value),
+  z.enum(ACTIONS),
+)
 
 const inputSchema = lazySchema(() =>
   z.strictObject({
@@ -185,7 +200,7 @@ const inputSchema = lazySchema(() =>
       .string()
       .optional()
       .describe(
-        'For click/hover: visible text to match. For type: text to type. For wait: text to wait for. For pick: one short line shown over the page saying what to point at.',
+        'For click/hover: visible text to match. For type: text to type. For wait: text to wait for. For pick: a short line telling the user what to point at.',
       ),
     nth: z
       .number()
@@ -194,13 +209,19 @@ const inputSchema = lazySchema(() =>
       .optional()
       .describe('For click/hover by text: which match (1-based). Default 1.'),
     value: z.string().optional().describe('For fill: the value to enter.'),
-    x: z.number().int().min(0).optional().describe('For coordinate-only click: viewport X coordinate. Ignored when ref or text is present.'),
-    y: z.number().int().min(0).optional().describe('For coordinate-only click: viewport Y coordinate. Ignored when ref or text is present.'),
+    x: z.number().int().min(0).optional().describe('For click/hover/drag without ref or text: pixels from the left of the latest screenshot.'),
+    y: z.number().int().min(0).optional().describe('Same, pixels from the top.'),
+    toX: z.number().int().min(0).optional().describe('For drag to a position: its x.'),
+    toY: z.number().int().min(0).optional().describe('For drag to a position: its y.'),
+    button: z
+      .enum(['left', 'right', 'middle'])
+      .optional()
+      .describe('For click. Default left.'),
     key: z
       .string()
       .optional()
       .describe(
-        'For press: a named key (Enter, Tab, F5, ...), a single character, or a chord like "Control+a".',
+        'For press: keys (Enter, F5, "Control+a", "Tab Tab Enter"). For click: modifiers to hold.',
       ),
     submit: z
       .boolean()
@@ -227,7 +248,7 @@ const inputSchema = lazySchema(() =>
       .min(0)
       .max(30_000)
       .optional()
-      .describe('For wait: milliseconds to pause.'),
+      .describe('For wait: milliseconds to pause. For press/click: how long to hold it down.'),
     selector: z
       .string()
       .optional()
@@ -281,11 +302,11 @@ const inputSchema = lazySchema(() =>
     path: z
       .string()
       .optional()
-      .describe('For screenshot/pdf: save to this local file path (screenshot then returns no image into context).'),
+      .describe('For screenshot/pdf: save to this local file path (a screenshot is then not shown to you). For drag: SVG path data to draw with the held mouse, in the pixels of x/y; each M lifts it.'),
     level: z
       .enum(['error', 'warn', 'info', 'log', 'all'])
       .optional()
-      .describe('For console: minimum interest level filter. Default all.'),
+      .describe('For console. Default all.'),
     filter: z
       .string()
       .optional()
@@ -309,7 +330,7 @@ const inputSchema = lazySchema(() =>
       .boolean()
       .optional()
       .describe(
-        'For network: also show the request payload and response body of the newest listed requests (up to 3), cut short, with credentials masked. Default false.',
+        'For network: also show bodies of the newest listed requests. Default false.',
       ),
     width: z
       .number()
@@ -328,7 +349,7 @@ const inputSchema = lazySchema(() =>
     mobile: z
       .boolean()
       .optional()
-      .describe('For resize: emulate a mobile device (touch, mobile UA hints). Default false.'),
+      .describe('For resize: emulate a mobile device. Default false.'),
     hard: z
       .boolean()
       .optional()
@@ -337,13 +358,13 @@ const inputSchema = lazySchema(() =>
       .enum(['auto', 'http', 'chromium'])
       .optional()
       .describe(
-        'For get: which surface to use. auto (default) tries HTTP first and escalates to the browser only when the HTML turns out to be a shell or a bot wall.',
+        'For get: auto (default) tries HTTP first and the browser only when that is not enough.',
       ),
     container: z
       .string()
       .optional()
       .describe(
-        'For extract: CSS selector matching one repeating row (e.g. "article.product"). Omit to extract a single row from the whole document.',
+        'For extract: CSS selector of one repeating row. Omit for a single row from the whole document.',
       ),
     fields: z
       .record(z.string(), z.string())
@@ -355,7 +376,7 @@ const inputSchema = lazySchema(() =>
       .array(z.string())
       .optional()
       .describe(
-        'For watch: conditions to register, e.g. ["console.error", "request.failed", "selector.gone:.spinner", "text.appears:Order placed", "url.matches:/checkout"]. Omit to check the ones already registered.',
+        'For watch: conditions to register, e.g. ["console.error", "url.matches:/checkout"]. Omit to check the registered ones.',
       ),
     name: z
       .string()
@@ -389,6 +410,12 @@ const outputSchema = lazySchema(() =>
     url: z.string().optional(),
     title: z.string().optional(),
     elementsText: z.string().optional(),
+    /** Set when the list holds only what changed since the one the model has. */
+    elementsNote: z.string().optional(),
+    /** Lines of text that this action brought up on the page. */
+    newText: z.string().optional(),
+    /** What a page with few controls says besides them. */
+    pageWords: z.string().optional(),
     tabsText: z.string().optional(),
     /** Markdown page content from the read action. */
     pageText: z.string().optional(),
@@ -424,7 +451,6 @@ const REQUIRED_BY_ACTION: Partial<Record<Input['action'], Array<keyof Input>>> =
   fill: ['ref', 'value'],
   type: ['text'],
   press: ['key'],
-  drag: ['ref', 'toRef'],
   upload: ['ref', 'files'],
   eval: ['js'],
   pdf: ['path'],
@@ -457,11 +483,29 @@ function validateBrowserInput(input: Input): ValidationResult {
       }
     }
   }
-  if (input.action === 'hover' && input.ref === undefined && !input.text) {
+  if (input.action === 'click' && input.key) {
+    const held = parseModifiers(input.key)
+    if (typeof held !== 'number') return { result: false, message: held.error, errorCode: 1 }
+  }
+  const hasPoint = input.x !== undefined && input.y !== undefined
+  if (input.action === 'hover' && input.ref === undefined && !input.text && !hasPoint) {
     return {
       result: false,
       message:
-        'Browser action "hover" needs a target: { "ref": N } from the last observation (preferred) or { "text": "..." }.',
+        'Browser action "hover" needs a target: { "ref": N } from the last observation (preferred), { "text": "..." } or { "x": .., "y": .. }.',
+      errorCode: 1,
+    }
+  }
+  if (
+    input.action === 'drag' &&
+    !input.path &&
+    ((input.ref === undefined && !hasPoint) ||
+      (input.toRef === undefined && (input.toX === undefined || input.toY === undefined)))
+  ) {
+    return {
+      result: false,
+      message:
+        'Browser action "drag" needs where from and where to: { "ref": N, "toRef": M }, or { "x": .., "y": .., "toX": .., "toY": .. } on a surface without elements, or a line to draw: { "path": "M10 10 L90 40" }.',
       errorCode: 1,
     }
   }
@@ -537,6 +581,18 @@ function validateBrowserInput(input: Input): ValidationResult {
   return { result: true }
 }
 
+/** A link without a word is known by where it leads: another site, or the end of its path. */
+function shortAddress(href: string, page: string): string {
+  try {
+    const to = new URL(href), here = new URL(page)
+    if (!/^https?:$/.test(to.protocol)) return ''
+    const path = to.origin !== here.origin ? to.host + to.pathname : to.pathname === here.pathname ? to.search + to.hash : to.pathname
+    return path.length > 60 ? `…${path.slice(-59)}` : path
+  } catch {
+    return ''
+  }
+}
+
 /** Renders the observed interactive elements as a compact, ref-addressable list. */
 function formatElements(observation: ObservedState): string {
   if (observation.interactive_elements.length === 0) {
@@ -544,9 +600,14 @@ function formatElements(observation: ObservedState): string {
   }
   const lines = observation.interactive_elements.map(el => {
     const label = el.text || el.aria || el.placeholder || ''
+    const leads = !label && !el.icon && el.tag === 'a' && el.href ? shortAddress(el.href, observation.url) : ''
     const parts = [`@${el.id}`, el.tag]
-    if (el.role && el.role !== el.tag) parts.push(`[${el.role}]`)
+    if (el.role && el.role !== el.tag && !/^(none|presentation)$/.test(el.role)) parts.push(`[${el.role}]`)
+    else if (el.type === 'file') parts.push('[file]')
     if (label) parts.push(`"${label}"`)
+    else if (el.icon) parts.push(`(${el.icon} icon)`)
+    else if (leads) parts.push(`→ ${leads}`)
+    if (el.row) parts.push(`(row: ${el.row})`)
     if (el.value) parts.push(`= "${el.value}"`)
     if (el.checked !== undefined) parts.push(el.checked ? '(checked)' : '(unchecked)')
     if (el.pressed !== undefined) parts.push(el.pressed ? '(pressed)' : '(not pressed)')
@@ -556,12 +617,38 @@ function formatElements(observation: ObservedState): string {
     if (el.required) parts.push('(required)')
     if (el.invalid) parts.push('(invalid)')
     if (el.disabled) parts.push('(disabled)')
+    if (el.drag) parts.push('(draggable)')
     if (el.picked) parts.push('(picked)')
     if (el.frame) parts.push('[iframe]')
     if (el.repeatNote) parts.push(`(+${el.repeatNote} more similar)`)
     return parts.join(' ')
   })
   return lines.join('\n')
+}
+
+/**
+ * What a page with few controls says besides them: an error, a confirmation,
+ * the question of a form. Often that is all there is to know about it.
+ */
+function formatPageWords({ text_sample, interactive_elements }: ObservedState): string | undefined {
+  if (!text_sample || interactive_elements.length > 12) return undefined
+  let words = text_sample
+  for (const { text } of interactive_elements) if (text) words = words.replace(text, ' ')
+  words = words.replace(/\s+/g, ' ').trim()
+  return words.length < 4 ? undefined : words.length > 300 ? `${words.slice(0, 300)}…` : words
+}
+
+/** Where the window stands on the page, and how many controls the list leaves out. */
+function formatPlace({ scroll, unlisted }: ObservedState): string {
+  const parts: string[] = []
+  if (scroll && scroll.maxY > 0) parts.push(`scrolled ${scroll.y} of ${scroll.maxY}px`)
+  const left = [
+    unlisted?.above ? `${unlisted.above} above` : '',
+    unlisted?.more ? `${unlisted.more} here` : '',
+    unlisted?.below ? `${unlisted.below} further down` : '',
+  ].filter(Boolean)
+  if (left.length > 0) parts.push(`controls not listed: ${left.join(', ')}`)
+  return parts.length > 0 ? `(${parts.join('; ')})` : ''
 }
 
 function formatTabs(tabs: TabInfo[]): string {
@@ -585,6 +672,7 @@ function outcomeToOutput(
   if (!outcome.ok && outcome.error) messageParts.push(outcome.error)
   if (obs) {
     messageParts.push(`Now on: ${obs.title || '(untitled)'} — ${obs.url}`)
+    messageParts.push(formatPlace(obs))
     if (obs.dismissed) messageParts.push(`(auto-dismissed overlay: ${obs.dismissed})`)
   }
   return {
@@ -592,7 +680,7 @@ function outcomeToOutput(
     ok: outcome.ok,
     message: messageParts.filter(Boolean).join(' ') || (outcome.ok ? 'Done.' : 'Failed.'),
     ...(outcome.reason ? { reason: outcome.reason } : {}),
-    ...(obs ? { url: obs.url, title: obs.title, elementsText: formatElements(obs) } : {}),
+    ...(obs ? { url: obs.url, title: obs.title, elementsText: formatElements(obs), pageWords: formatPageWords(obs) } : {}),
     warnings: outcome.warnings,
   }
 }
@@ -611,37 +699,71 @@ function errorOutput(
   }
 }
 
+/** Actions on something that the page shows, as opposed to going elsewhere or looking. */
+const AIMED_ACTIONS = /^(click|fill|type|press|hover|scroll|drag|upload|eval|dismiss)$/
+
 /**
  * Resolves the human-readable label of the element an action will touch, for
  * the safety brake. Uses the cached observation for ref/coordinate targets.
  */
-function riskForInput(input: Input, currentUrl?: string): BrowserRisk | null {
+function riskForInput(input: Input, currentUrl?: string, seen?: SeenList): BrowserRisk | null {
   const session = getBrowserSession()
+  const elementOf = (ref: number) => (seen ? seen.elements.get(ref) : session.getCachedElement(ref))
   if (input.action === 'click') {
     if (input.ref !== undefined) {
-      const el = session.getCachedElement(input.ref)
-      return classifyBrowserRisk('click', el?.text, el?.placeholder, el?.aria)
+      const el = elementOf(input.ref)
+      return classifyBrowserRisk('click', brakeWords(el), el?.placeholder, el?.aria)
     }
     if (input.text !== undefined) {
       return classifyBrowserRisk('click', input.text)
     }
+    if (input.x !== undefined && input.y !== undefined) {
+      const el = session.elementAtPoint(input.x, input.y)
+      return classifyBrowserRisk('click', brakeWords(el), el?.placeholder, el?.aria)
+    }
     return null
   }
   if (input.action === 'fill' && input.ref !== undefined) {
-    const el = session.getCachedElement(input.ref)
+    const el = elementOf(input.ref)
     return classifyBrowserRisk('fill', el?.text, el?.placeholder, el?.aria)
   }
-  if (input.action === 'drag' && input.ref !== undefined) {
-    const el = session.getCachedElement(input.ref)
-    return classifyBrowserRisk('click', el?.text, el?.placeholder, el?.aria)
+  // A drawing that would press such a button is refused by the session.
+  if (input.action === 'drag' && !input.path) {
+    const el = input.ref !== undefined
+      ? elementOf(input.ref)
+      : session.elementAtPoint(input.x!, input.y!)
+    return classifyBrowserRisk('click', brakeWords(el), el?.placeholder, el?.aria)
+  }
+  // Without a file box of its own, a button is pressed to make it ask for the file.
+  if (input.action === 'upload' && input.ref !== undefined) {
+    const el = elementOf(input.ref)
+    return el?.type === 'file' ? null : classifyBrowserRisk('click', brakeWords(el), el?.placeholder, el?.aria)
   }
   if (input.action === 'type' && input.submit) {
     return classifyPressRisk('enter', currentUrl)
   }
   if (input.action === 'press' && input.key) {
-    return classifyPressRisk(input.key, currentUrl)
+    for (const key of input.key.split(/\s+/)) {
+      const risk = classifyPressRisk(key, currentUrl)
+      if (risk) return risk
+    }
   }
   return null
+}
+
+/**
+ * Names an action by what it is aimed at, so asking for it a second time can be
+ * told from a new one even when the page numbered its elements again.
+ */
+function actionKey(input: Input): string {
+  const session = getBrowserSession()
+  const { ref, ...rest } = input
+  const element = ref !== undefined ? session.getCachedElement(ref) : undefined
+  const target = element ? targetFromElement(element, session.getCachedElements()).target : undefined
+  return JSON.stringify([
+    target ?? ref ?? null,
+    ...Object.entries(rest).filter(([, value]) => value !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)),
+  ])
 }
 
 function summarize(input: Partial<Input>): string {
@@ -676,12 +798,15 @@ function summarize(input: Partial<Input>): string {
         : input.offset
           ? `Read page from ${input.offset}`
           : 'Read page'
-    case 'click':
-      if (input.ref !== undefined)
-        return `${input.double ? 'Double-click' : 'Click'} @${input.ref}`
-      if (input.text) return `Click "${input.text}"`
-      if (input.x !== undefined) return `Click (${input.x}, ${input.y})`
-      return 'Click'
+    case 'click': {
+      const verb = `${input.key ? `${input.key}+` : ''}${
+        input.button === 'right' ? 'Right-click' : input.button === 'middle' ? 'Middle-click' : input.double ? 'Double-click' : 'Click'
+      }`
+      if (input.ref !== undefined) return `${verb} @${input.ref}`
+      if (input.text) return `${verb} "${input.text}"`
+      if (input.x !== undefined) return `${verb} (${input.x}, ${input.y})`
+      return verb
+    }
     case 'fill':
       return `Fill @${input.ref} = "${(input.value ?? '').slice(0, 30)}"`
     case 'type':
@@ -691,13 +816,16 @@ function summarize(input: Partial<Input>): string {
     case 'hover':
       return input.ref !== undefined
         ? `Hover @${input.ref}`
-        : `Hover "${(input.text ?? '').slice(0, 30)}"`
+        : input.text
+          ? `Hover "${input.text.slice(0, 30)}"`
+          : `Hover (${input.x}, ${input.y})`
     case 'scroll':
-      return input.ref !== undefined
-        ? `Scroll to @${input.ref}`
-        : `Scroll ${input.direction}`
+      return input.direction
+        ? `Scroll ${input.direction}${input.ref !== undefined ? ` at @${input.ref}` : ''}`
+        : `Scroll to @${input.ref}`
     case 'drag':
-      return `Drag @${input.ref} → @${input.toRef}`
+      if (input.path) return 'Draw with the mouse'
+      return `Drag ${input.ref !== undefined ? `@${input.ref}` : `(${input.x}, ${input.y})`} → ${input.toRef !== undefined ? `@${input.toRef}` : `(${input.toX}, ${input.toY})`}`
     case 'upload':
       return `Upload ${input.files?.length ?? 0} file(s) to @${input.ref}`
     case 'eval':
@@ -781,7 +909,7 @@ function prepareSavedFlowReplay(input: Input): PreparedFlowReplay | { error: str
   if ('error' in flow) return flow
   if (flow.steps.length === 0) return { error: `Flow "${flow.name}" has no steps.` }
   const prepared = prepareFlowReplay(flow, input.fields, {
-    validateKey: key => !('error' in parseChord(key)),
+    validateKey: key => !('error' in parseKeySequence(key)),
     normalizeUrl: url => normalizeUrlForNavigation(url, existsSync),
   })
   return prepared.ok ? { flow, steps: prepared.steps } : { error: prepared.error }
@@ -881,6 +1009,7 @@ async function runFlow(
     await session.ensureStarted({ signal })
   }
   session.prepareFlowScope()
+  session.answerQuestionsAsRecorded(true)
   const trace: string[] = []
   for (const [index, step] of preparedReplay.steps.entries()) {
     const position = `step ${index + 1}/${loaded.steps.length} (${describeStep(loaded.steps[index]!)})`
@@ -912,6 +1041,15 @@ async function runFlow(
   }
 }
 
+/** Whether the model is known to get text in place of pictures. */
+function seesNoPictures(model: string | undefined): boolean {
+  try {
+    return modelAcceptsImages(getAPIProvider(), model) === false
+  } catch {
+    return false
+  }
+}
+
 async function runActionInner(
   input: Input,
   context: ToolUseContext,
@@ -920,18 +1058,12 @@ async function runActionInner(
   const session = getBrowserSession()
   const signal = context.abortController.signal
 
-  // An explicit look at the page clears the blind-coordinate-click streak (the
-  // trailing observe after every action must NOT, or the guard never trips).
-  if (input.action === 'observe' || input.action === 'screenshot') {
-    session.resetCoordinateGuard()
-  }
-
   // Local flow management needs no browser; replay was preflighted by runAction.
   if (input.action === 'flow') return runFlow(input, context, preparedReplay)
 
   // Every action except open needs a running browser; start it lazily with a
   // clear message rather than failing, so a stray first call self-heals.
-  if (input.action !== 'open' && !session.isRunning()) {
+  if (input.action !== 'open' && !session.isRunning() && !(await session.reconnect(signal))) {
     if (input.action === 'close') {
       return { action: 'close', ok: true, message: 'Browser is already closed.', warnings: [] }
     }
@@ -1108,32 +1240,44 @@ async function runActionInner(
       }
     }
     case 'click': {
-      const outcome = await session.click(
-        {
-          ref: input.ref,
-          text: input.text,
-          nth: input.nth,
-          x: input.x,
-          y: input.y,
-          double: input.double,
-        },
-        signal,
+      const outcome = await session.onElement('click', input.ref, ref =>
+        session.click(
+          {
+            ref,
+            text: input.text,
+            nth: input.nth,
+            x: input.x,
+            y: input.y,
+            double: input.double,
+            button: input.button,
+            ...(input.key ? { modifiers: parseModifiers(input.key) as number } : {}),
+            holdMs: input.ms,
+          },
+          signal,
+        ),
       )
       return outcomeToOutput('click', outcome)
     }
     case 'hover': {
-      const outcome = await session.hover(
-        { ref: input.ref, text: input.text, nth: input.nth },
-        signal,
+      const outcome = await session.onElement('hover', input.ref, ref =>
+        session.hover({ ref, text: input.text, nth: input.nth, x: input.x, y: input.y }, signal),
       )
       return outcomeToOutput('hover', outcome)
     }
     case 'drag': {
-      const outcome = await session.drag(input.ref!, input.toRef!, signal)
+      if (input.path) {
+        const drawn = await session.draw(input.path, input.ref, signal)
+        return outcomeToOutput('drag', drawn, drawn.strokes ? `Drew ${drawn.strokes} stroke${drawn.strokes > 1 ? 's' : ''}.` : undefined)
+      }
+      const outcome = await session.drag(
+        input.ref ?? { x: input.x!, y: input.y! },
+        input.toRef ?? { x: input.toX!, y: input.toY! },
+        signal,
+      )
       return outcomeToOutput('drag', outcome)
     }
     case 'upload': {
-      const outcome = await session.upload(input.ref!, input.files!, signal)
+      const outcome = await session.onElement('upload', input.ref, ref => session.upload(ref!, input.files!, signal))
       return outcomeToOutput('upload', outcome)
     }
     case 'eval': {
@@ -1212,7 +1356,7 @@ async function runActionInner(
       return outcomeToOutput('reload', { ok: true, observation, warnings })
     }
     case 'fill': {
-      const outcome = await session.fill(input.ref!, input.value!, signal)
+      const outcome = await session.onElement('fill', input.ref, ref => session.fill(ref!, input.value!, signal))
       return outcomeToOutput('fill', outcome)
     }
     case 'type': {
@@ -1220,7 +1364,7 @@ async function runActionInner(
       return outcomeToOutput('type', outcome)
     }
     case 'press': {
-      const outcome = await session.press(input.key!, signal)
+      const outcome = await session.press(input.key!, signal, input.ms)
       return outcomeToOutput('press', outcome)
     }
     case 'scroll': {
@@ -1254,12 +1398,15 @@ async function runActionInner(
         path: input.path,
         annotate: input.annotate,
       })
+      if (seesNoPictures(context.options?.mainLoopModel)) session.forgetPicture()
       const messageParts = [
         shot.savedPath
           ? 'Saved a screenshot to a file.'
           : 'Captured a screenshot of the current tab.',
       ]
       if (shot.note) messageParts.push(shot.note)
+      const scale = shot.base64 ? session.pictureScaleInWords() : undefined
+      if (scale) messageParts.push(`x/y count its pixels (${scale}).`)
       // A capture that only reached disk is explicitly not citable: the model
       // never saw those pixels and must not describe them.
       const vision = shot.meta
@@ -1358,6 +1505,182 @@ function currentAgent(): { agentId: string; label: string } {
   }
 }
 
+/** What the tool remembers about the conversation of one agent. */
+interface AgentView {
+  /** The last whole list it was given: the call that carried it, and every line since. */
+  list?: { callId: string; reply: unknown; last: string; lines: Map<string, string> }
+  /** The address that was named last, and the call that named it. */
+  place?: { url: string; callId: string; reply: unknown }
+  /** The reply in which a call failed; the other calls of it have not seen that yet. */
+  failedIn?: unknown
+  /** The tab that its last action ended in. */
+  tab?: string
+  /** The newest list of elements it was given, and the one it knew when it wrote its latest reply. */
+  seen?: SeenList
+  basis?: SeenList
+  reply?: unknown
+  /** One call sent again and again, and the page states it has led to. */
+  repeat?: { key: string; states: Set<string> }
+}
+
+const agentViews = new Map<string, AgentView>()
+
+function viewOf(context: ToolUseContext): AgentView {
+  const key = context.agentId ?? getSessionId()
+  let view = agentViews.get(key)
+  if (!view) {
+    if (agentViews.size >= 100) agentViews.delete(agentViews.keys().next().value!)
+    agentViews.set(key, (view = {}))
+  }
+  return view
+}
+
+const replies = new WeakMap<object, object>()
+
+/** Names the reply that a call belongs to. The conversation itself is not held in memory by it. */
+function replyOf({ messages }: ToolUseContext): object | undefined {
+  if (!messages) return undefined
+  const name = replies.get(messages) ?? {}
+  replies.set(messages, name)
+  return name
+}
+
+/** A call the model made itself. One made by a script (an Eval cell) answers to the script. */
+function madeByModel(context: ToolUseContext, parent?: AssistantMessage): boolean {
+  const content = parent?.message.content
+  return (
+    Array.isArray(content) &&
+    content.some(block => block.type === 'tool_use' && block.id === context.toolUseId && block.name === BROWSER_TOOL_NAME)
+  )
+}
+
+/** Actions after which most of the page is as before. */
+const SHORT_LIST_ACTIONS: ReadonlySet<string> = new Set([
+  'click', 'fill', 'type', 'press', 'hover', 'scroll', 'drag', 'upload', 'dismiss', 'wait',
+])
+/** A longer result is moved to a file, so the model would not have the list in front of it. */
+const MAX_RESULT_CHARS = 32_000
+
+/** Whether the conversation still holds the result of that call, list included. */
+function stillHas(messages: ToolUseContext['messages'], callId: string, line: string): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.type !== 'user' || !Array.isArray(message.message.content)) continue
+    for (const block of message.message.content) {
+      if (block.type !== 'tool_result' || block.tool_use_id !== callId) continue
+      const text = typeof block.content === 'string'
+        ? block.content
+        : (block.content ?? []).map((part: { type: string; text?: string }) => part.text ?? '').join('\n')
+      return text.includes(line)
+    }
+  }
+  return false
+}
+
+/** `@4-@9, @12` */
+function formatRefs(refs: number[]): string {
+  const runs: string[] = []
+  for (let i = 0; i < refs.length; i++) {
+    const from = refs[i]!
+    while (refs[i + 1] === refs[i]! + 1) i++
+    runs.push(refs[i] === from ? `@${from}` : `@${from}-@${refs[i]}`)
+  }
+  return runs.join(', ')
+}
+
+/** Addresses can be long: one is named again only when it changed, or when the conversation no longer holds it. */
+function withoutKnownAddress(output: BrowserOutput, context: ToolUseContext): BrowserOutput {
+  const { url } = output
+  if (!url || !output.message.includes(` — ${url}`)) return output
+  const view = viewOf(context)
+  const known = view.place
+  if (
+    known?.url === url && output.ok && SHORT_LIST_ACTIONS.has(output.action) &&
+    (known.reply === replyOf(context) || stillHas(context.messages, known.callId, url))
+  ) {
+    return { ...output, message: output.message.replace(` — ${url}`, '') }
+  }
+  view.place = context.toolUseId ? { url, callId: context.toolUseId, reply: replyOf(context) } : undefined
+  return output
+}
+
+/**
+ * An action usually changes a few elements out of many, and the rest of the
+ * list is what the model already has. When that list is still in its
+ * conversation, only the differences are sent.
+ */
+function sendWhatChanged(result: BrowserOutput, context: ToolUseContext): BrowserOutput {
+  const output = withoutKnownAddress(result, context)
+  const text = output.elementsText
+  if (!text?.startsWith('@')) return output
+  const view = viewOf(context)
+  const rows = text.split('\n')
+  const lines = new Map(rows.map(row => [row.slice(1, row.indexOf(' ')), row]))
+  const known = view.list
+  if (
+    known && output.ok && SHORT_LIST_ACTIONS.has(output.action) &&
+    (known.reply === replyOf(context) || stillHas(context.messages, known.callId, known.last))
+  ) {
+    const changed = rows.filter(row => known.lines.get(row.slice(1, row.indexOf(' '))) !== row)
+    const gone = [...known.lines.keys()].filter(ref => !lines.has(ref)).map(Number).sort((a, b) => a - b)
+    const left = gone.length > 0 ? `Left the list: ${formatRefs(gone)}` : ''
+    const short = [...changed, left].filter(Boolean).join('\n')
+    if (short.length < text.length * 0.6) {
+      known.lines = lines
+      const same = rows.length - changed.length
+      return {
+        ...output,
+        elementsText: short || '(no change)',
+        elementsNote: `${changed.length} new or changed; the other ${same} are as before, with the same @refs`,
+      }
+    }
+  }
+  view.list = context.toolUseId && text.length < MAX_RESULT_CHARS - 2_000
+    ? { callId: context.toolUseId, reply: replyOf(context), last: rows[rows.length - 1]!, lines }
+    : undefined
+  return output
+}
+
+/** Actions that show a page as a whole, not what they changed on it. */
+const WHOLE_PAGE = /^(open|navigate|observe|frame|new_tab|switch_tab|back|forward|reload)$/
+
+/** Text the action brought up (an error, a confirmation) and the list does not show. */
+function formatNewText(fresh: string[] | undefined, listed = ''): string | undefined {
+  const lines: string[] = []
+  let size = 0
+  for (const line of fresh ?? []) {
+    if ((line.length < 3 && !/\d/.test(line)) || listed.includes(`"${line}"`)) continue
+    if (lines.length >= 6 || size + line.length > 320) break
+    lines.push(line)
+    size += line.length
+  }
+  return lines.length > 0 ? lines.map(line => `"${line}"`).join(' · ') : undefined
+}
+
+/**
+ * The general loop guard counts identical calls. In a browser the same call can
+ * be progress ("Next", a step in a drawing), so its count starts again whenever
+ * the page reaches a state it has not been in since the calls began. Opening and
+ * closing one menu over and over still counts.
+ */
+function noteProgress(context: ToolUseContext, key: string, state: string): void {
+  const view = viewOf(context)
+  if (view.repeat?.key !== key) view.repeat = { key, states: new Set() }
+  if (view.repeat.states.has(state)) return
+  if (view.repeat.states.size < 500) view.repeat.states.add(state)
+  resetRepeatToolChain(context.agentId ?? getSessionId())
+}
+
+/** The model sent this together with a call that failed, before it could know. */
+function sentBeforeFailure(input: Input, context: ToolUseContext, parent?: AssistantMessage): boolean {
+  return (
+    isMutatingAction(input.action) &&
+    viewOf(context).failedIn === replyOf(context) &&
+    context.messages !== undefined &&
+    (!parent || madeByModel(context, parent))
+  )
+}
+
 /**
  * Every action carries a receipt.
  *
@@ -1373,7 +1696,11 @@ function currentAgent(): { agentId: string; label: string } {
 async function runAction(
   input: Input,
   context: ToolUseContext,
+  parent?: AssistantMessage,
 ): Promise<BrowserOutput> {
+  if (sentBeforeFailure(input, context, parent)) {
+    return errorOutput(input.action, 'Not run: an earlier action in this reply failed. Look at its result first, then go on from there.', 'skipped')
+  }
   const preparedReplay =
     input.action === 'flow' && input.mode === 'run'
       ? prepareSavedFlowReplay(input)
@@ -1386,6 +1713,7 @@ async function runAction(
   // left to prove and nothing left to race with.
   if (input.action === 'close') return runActionInner(input, context)
 
+  const view = viewOf(context)
   const ownershipWarnings: string[] = []
   if (session.isRunning() && (isMutatingAction(input.action) || input.action === 'frame')) {
     const previousOwner = session.claimActiveTab(currentAgent())
@@ -1399,16 +1727,21 @@ async function runAction(
   let targetSiblings: ObservedElementLike[] = []
   let initiallyRunning = false
   let focusedField: FlowFieldMetadata | undefined
+  let key = ''
+  /** The number that names now what the call was written for. */
+  let ref = input.ref
 
   const { result, effect } = await session.withEffect(
     input.action,
     async () => {
       // Capture after preceding queued actions, before this action's trailing observe.
       initiallyRunning = session.isRunning()
-      targetElement = input.ref !== undefined ? session.getCachedElement(input.ref) : undefined
-      targetSiblings = input.ref !== undefined ? session.getCachedElements() : []
-      if (input.action === 'fill' && input.ref !== undefined && initiallyRunning) {
-        const freshField = await session.flowFieldForRef(input.ref)
+      // Where no list came after the one that was seen, that one still has its words.
+      const listed = session.newestList === view.basis ? input.ref : ref
+      targetElement = listed !== undefined ? session.getCachedElement(listed) : undefined
+      targetSiblings = listed !== undefined ? session.getCachedElements() : []
+      if (input.action === 'fill' && ref !== undefined && initiallyRunning) {
+        const freshField = await session.flowFieldForRef(ref)
         if (targetElement) {
           const previous = targetElement
           targetElement = { ...previous, sensitive: isSensitiveFlowField(previous) || isSensitiveFlowField(freshField) }
@@ -1419,8 +1752,30 @@ async function runAction(
       if ((input.action === 'type' || input.action === 'press') && session.isRunning()) {
         focusedField = await session.focusedFlowField()
       }
-      const output = await runActionInner(input, context, preparedReplay)
-      if (output.ok && (initiallyRunning || input.action === 'navigate')) {
+      let output: BrowserOutput
+      const signal = context.abortController.signal
+      const refused = async (reason: string, error: string) =>
+        outcomeToOutput(input.action, { ok: false, reason, error, ...(await session.observe(signal)) })
+      try {
+        if (/^(observe|read|extract|screenshot|measure)$/.test(input.action)) await session.catchUp(signal)
+        // Meant for what this agent has seen, it must not hit what is shown instead:
+        // a tab or frame can close, and the user or another agent can go to another tab.
+        const aimed = AIMED_ACTIONS.test(input.action) && session.isRunning()
+        output = aimed && session.leftFrame
+          ? await refused('frame_closed', 'Nothing was done, because the iframe had closed before.')
+          : aimed && view.tab && view.tab !== session.tab
+            ? await refused('other_tab', 'Nothing was done, because another tab is in front now. If it is the right one, do it again.')
+            : await runActionInner(input, context, preparedReplay)
+      } catch (error) {
+        if (signal.aborted || !session.leaveClosedFrame()) throw error
+        output = await refused('frame_closed', 'The iframe closed during this step. See below whether it counted.')
+      } finally {
+        session.answerQuestionsAsRecorded(false)
+      }
+      view.tab = session.tab ?? view.tab
+      // A replay that stops halfway took lists of its own, which nobody was shown.
+      if (output.elementsText !== undefined) view.seen = session.newestList
+      if (output.ok && (initiallyRunning || input.action === 'navigate') && !session.pendingQuestion(key)) {
         recordActionAsStep(input, targetElement, targetSiblings, focusedField)
       }
       return output
@@ -1432,13 +1787,49 @@ async function runAction(
           : false,
       // The target's own state (checked, pressed, expanded, its value) is part
       // of the evidence, so toggling it is never reported as no effect.
-      ...(input.ref !== undefined ? { targetRef: input.ref } : {}),
+      targetRef: async () => {
+        // All steps of one reply were meant for the list that stood before it.
+        if (view.reply !== replyOf(context) || !madeByModel(context, parent)) view.basis = view.seen
+        view.reply = replyOf(context)
+        session.basis = view.basis
+        if (ref !== undefined && session.isRunning()) ref = await session.standsFor(ref)
+        return ref
+      },
+      // Asked for when this action's turn comes: an earlier one may renumber the page.
+      key: () => (key = actionKey(input)),
+      lookAgain: async output => {
+        if (!output.ok) return output
+        const now = outcomeToOutput(input.action, { ok: true, ...(await session.observe(context.abortController.signal)) })
+        view.seen = session.newestList
+        return { ...output, ...now, warnings: [...new Set([...output.warnings, ...now.warnings])] }
+      },
     },
   )
+  // "Save" that is now called "Saved" did its work, though the page shows nothing else.
+  const named = ref !== undefined && targetElement?.text ? session.getCachedElement(ref)?.text : undefined
+  if (effect.noop && named && named !== targetElement!.text) {
+    effect.noop = false
+    effect.renamed = `now called "${named.slice(0, 60)}"`
+  }
   // Target state is context, not proof of why no change was sampled.
   const noEffectNotes: string[] = []
-  if (effect.noop && input.ref !== undefined) {
-    const explained = await session.explainNoEffect(input.ref)
+  const receipt = effect.noop && result.ok ? session.receipt() : undefined
+  if (receipt) noEffectNotes.push(receipt)
+  if (effect.unheard) {
+    noEffectNotes.push('The page did not hear the key. A window of the browser itself may lie over it (print, sign in, open a program), which only the user can close; until then use click and fill.')
+  }
+  if (effect.asked) {
+    const where = effect.asked.split(/[?#]/)[0]!.replace(/\s+/g, ' ').slice(0, 120)
+    noEffectNotes.push(`The page wanted to open another program ("${where}"). I kept it here: the browser would wait for the user's answer and take no press or key until then. If the task needs that program, ask the user to open it.`)
+  }
+  // Only what may send a form: a page can also check its fields while they are being filled.
+  if (effect.unsent && (input.action === 'click' || input.submit || /enter|space/i.test(input.key ?? ''))) {
+    noEffectNotes.push(`The form was not sent. At ${effect.unsent.field} the browser says: "${effect.unsent.why}"`)
+  }
+  const scale = effect.noop && input.x !== undefined && input.ref === undefined ? session.pictureScaleInWords() : undefined
+  if (scale) noEffectNotes.push(`x/y were taken as pixels of the last screenshot (${scale}).`)
+  if (effect.noop && ref !== undefined) {
+    const explained = await session.explainNoEffect(ref)
     if (explained?.known && explained.reasons?.length) {
       noEffectNotes.push(
         `Target state notes: ${explained.reasons.join('; ')}${explained.label ? ` (target: "${explained.label}")` : ''}.`,
@@ -1458,11 +1849,20 @@ async function runAction(
     ...ownershipWarnings,
     ...watchWarnings,
   ]
-  return {
-    ...result,
+  const newText = result.ok || result.reason ? formatNewText(effect.fresh, result.elementsText) : undefined
+  const { pageWords, ...shown } = result
+  const forModel = madeByModel(context, parent)
+  const output: BrowserOutput = {
+    ...shown,
     warnings,
-    ...(input.action === 'open' ? {} : { receipt: formatEffect(effect) }),
+    ...(newText ? { newText } : {}),
+    ...(pageWords && (effect.docChanged || WHOLE_PAGE.test(input.action)) ? { pageWords } : {}),
+    ...(input.action === 'open' ? {} : { receipt: formatEffect(effect, forModel && result.url && result.message.includes(result.url) ? result.url : undefined) }),
   }
+  if (!forModel) return output
+  if (!output.ok) viewOf(context).failedIn = replyOf(context)
+  else if (isMutatingAction(input.action)) noteProgress(context, key, [effect.state, result.elementsText, result.warnings.join()].join('\n'))
+  return sendWhatChanged(output, context)
 }
 
 function toTextContent(output: BrowserOutput): string {
@@ -1471,6 +1871,8 @@ function toTextContent(output: BrowserOutput): string {
   if (output.reason) lines.push(`Reason: ${output.reason}`)
   if (output.rung) lines.push(output.rung)
   if (output.receipt) lines.push(`Effect: ${output.receipt}`)
+  if (output.newText) lines.push(`New text: ${output.newText}`)
+  if (output.pageWords) lines.push(`Text: "${output.pageWords}"`)
   if (output.vision) lines.push(output.vision)
   if (output.savedPath) lines.push(`Saved to: ${output.savedPath}`)
   if (output.warnings.length > 0) {
@@ -1496,7 +1898,7 @@ function toTextContent(output: BrowserOutput): string {
     lines.push('', 'Tabs:', output.tabsText)
   }
   if (output.elementsText) {
-    lines.push('', 'Interactive elements (use @N as ref):', output.elementsText)
+    lines.push('', `Interactive elements (${output.elementsNote ?? 'use @N as ref'}):`, output.elementsText)
   }
   return lines.join('\n')
 }
@@ -1515,7 +1917,7 @@ function redactFlowReplayOutput(input: Input, output: BrowserOutput): BrowserOut
   const pattern = new RegExp(values.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
   const redact = (text: string) => text.replace(pattern, '[parameter]')
   const redacted = { ...output, warnings: output.warnings.map(redact) }
-  for (const key of ['message', 'url', 'title', 'elementsText', 'detailText', 'receipt'] as const) {
+  for (const key of ['message', 'url', 'title', 'elementsText', 'newText', 'detailText', 'receipt'] as const) {
     if (typeof output[key] === 'string') redacted[key] = redact(output[key]!)
   }
   return redacted
@@ -1528,7 +1930,7 @@ export const BrowserTool = buildTool({
   // action, so an outlier huge page is spilled to disk (retrievable) rather
   // than left to saturate the window. Typical observations are well under
   // this; the ceiling exists for read with an explicit large maxChars.
-  maxResultSizeChars: 32_000,
+  maxResultSizeChars: MAX_RESULT_CHARS,
   shouldDefer: true,
   async description() {
     return DESCRIPTION
@@ -1594,6 +1996,7 @@ export const BrowserTool = buildTool({
       url: input.url,
       ref: input.ref,
       toRef: input.toRef,
+      button: input.button,
       text: input.text,
       valueLength: input.value?.length,
       key: input.key,
@@ -1602,14 +2005,20 @@ export const BrowserTool = buildTool({
       fileCount: input.files?.length,
       jsLength: input.js?.length,
       selector: input.selector,
-      path: input.path,
+      path: input.action === 'drag' ? undefined : input.path,
     }
   },
   async validateInput(input) {
     return validateBrowserInput(input)
   },
-  async checkPermissions(input): Promise<PermissionResult> {
-    const risk = riskForInput(input, getBrowserSession().getLastKnownUrl())
+  async checkPermissions(input, context): Promise<PermissionResult> {
+    // It will not run, so there is nothing to ask.
+    if (sentBeforeFailure(input, context)) return { behavior: 'allow', updatedInput: input }
+    const session = getBrowserSession()
+    const question = session.isRunning() ? session.pendingQuestion(actionKey(input)) : undefined
+    const view = viewOf(context), seen = view.reply === replyOf(context) ? view.basis : view.seen
+    const url = session.getLastKnownUrl()
+    const risk = riskForInput(input, url) ?? (seen && riskForInput(input, url, seen)) ?? (question ? classifyBrowserRisk('click', question) : null)
     if (risk) {
       return {
         behavior: 'ask',
@@ -1658,15 +2067,16 @@ export const BrowserTool = buildTool({
       !!output.networkText
     )
   },
-  async call(input, context) {
+  async call(input, context, _canUseTool, parentMessage) {
     try {
-      const data = await runAction(input, context)
+      const data = await runAction(input, context, parentMessage)
       return { data: redactFlowReplayOutput(input, data) }
     } catch (error) {
       if (context.abortController.signal.aborted) {
         return { data: errorOutput(input.action, 'Browser action was interrupted.') }
       }
       const message = error instanceof Error ? error.message : String(error)
+      if (madeByModel(context, parentMessage)) viewOf(context).failedIn = replyOf(context)
       return { data: redactFlowReplayOutput(input, errorOutput(input.action, message)) }
     }
   },

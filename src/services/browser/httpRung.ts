@@ -133,12 +133,65 @@ export function decodeEntities(text: string): string {
   });
 }
 
+// A page is up to two million characters long and may be broken, by accident or
+// on purpose. One pattern over all of it would follow each of thousands of open
+// tags to the end of the page, which takes minutes and cannot be interrupted.
+// The next four read a page once, whatever is in it.
+
+/** Leaves out what the pattern finds. Behind the last `end` nothing can match. */
+function without(html: string, pattern: RegExp, end: string): string {
+  const stop = html.lastIndexOf(end) + end.length;
+  return html.slice(0, stop).replace(pattern, " ") + html.slice(stop);
+}
+
+/** Leaves out whole elements, each up to the next end tag of its name. */
+function withoutElements(html: string, ...names: string[]): string {
+  const begin = new RegExp(`<(${names.join("|")})\\b`, "gi");
+  const ends = new Map(names.map(name => [name, new RegExp(`</${name}\\s*>`, "gi")]));
+  const kept: string[] = [];
+  let from = 0;
+  for (let tag = begin.exec(html); tag; tag = begin.exec(html)) {
+    const name = tag[1]!.toLowerCase();
+    const end = ends.get(name);
+    if (!end) continue;
+    end.lastIndex = begin.lastIndex;
+    if (!end.test(html)) {
+      ends.delete(name);
+      continue;
+    }
+    kept.push(html.slice(from, tag.index));
+    from = begin.lastIndex = end.lastIndex;
+  }
+  return [...kept, html.slice(from)].join(" ");
+}
+
+/** The start tags of a name. What stands before one `>` belongs to the first of them. */
+function* startTags(html: string, name: string): Generator<{ attributes: string; inside: number }> {
+  const tag = new RegExp(`<${name}\\b`, "gi");
+  while (tag.test(html)) {
+    const end = html.indexOf(">", tag.lastIndex);
+    if (end < 0) return;
+    yield { attributes: html.slice(tag.lastIndex, end), inside: end + 1 };
+    tag.lastIndex = end + 1;
+  }
+}
+
+/** What stands between the first start tag and the last end tag of a name. */
+function contentOf(html: string, name: string): string | undefined {
+  const [first] = startTags(html, name);
+  if (!first) return undefined;
+  const rest = new RegExp(`([\\s\\S]*)</${name}\\s*>`, "iy");
+  rest.lastIndex = first.inside;
+  return rest.exec(html)?.[1];
+}
+
 /** `<title>` of a document, decoded and collapsed. */
 export function extractTitle(html: string): string | undefined {
-  const match = html.match(/<title[^>]*>([\s\S]{0,300}?)<\/title>/i);
-  if (!match?.[1]) return undefined;
-  const title = decodeEntities(match[1].replace(/\s+/g, " ")).trim();
-  return title || undefined;
+  for (const { inside } of startTags(html, "title")) {
+    const title = /^([\s\S]{0,300}?)<\/title>/i.exec(html.slice(inside, inside + 310))?.[1];
+    if (title !== undefined) return decodeEntities(title.replace(/\s+/g, " ")).trim() || undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -147,20 +200,14 @@ export function extractTitle(html: string): string | undefined {
  * sent, and a usable read when it sent plenty.
  */
 export function htmlToReadableText(html: string): string {
-  const stripped = html
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
-    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ")
-    .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/gi, " ")
-    .replace(/<svg\b[\s\S]*?<\/svg\s*>/gi, " ")
-    .replace(/<template\b[\s\S]*?<\/template\s*>/gi, " ")
-    .replace(/<head\b[\s\S]*?<\/head\s*>/gi, " ");
+  let stripped = without(html, /<!--[\s\S]*?-->/g, "-->");
+  for (const name of ["script", "style", "noscript", "svg", "template", "head"]) stripped = withoutElements(stripped, name);
   const withBreaks = stripped
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|section|article|header|footer|main|aside|li|tr|h[1-6]|blockquote|pre|table|ul|ol|form|figure|nav)\s*>/gi, "\n")
     .replace(/<(hr)\s*\/?>/gi, "\n")
     .replace(/<\/(td|th)\s*>/gi, "\t");
-  const text = decodeEntities(withBreaks.replace(/<[^>]*>/g, " "));
+  const text = decodeEntities(without(withBreaks, /<[^>]*>/g, ">"));
   return text
     .split("\n")
     .map(line => line.replace(/[ \t ]+/g, " ").trim())
@@ -170,24 +217,44 @@ export function htmlToReadableText(html: string): string {
     .trim();
 }
 
+/** Below this a page's own "main" part says too little to stand for the page. */
+const MIN_MAIN_TEXT = 400;
+
+/**
+ * The part of a page that its author marked as the content, without menus, side
+ * boxes and footers, like the read action. Undefined when nothing is marked or
+ * when that part holds next to nothing.
+ */
+export function mainText(html: string): string | undefined {
+  const plain = withoutElements(without(html, /<!--[\s\S]*?-->/g, "-->"), "script", "style", "template", "svg");
+  const part = contentOf(plain, "main") ?? contentOf(plain, "article");
+  if (!part) return undefined;
+  const text = htmlToReadableText(withoutElements(part, "nav", "aside", "footer"));
+  return text.length >= MIN_MAIN_TEXT ? text : undefined;
+}
+
 /**
  * An empty mount point is specific enough to act on whatever else the page
  * contains: a framework that renders into it has, by definition, not rendered.
  */
-const EMPTY_ROOT_MARKERS: Array<{ pattern: RegExp; label: string }> = [
-  { pattern: /<div[^>]+id=["']root["'][^>]*>\s*<\/div>/i, label: 'empty <div id="root">' },
-  { pattern: /<div[^>]+id=["']app["'][^>]*>\s*<\/div>/i, label: 'empty <div id="app">' },
-  { pattern: /<div[^>]+id=["']__next["'][^>]*>\s*<\/div>/i, label: 'empty <div id="__next">' },
-  { pattern: /<app-root[^>]*>\s*<\/app-root>/i, label: "empty <app-root>" },
+const EMPTY_ROOTS: Array<{ name: string; id?: RegExp; label: string }> = [
+  { name: "div", id: /[^>]id=["']root["']/i, label: 'empty <div id="root">' },
+  { name: "div", id: /[^>]id=["']app["']/i, label: 'empty <div id="app">' },
+  { name: "div", id: /[^>]id=["']__next["']/i, label: 'empty <div id="__next">' },
+  { name: "app-root", label: "empty <app-root>" },
 ];
 
-/** Only meaningful on a page that came back thin. */
-const THIN_TEXT_MARKERS: Array<{ pattern: RegExp; label: string }> = [
-  {
-    pattern: /<noscript[^>]*>[\s\S]{0,400}?(enable|turn on)\s+javascript/i,
-    label: "noscript demands JavaScript",
-  },
-];
+function holdsEmpty(html: string, root: { name: string; id?: RegExp }): boolean {
+  const closed = new RegExp(`\\s*</${root.name}>`, "iy");
+  for (const { attributes, inside } of startTags(html, root.name)) {
+    closed.lastIndex = inside;
+    if ((!root.id || root.id.test(attributes)) && closed.test(html)) return true;
+  }
+  return false;
+}
+
+/** In a `<noscript>`. Only meaningful on a page that came back thin. */
+const WANTS_JAVASCRIPT = /^[\s\S]{0,400}?(enable|turn on)\s+javascript/i;
 
 const BOT_WALL_MARKERS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /just a moment\s*\.{0,3}/i, label: "Cloudflare interstitial" },
@@ -218,15 +285,15 @@ export function shouldEscalate(input: {
   for (const marker of BOT_WALL_MARKERS) {
     if (marker.pattern.test(input.html)) return `${marker.label} in the response`;
   }
-  for (const marker of EMPTY_ROOT_MARKERS) {
-    if (marker.pattern.test(input.html)) {
-      return `${marker.label} and only ${input.text.length} chars of text`;
+  for (const root of EMPTY_ROOTS) {
+    if (holdsEmpty(input.html, root)) {
+      return `${root.label} and only ${input.text.length} chars of text`;
     }
   }
   if (input.text.length >= MIN_MEANINGFUL_TEXT) return null;
-  for (const marker of THIN_TEXT_MARKERS) {
-    if (marker.pattern.test(input.html)) {
-      return `${marker.label} and only ${input.text.length} chars of text`;
+  for (const { inside } of startTags(input.html, "noscript")) {
+    if (WANTS_JAVASCRIPT.test(input.html.slice(inside, inside + 450))) {
+      return `noscript demands JavaScript and only ${input.text.length} chars of text`;
     }
   }
   // Thin text alone is not evidence of a shell: a small page is just small,
@@ -319,7 +386,7 @@ export async function fetchHttpRung(
       status: response.status,
       url: response.url || url,
       contentType,
-      text,
+      text: (isMarkup && mainText(html)) || text,
       ...(isMarkup ? { title: extractTitle(html) } : {}),
       bytes: body.length,
       escalate: reason !== null,

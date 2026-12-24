@@ -7,8 +7,13 @@
  * of Bah's page-executor.ts and overlay-script.ts, restructured for CDP:
  * observation stores matched elements in an identity registry so later actions
  * resolve refs to the exact DOM node that was observed. Ref ids are allocated
- * by the BrowserSession and are never recycled onto a different element.
+ * by the BrowserSession and are never recycled onto a different element, except
+ * for the same row of a list that was built anew (pageRows.ts).
  */
+
+import { PAGE_LOOKS_JS } from "./pageLooks.js";
+import { NOTE_MEANINGS_JS, PAGE_MEANT_JS, PAGE_ROWS_JS } from "./pageRows.js";
+import { PAGE_AIM_JS, PAGE_WATCH_JS } from "./pageWatch.js";
 
 /**
  * Max interactive elements returned per observation. The dominant cost of a
@@ -54,6 +59,12 @@ export interface InteractiveElement {
   invalid?: boolean;
   /** True when the element lives inside a same-origin iframe (still clickable/fillable by ref). */
   frame?: boolean;
+  /** The page marks it as something to drag, or shows a hand or move cursor on it. */
+  drag?: boolean;
+  /** What the icon of a control without a word is called in the page's code. A guess, never a name. */
+  icon?: string;
+  /** The words of its row, where a list has a control of this name in every row. */
+  row?: string;
   /** The element the user pointed at with the pick action; listed first. */
   picked?: boolean;
   /** Set on a collapsed run marker: N additional similar elements were omitted after this one. */
@@ -69,8 +80,12 @@ export interface ObservedState {
   dismissed?: string;
   /** Vertical scroll state, so the model knows whether scrolling can reveal more. */
   scroll?: { y: number; maxY: number; viewportH: number };
+  /** Controls on the page that this list leaves out, and where they are. */
+  unlisted?: { above: number; below: number; more: number };
   /** Count of cross-origin iframes whose content is invisible to observation. */
   crossFrames?: number;
+  /** A box or a question that only a human should answer is on screen. */
+  humanCheck?: boolean;
 }
 
 /** Result of in-page readable-content extraction (the read action). */
@@ -106,7 +121,7 @@ export interface PageActionResult {
   /** Machine-readable failure category: 'stale_ref' | 'element_covered' | 'no_match' | 'not_editable'. */
   reason?: string;
   /** Why a ref went stale; numeric refs must never be reused across registries. */
-  staleKind?: "registry_missing" | "unknown_ref" | "detached";
+  staleKind?: "registry_missing" | "unknown_ref" | "detached" | "rewritten";
   /** Description of the covering element when reason === 'element_covered'. */
   covering?: string;
   /** Safe next action suggested by the page runtime for a recoverable failure. */
@@ -123,14 +138,24 @@ export interface ClickPrepareResult extends PageActionResult {
   tag?: string;
   /** The centre was blocked, so a different point inside the target was used. */
   offCentre?: boolean;
+  /** The target lets the pointer through, so what surrounds it gets the press. */
+  around?: boolean;
   /** Pixels scrolled to get the target out from under fixed/sticky chrome. */
   scrolled?: number;
   /** That scroll is what made the target reachable. */
   recovered?: boolean;
   /** For a text target: how many visible controls carry that text. */
   matches?: number;
+  /** For a text target: the whole name of the button or link it belongs to. */
+  button?: string;
   /** modal | fixed | stacked | offscreen — what kind of thing is on top. */
-  coverageKind?: "modal" | "fixed" | "stacked" | "offscreen";
+  coverageKind?: "modal" | "fixed" | "stacked" | "offscreen" | "frame" | "list";
+  /** False when no open layer has a close button, so that one of its own controls has to be pressed. */
+  closable?: boolean;
+  /** The page is still arriving, so its own code may not listen yet. */
+  early?: boolean;
+  /** Only an empty layer lies on top: a page at work, which usually clears it. */
+  shade?: boolean;
 }
 
 /** Why an action that ran may have left the page unchanged. */
@@ -142,22 +167,20 @@ export interface StateExplanation {
 }
 
 /**
- * Wakes lazy loaders and IntersectionObservers before observing, so
- * below-the-fold content that mounts on visibility is present in the DOM.
+ * Wakes lazy loaders and IntersectionObservers, so below-the-fold content that
+ * mounts on visibility is present in the DOM. Once per page: menus and tips
+ * close when the window scrolls or resizes, and a later look must not do that.
  */
 export const NUDGE_SCRIPT = `
 (function(){
   try {
-    window.focus();
-    document.body && document.body.focus && document.body.focus();
-    window.dispatchEvent(new Event('focus'));
-    window.dispatchEvent(new Event('visibilitychange'));
+    if (window.__tauNudged === document) return true;
+    window.__tauNudged = document;
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    window.dispatchEvent(new Event('visibilitychange'));
     window.scrollBy(0, 1); window.scrollBy(0, -1);
     window.dispatchEvent(new Event('scroll'));
-    window.dispatchEvent(new Event('resize'));
-    document.dispatchEvent(new Event('mousemove'));
   } catch(e) {}
   return true;
 })()
@@ -168,8 +191,10 @@ export const NUDGE_SCRIPT = `
  * confidence), then a text heuristic that only fires inside a consent-looking
  * container. Never clicks login/social/reject/settings buttons. Runs once per
  * document (guarded by a window flag). Returns the label of what it clicked,
- * or ''. Top-frame only under CDP (cross-origin CMP iframes are out of reach).
+ * or ''. A message in a frame of its own is parked for the caller, who can run
+ * the same script in there.
  */
+export const CONSENT_IN_FRAME = 'in a frame';
 export const OVERLAY_DISMISS_SCRIPT = `
 (function(){
   try {
@@ -182,8 +207,9 @@ export const OVERLAY_DISMISS_SCRIPT = `
     };
     const fire = (el, why) => {
       try { el.scrollIntoView({ block: 'center' }); } catch(e){}
-      try { ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(t => el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window}))); } catch(e){}
-      try { if (typeof el.click === 'function') el.click(); } catch(e){}
+      const send = t => el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window}));
+      try { ['pointerdown','mousedown','pointerup','mouseup'].forEach(send); } catch(e){}
+      try { if (typeof el.click === 'function') el.click(); else send('click'); } catch(e){}
       window.__tauOverlaysDismissed = true;
       return why;
     };
@@ -219,9 +245,35 @@ export const OVERLAY_DISMISS_SCRIPT = `
       if (!inCtx) continue;
       return fire(b, 'text:' + label.slice(0,45));
     }
+    for (const frame of document.querySelectorAll('iframe[id^="sp_message_iframe"],iframe[src*="privacy-mgmt.com"],iframe[title*="consent" i],iframe[title*="cookie" i],iframe[id*="consent" i],iframe[src*="consent" i]')) {
+      const r = frame.getBoundingClientRect();
+      if (!vis(frame) || r.width < 200 || r.height < 60 || r.bottom < 1 || r.top > innerHeight || r.right < 1 || r.left > innerWidth) continue;
+      window.__tauConsentFrame = frame;
+      return '${CONSENT_IN_FRAME}';
+    }
     return '';
   } catch(e){ return ''; }
 })()
+`;
+
+/**
+ * Where the inner window of a frame is painted, and how large: its border,
+ * padding, scaling and zoom move everything inside. `at` says the same about
+ * the page around it, when that is a frame itself.
+ */
+export const FRAME_PLACE_JS = `
+  function tauFramePlace(frame, at) {
+    var r = frame.getBoundingClientRect(), px = function (value) { return parseFloat(value) || 0; }, style = {};
+    try { style = getComputedStyle(frame) || style; } catch (e) { style = {}; }
+    var scale = function (shown, own) { return !shown || !own || Math.abs(shown - own) < 1 ? 1 : shown / own; };
+    var kx = scale(r.width, frame.offsetWidth), ky = scale(r.height, frame.offsetHeight);
+    var x = r.left + (px(frame.clientLeft) + px(style.paddingLeft)) * kx, y = r.top + (px(frame.clientTop) + px(style.paddingTop)) * ky;
+    // The page inside may count in other pixels than the space it is given.
+    var wide = px(frame.clientWidth) - px(style.paddingLeft) - px(style.paddingRight), inner = 0;
+    try { inner = frame.contentWindow.innerWidth; } catch (e) { inner = 0; }
+    if (wide > 0 && inner > 0 && Math.abs(wide - inner) > 2) { kx *= wide / inner; ky *= wide / inner; }
+    return at ? { x: at.x + x * at.kx, y: at.y + y * at.ky, kx: at.kx * kx, ky: at.ky * ky } : { x: x, y: y, kx: kx, ky: ky };
+  }
 `;
 
 /**
@@ -232,10 +284,16 @@ export const OVERLAY_DISMISS_SCRIPT = `
  * reads as "on" and a <select> no longer reads as all of its options at once.
  */
 export const ELEMENT_INFO_JS = `
-  var TAU_INLINE_TAGS = { A: 1, ABBR: 1, B: 1, BDI: 1, BDO: 1, CITE: 1, CODE: 1, DATA: 1, DFN: 1, EM: 1, FONT: 1, I: 1, KBD: 1, LABEL: 1, MARK: 1, Q: 1, S: 1, SAMP: 1, SMALL: 1, SPAN: 1, STRONG: 1, SUB: 1, SUP: 1, TIME: 1, U: 1, VAR: 1 };
+${FRAME_PLACE_JS}  var TAU_INLINE_TAGS = { A: 1, ABBR: 1, B: 1, BDI: 1, BDO: 1, CITE: 1, CODE: 1, DATA: 1, DFN: 1, EM: 1, FONT: 1, I: 1, KBD: 1, LABEL: 1, MARK: 1, Q: 1, S: 1, SAMP: 1, SMALL: 1, SPAN: 1, STRONG: 1, SUB: 1, SUP: 1, TIME: 1, U: 1, VAR: 1 };
   var TAU_UNNAMED_TAGS = { INPUT: 1, SELECT: 1, TEXTAREA: 1, OPTION: 1, OPTGROUP: 1, DATALIST: 1, SCRIPT: 1, STYLE: 1, TEMPLATE: 1, NOSCRIPT: 1, SVG: 1 };
   function tauCollapse(value) {
     return String(value == null ? '' : value).replace(/\\s+/g, ' ').trim();
+  }
+  // Words as a person compares them, whatever kind of quote, dash, space or
+  // invisible hyphen the page is written with.
+  function tauPlain(value) {
+    return tauCollapse(String(value == null ? '' : value).replace(/[\\u00ad\\u200b-\\u200f\\u2060\\ufeff]/g, '')).toLowerCase()
+      .replace(/[\\u2018-\\u201b\\u02bc\\u00b4]/g, "'").replace(/[\\u201c-\\u201f\\u00ab\\u00bb]/g, '"').replace(/[\\u2010-\\u2015\\u2212]/g, '-');
   }
   // The words a node gives a name, leaving out a nested field's own content
   // (a <select>'s options, a <textarea>'s text) and anything aria-hidden.
@@ -268,12 +326,78 @@ export const ELEMENT_INFO_JS = `
     }
     return tauCollapse(parts.join(' '));
   }
+  var TAU_UNSEEN = /[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\u2066-\\u2069\\ufeff\\u00ad\\ue000-\\uf8ff]/g;
+  function tauWords(value) { return tauCollapse(String(value == null ? '' : value).replace(TAU_UNSEEN, '')); }
+  function tauLetters(value) { return value.toLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]+/gu, ''); }
+  // What the pictures inside a control say, for one that has no words.
+  function tauPictures(el) {
+    if (!el.querySelectorAll) return '';
+    var out = [], list = el.querySelectorAll('img[alt],[aria-label],svg title,[role=img][title]');
+    for (var i = 0; i < list.length && i < 6; i++) {
+      var words = tauWords((list[i].getAttribute && (list[i].getAttribute('alt') || list[i].getAttribute('aria-label') || list[i].getAttribute('title'))) || list[i].textContent);
+      if (words && out.indexOf(words) < 0) out.push(words);
+    }
+    return out.join(' ');
+  }
+  // Words out of a name in the page's code: "fa-trash-o" and "DeleteIcon" say
+  // trash and delete, "btn-sm" and a made-up "x7Kq" say nothing.
+  var TAU_STYLE_WORD = /^(btns?|buttons?|svg|img|mui|sprites?|solid|regular|light|dark|thin|outlined?|fill|filled|line|alt|small|medium|large|size|fixed|width|spin|pulse|inverse|white|black|colou?r(ed)?|primary|secondary|tertiary|success|danger|warning|default|active|disabled|hover|focus|wrap|wrapper|container|inner|outer|content|root|base|main|inline|block|group|styles?|module|component|element|ghost|rounded|flat|only|with|has|use|css)$/;
+  function tauCodeWords(value) {
+    var out = [];
+    String(value || '').split(/\\s+/).map(function (piece) { return piece.split('#').pop().replace(/^.*[/:]/, '').replace(/[.](svg|png|gif|webp|ico)$/i, ''); }).join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').split(/[^A-Za-z]+/).forEach(function (word) {
+      word = word.toLowerCase();
+      if (word.length > 2 && /[aeiouy]/.test(word) && !/icon|glyph/.test(word) && !TAU_STYLE_WORD.test(word) && out.indexOf(word) < 0) out.push(word);
+    });
+    return out.slice(0, 4).join(' ');
+  }
+  // The hint a page draws itself when the mouse rests on a control.
+  function tauHint(el) {
+    for (var list = el.attributes || [], i = 0; i < list.length; i++) {
+      var hint = tauWords(list[i].value);
+      if (/^data-([a-z-]+-)?(tooltip|title|label|hint|tip)(-(text|content|title|label))?$/.test(list[i].name) && hint.length < 60 && /\\p{L}{3}|[\\u3040-\\ud7af]{2}/u.test(hint) && !/[{}<>=_]|^(true|false|top|bottom|left|right|hover)$/i.test(hint)) return hint;
+    }
+    return '';
+  }
+  // What the icon of a control without a word is called in the page's code.
+  // Only a guess, so it is never taken for a name.
+  function tauIconName(el) {
+    if (!el.getAttribute || !el.querySelectorAll) return '';
+    var parts = Array.prototype.slice.call(el.querySelectorAll('*'), 0, 12).concat([el]), found = '', i;
+    for (i = 0; i < parts.length && !found; i++) {
+      var part = parts[i], own = part === el, tag = String(part.tagName).toLowerCase(), get = function (key) { return part.getAttribute(key) || ''; };
+      var names = String(get('class')).split(/\\s+/);
+      found = tauCodeWords(get('data-icon') || get('data-glyph') || get('data-lucide') || get('data-feather'))
+        || (tag === 'use' && tauCodeWords(get('href') || get('xlink:href')))
+        || (tag === 'svg' && tauCodeWords(get('data-testid')))
+        || (tag.indexOf('icon') >= 0 && tauCodeWords(get('name') || get('icon') || get('svgicon')))
+        || (tag === 'img' && part.getBoundingClientRect().width <= 48 && tauCodeWords(get('src')))
+        // Icon fonts: "fa fa-trash", "bi bi-trash", "icon-trash"; a control itself says "closeButton".
+        || tauCodeWords(names.map(function (name) {
+          var cut = name.indexOf('-'), font = /^(fa|la|ri|ion|bi|ti|mdi)-/.test(name) || (!own && cut > 0 && names.indexOf(name.slice(0, cut)) >= 0);
+          return font ? name.slice(cut + 1) : (own ? /icon|glyph|btn|button/i : /icon|glyph/i).test(name) ? name : '';
+        }).join(' '));
+    }
+    return found || tauCodeWords(el.getAttribute('data-testid') || el.getAttribute('data-action') || el.getAttribute('data-command')) || (/btn|button|icon/i.test(el.id) ? tauCodeWords(el.id) : '');
+  }
+  // The full name of a control: what a screen reader says, and what is painted
+  // when the two differ. "+" with the label "Increase adults" is both.
+  function tauSpoken(el) {
+    var shown = tauWords(el.innerText || el.textContent || '');
+    var said = tauWords((el.getAttribute && el.getAttribute('aria-label')) || tauLabelledBy(el));
+    if (!said) return shown || tauPictures(el);
+    var a = tauLetters(said), b = tauLetters(shown);
+    if (!shown || (b && a.indexOf(b) >= 0)) return said;
+    if (a && b.indexOf(a) >= 0) return shown;
+    return said + ' (' + shown.slice(0, 40) + ')';
+  }
   function tauLabelsText(el) {
     var labels = null;
     try { labels = el.labels; } catch (e) { labels = null; }
     if (!labels) return '';
     for (var i = 0; i < labels.length; i++) {
-      var text = tauCollapse(tauNameText(labels[i], 0));
+      var label = labels[i], text = tauCollapse(tauNameText(label, 0));
+      // A star or an icon says nothing by itself, its hint does.
+      if (!tauLetters(text)) text = tauWords(label.getAttribute && (label.getAttribute('aria-label') || label.getAttribute('title'))) || tauPictures(label) || text;
       if (text) return text;
     }
     return '';
@@ -283,6 +407,49 @@ export const ELEMENT_INFO_JS = `
     var role = el.getAttribute ? el.getAttribute('role') : '';
     return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || el.isContentEditable === true || role === 'textbox' || role === 'searchbox';
   }
+  // The box through which a code editor or a terminal takes its text. Nobody
+  // sees it: it is tiny, faint, clipped away, or only an edit context.
+  function tauHelperBox(el) {
+    if (el.editContext) return true;
+    if (String(el.tagName || '').toUpperCase() !== 'TEXTAREA' || !el.getBoundingClientRect) return false;
+    var tiny = function (one) { var b = one.getBoundingClientRect(); return b.width < 6 || b.height < 6; };
+    try {
+      return tiny(el) || parseFloat(getComputedStyle(el).opacity) <= 0.05 || (!!el.parentElement && tiny(el.parentElement) && getComputedStyle(el.parentElement).overflow !== 'visible');
+    } catch (e) { return false; }
+  }
+  // A link around a floating picture or an absolute box, or one that gives up
+  // its own box, has no size: one sees the biggest thing it holds.
+  function tauHeldBox(el) {
+    if (!el.firstElementChild || !el.getClientRects) return null;
+    var own = el.getBoundingClientRect(), best = null, most = 0;
+    if (own.width >= 4 && own.height >= 4) return null;
+    var style = getComputedStyle(el), held = el.querySelectorAll('*');
+    if (style.display === 'none' || (style.display !== 'contents' && (style.overflow !== 'visible' || !el.getClientRects().length))) return null;
+    for (var i = 0; i < held.length && i < 40; i++) {
+      var r = held[i].getBoundingClientRect(), size = r.width >= 6 && r.height >= 6 ? r.width * r.height : 0;
+      if (size > most) { best = held[i]; most = size; }
+    }
+    return best;
+  }
+  // A tick box or a file field is often drawn by its label, and the box of an
+  // editor by the editor around it, while the real one has no size or is
+  // invisible. What a person sees and presses is that.
+  function tauDrawnLabel(el) {
+    if (tauHelperBox(el)) {
+      for (var up = el.parentElement, i = 0; up && i < 8 && up.tagName !== 'BODY'; up = up.parentElement, i++) {
+        var box = up.getBoundingClientRect();
+        if (box.width >= 120 && box.height >= 40) return up;
+      }
+      return null;
+    }
+    if (!el.matches) return null;
+    if (!el.matches('input[type=checkbox],input[type=radio],input[type=file]')) return tauHeldBox(el);
+    var shows = function (one) { var b = one.getBoundingClientRect(); return b.width >= 6 && b.height >= 6; };
+    var faint = false;
+    try { var style = getComputedStyle(el); faint = style.visibility === 'hidden' || parseFloat(style.opacity) <= 0.05; } catch (e) { faint = false; }
+    if (shows(el) && !faint) return null;
+    return Array.from(el.labels || []).find(shows) || null;
+  }
   function tauFieldName(el) {
     var attr = function (name) { return el.getAttribute ? el.getAttribute(name) : null; };
     var name = tauLabelledBy(el) || tauCollapse(attr('aria-label')) || tauLabelsText(el);
@@ -291,12 +458,34 @@ export const ELEMENT_INFO_JS = `
       if (type === 'button' || type === 'submit' || type === 'reset') name = tauCollapse(el.value);
       else if (type === 'image') name = tauCollapse(attr('alt'));
     }
-    return name || tauCollapse(attr('title')) || tauCollapse(attr('placeholder'));
+    return name || tauCollapse(attr('title')) || tauCollapse(attr('placeholder')) || tauTextBeside(el);
+  }
+  // A field nobody labelled: the short text a person reads right before it, or
+  // right after a tick box. Stops at another field, whose text it would be.
+  function tauTextBeside(el) {
+    var after = /^(checkbox|radio)$/i.test(el.type || '');
+    for (var node = el, up = 0; node && up < 4; up++, node = node.parentElement) {
+      if (up && /^(FORM|FIELDSET|BODY|MAIN|SECTION|ARTICLE|TABLE|TBODY|TR|LI)$/.test(node.tagName)) break;
+      for (var side = after ? node.nextSibling : node.previousSibling; side; side = after ? side.nextSibling : side.previousSibling) {
+        if (side.nodeType === 1 && (side.matches('input,select,textarea,button,script,style') || side.querySelector('input,select,textarea,button'))) return '';
+        var text = tauCollapse(side.nodeType === 3 ? side.data : side.nodeType === 1 ? side.innerText : '');
+        if (text) return text.length <= 60 ? text.replace(/[\\s:*]+$/, '') : '';
+      }
+    }
+    return '';
   }
   // What a field shows. Nothing for password, checkable and button inputs:
   // their value is a secret, an internal token, or the label itself.
   function tauShownValue(el) {
     var tag = String(el.tagName || '').toUpperCase();
+    // The text of a code editor stands beside the box it is typed into, often
+    // behind the numbers of its lines.
+    var editor = tauHelperBox(el) && tauDrawnLabel(el);
+    if (editor) {
+      var words = tauCollapse(editor.innerText).split(' '), line = 0;
+      while (words.length > 1 && /^\\d+$/.test(words[0]) && (!line || Number(words[0]) === line + 1)) line = Number(words.shift());
+      return words.join(' ');
+    }
     if (tag === 'SELECT') {
       var option = el.selectedOptions && el.selectedOptions[0];
       return option ? (tauCollapse(option.label || option.text) || String(option.value || '')) : undefined;
@@ -322,6 +511,13 @@ export const ELEMENT_INFO_JS = `
     if (invalid && invalid !== 'false') state.invalid = true;
     return state;
   }
+  // The place of the document an element is in, seen from the top window.
+  function tauPlaceOf(el) {
+    var frames = [], win = el.ownerDocument && el.ownerDocument.defaultView, at = { x: 0, y: 0, kx: 1, ky: 1 };
+    for (; win && win !== window && win.frameElement && frames.length < 5; win = win.parent) frames.unshift(win.frameElement);
+    for (var i = 0; i < frames.length; i++) at = tauFramePlace(frames[i], at);
+    return at;
+  }
 `;
 
 /**
@@ -333,14 +529,19 @@ export const ELEMENT_INFO_JS = `
 export const OBSERVE_SCRIPT = `
 (function() {
 ${ELEMENT_INFO_JS}
+${PAGE_ROWS_JS}
+${NOTE_MEANINGS_JS}
   const MAX = ${MAX_OBSERVED_ELEMENTS};
   const REGISTRY_VERSION = 2;
   const config = window.__tauObserveConfig || {};
   const sessionKey = String(config.sessionKey || '');
   const blockBase = Number.isSafeInteger(config.base) && config.base >= 0 ? config.base : 0;
+  const basis = Number.isSafeInteger(config.basis) ? config.basis : blockBase;
   const selector = 'iframe,frame,a,button,input,textarea,select,summary,[contenteditable="true"],[role=textbox],[role=searchbox],[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[role=combobox],[role=option],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=tab],[role=treeitem],[role=slider],[role=spinbutton],[tabindex]:not([tabindex="-1"])';
   const elements = [];
+  const unlisted = { above: 0, below: 0, more: 0 };
   let crossFrames = 0;
+  let humanCheck = false;
   let localCursor = 0;
 
   const liveInTopTree = (el) => {
@@ -378,12 +579,16 @@ ${ELEMENT_INFO_JS}
   } else {
     // Detached nodes are retired permanently. A later re-attachment receives a
     // new id, so a ref that once failed stale can never become valid again.
+    if (!state.retired) state.retired = new Map();
     for (const [id, el] of state.idToElement) {
       if (!liveInTopTree(el)) {
         state.idToElement.delete(id);
         state.elementToId.delete(el);
+        // What came after the list that the running call was written for, it cannot mean.
+        if (id < basis + MAX) state.retired.set(id, el);
       }
     }
+    for (const id of state.retired.keys()) if (state.retired.size > MAX * 2) state.retired.delete(id);
   }
 
   const refFor = (el) => {
@@ -407,17 +612,17 @@ ${ELEMENT_INFO_JS}
     ].filter(Boolean).join(' ')).join(' ').toLowerCase();
     return /(?:^|[\\s:_-])(close|dismiss|times|xmark|cross|lucide-x)(?:$|[\\s:_-])/.test(hint) ? 'Close' : '';
   };
-  // One element as the model sees it. (ax, ay) is its top-left corner in
-  // top-viewport space, already shifted by any same-origin frame offsets.
-  const describe = (el, r, ax, ay, depth) => {
+  // A box inside a frame, in the pixels of the top window.
+  const boxAt = (r, at) => ({ x: at.x + r.left * at.kx, y: at.y + r.top * at.ky, width: r.width * at.kx, height: r.height * at.ky });
+  // One element as the model sees it. \`r\` is its box in the top window.
+  const describe = (el, r, depth) => {
     const ariaLabel = el.getAttribute('aria-label') || '';
     const field = tauIsField(el);
     let text;
     if (field) {
       text = tauFieldName(el);
     } else {
-      const innerText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-      text = innerText || ariaLabel || tauLabelledBy(el) || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('placeholder') || el.getAttribute('name') || (el.tagName === 'IFRAME' || el.tagName === 'FRAME' ? 'Embedded frame' : el.value) || closeIconLabel(el, r) || '';
+      text = tauSpoken(el) || el.getAttribute('title') || tauHint(el) || el.getAttribute('alt') || el.getAttribute('placeholder') || el.getAttribute('name') || (el.tagName === 'IFRAME' || el.tagName === 'FRAME' ? 'Embedded frame' : el.value) || closeIconLabel(el, r) || '';
     }
     const pressed = el.getAttribute('aria-pressed');
     const checked = el.matches('input[type=checkbox],input[type=radio]') ? String(el.checked) : el.getAttribute('aria-checked');
@@ -427,32 +632,35 @@ ${ELEMENT_INFO_JS}
       id: refFor(el),
       tag: el.tagName.toLowerCase(),
       text: String(text).slice(0, 120),
-      x: Math.round(ax + r.width / 2),
-      y: Math.round(ay + r.height / 2),
+      x: Math.round(r.x + r.width / 2),
+      y: Math.round(r.y + r.height / 2),
       w: Math.round(r.width),
       h: Math.round(r.height),
       role: el.getAttribute('role') || undefined,
       href: (el.href && typeof el.href === 'string') ? el.href.slice(0, 300) : undefined,
       placeholder: el.getAttribute('placeholder') || undefined,
       aria: ariaLabel ? ariaLabel.slice(0, 80) : undefined,
-      value: typeof shown === 'string' ? shown.slice(0, 60) : undefined,
+      value: typeof shown === 'string' ? tauCollapse(shown.slice(0, 600)).slice(0, 60) : undefined,
       type: field ? String(el.type || '').toLowerCase() : undefined,
       name: field ? [el.getAttribute('name'), el.id].filter(Boolean).join(' ') || undefined : undefined,
       autocomplete: field ? el.getAttribute('autocomplete') || undefined : undefined,
       pressed: pressed === 'true' ? true : (pressed === 'false' ? false : undefined),
       checked: checked === 'true' ? true : (checked === 'false' ? false : undefined),
       disabled: (el.disabled === true || el.getAttribute('aria-disabled') === 'true') ? true : undefined,
+      icon: text || field ? undefined : tauIconName(el).slice(0, 60) || undefined,
       expanded: st.expanded,
       selected: st.selected,
       current: st.current,
       required: st.required,
       invalid: st.invalid,
+      drag: el.getAttribute('draggable') === 'true' ? true : undefined,
       frame: depth > 0 ? true : undefined,
     };
   };
-  // Clickable elements that carry no role: the outermost element styled
-  // cursor:pointer (a card or a row built from divs), or one with an inline
-  // onclick. A <label> is left out, since the field it names is listed already.
+  // Elements that carry no role, but can be pressed or dragged: the outermost
+  // one with such a cursor (a card or a row built from divs), or one with an
+  // inline onclick or marked draggable. A <label> is left out, since the field
+  // it names is listed already.
   const CLICKABLE_MAX = 30;
   const NOT_CLICKABLE = { LABEL: 1, HTML: 1, BODY: 1, OPTION: 1, OPTGROUP: 1 };
   const cursors = new Map();
@@ -475,17 +683,18 @@ ${ELEMENT_INFO_JS}
     return false;
   };
   const pointerRoot = (el, win) => {
-    if (el.hasAttribute && el.hasAttribute('onclick')) return true;
-    if (cursorOf(el, win) !== 'pointer') return false;
+    if (el.hasAttribute && (el.hasAttribute('onclick') || el.getAttribute('draggable') === 'true')) return true;
+    const cursor = cursorOf(el, win);
+    if (cursor !== 'pointer' && cursor !== 'grab' && cursor !== 'move') return false;
     const parent = composedParent(el);
-    return !parent || cursorOf(parent, win) !== 'pointer';
+    return !parent || cursorOf(parent, win) !== cursor;
   };
   const clickableEls = new Map();
   let clickables = 0;
   // Walks a document or an open shadow root in document order. A shadow root
   // is walked right after its host, so its controls are listed where they
   // show. Frames are gathered for the caller to walk afterwards.
-  const walk = (scope, ox, oy, depth, win, frames) => {
+  const walk = (scope, at, depth, win, frames) => {
     let all, controls;
     try {
       all = scope.querySelectorAll('*');
@@ -493,27 +702,41 @@ ${ELEMENT_INFO_JS}
     } catch (e) { return; }
     const inside = [];
     for (const el of all) {
-      if (elements.length >= MAX) return;
+      if (elements.length >= MAX) {
+        // Only counted, never described: this says how much is left.
+        if (controls.has(el)) { const r = boxAt(el.getBoundingClientRect(), at); if (r.width > 0 && r.height > 0) { if (r.y + r.height < 0) unlisted.above++; else if (r.y > innerHeight * 2) unlisted.below++; else unlisted.more++; } }
+        continue;
+      }
       while (inside.length) {
         const top = inside[inside.length - 1];
         if (typeof top.contains === 'function' && top.contains(el)) break;
         inside.pop();
       }
       const tag = String(el.tagName || '').toUpperCase();
+      const checks = tag === 'IFRAME' && /captcha|arkoselabs|challenges[.]cloudflare/i.test(el.src);
+      // The badge of a check that runs unseen: there is nothing to do in it.
+      if (checks && /[?&]size=invisible/.test(el.src)) continue;
       if (tag === 'IFRAME' || tag === 'FRAME') frames.push(el);
       const control = controls.has(el);
       if (control || (clickables < CLICKABLE_MAX && inside.length === 0 && !NOT_CLICKABLE[tag])) {
-        const r = el.getBoundingClientRect();
-        const ax = ox + r.left, ay = oy + r.top;
-        const inView = r.width > 0 && r.height > 0 && !(ay + r.height < 0 || ax + r.width < 0 || ay > innerHeight * 2 || ax > innerWidth);
+        const drawn = control ? tauDrawnLabel(el) : null;
+        const r = boxAt((drawn || el).getBoundingClientRect(), at);
+        const inView = r.width > 0 && r.height > 0 && !(r.y + r.height < 0 || r.x + r.width < 0 || r.y > innerHeight * 2 || r.x > innerWidth);
+        if (control && !inView && r.width > 0 && r.height > 0) { if (r.y + r.height < 0) unlisted.above++; else if (r.y > innerHeight * 2) unlisted.below++; }
         let style = null;
-        if (inView) { try { style = win.getComputedStyle(el); } catch (e) { style = null; } }
+        if (inView) { try { style = win.getComputedStyle(drawn || el); } catch (e) { style = null; } }
         if (style && style.visibility !== 'hidden' && style.display !== 'none') {
+          if (checks) humanCheck = true;
           if (control) {
-            elements.push(describe(el, r, ax, ay, depth));
+            const entry = describe(el, r, depth);
+            // A picture link without a word, which the page itself hides as a
+            // copy of another one, or a field nobody can write in or reach with
+            // Tab: they would only take a real control's place.
+            if (el.getAttribute('aria-hidden') !== 'true' || !(tag === 'A' ? !entry.text : el.readOnly && el.tabIndex < 0)) elements.push(entry);
           } else if (r.width >= 8 && r.height >= 8 && r.width * r.height <= innerWidth * innerHeight * 0.6 && pointerRoot(el, win)) {
-            const entry = describe(el, r, ax, ay, depth);
-            if (entry.text) {
+            const entry = describe(el, r, depth);
+            if (entry.text || entry.icon) {
+              if (cursorOf(el, win) !== 'pointer' && !el.hasAttribute('onclick')) entry.drag = true;
               elements.push(entry);
               clickableEls.set(entry.id, el);
               clickables++;
@@ -522,31 +745,41 @@ ${ELEMENT_INFO_JS}
         }
       }
       if (control) inside.push(el);
-      if (el.shadowRoot) walk(el.shadowRoot, ox, oy, depth, win, frames);
+      if (el.shadowRoot) {
+        if (window.__tauWatch) window.__tauWatch.join(el.shadowRoot);
+        walk(el.shadowRoot, at, depth, win, frames);
+      }
     }
   };
   // Walks a document plus its same-origin iframes (payment forms, embedded
   // editors, docs viewers). Frame elements get their coordinates translated to
   // top-viewport space, so real-input clicks land in the right frame for free.
-  const collect = (doc, ox, oy, depth) => {
+  const collect = (doc, at, depth) => {
     const win = doc.defaultView;
     if (!win) return;
     const frames = [];
-    walk(doc, ox, oy, depth, win, frames);
+    walk(doc, at, depth, win, frames);
     if (depth >= 3) return;
     for (const f of frames) {
       if (elements.length >= MAX) return;
       const fr = f.getBoundingClientRect();
       if (fr.width < 30 || fr.height < 30) continue;
-      const fx = ox + fr.left, fy = oy + fr.top;
-      if (fy + fr.height < 0 || fx + fr.width < 0 || fy > innerHeight * 2 || fx > innerWidth) continue;
+      const box = boxAt(fr, at);
+      if (box.y + box.height < 0 || box.x + box.width < 0 || box.y > innerHeight * 2 || box.x > innerWidth) continue;
       let cd = null;
       try { cd = f.contentDocument; } catch (e) { cd = null; }
+      if (cd && window.__tauWatch) window.__tauWatch.join(cd);
       if (!cd || !cd.body) { crossFrames++; continue; }
-      collect(cd, fx, fy, depth + 1);
+      collect(cd, tauFramePlace(f, at), depth + 1);
     }
   };
-  collect(document, 0, 0, 0);
+  collect(document, { x: 0, y: 0, kx: 1, ky: 1 }, 0);
+  // The page's words, without what closed drop-down lists hold.
+  const seenText = () => {
+    let words = document.body?.innerText || '';
+    for (const list of Array.from(document.querySelectorAll('select')).slice(0, 20)) words = words.replace(list.innerText, ' ');
+    return words;
+  };
   // A clickable that only wraps one control with the same words adds nothing,
   // and one holding more than three controls is a container, not a control.
   if (clickableEls.size) {
@@ -558,6 +791,46 @@ ${ELEMENT_INFO_JS}
       if (held.length > 3 || (held.length === 1 && held[0].text === elements[i].text)) elements.splice(i, 1);
     }
   }
+  // Equal names in a list ("Select", "Select") do not say which is which. A person
+  // sees the row, so the first control of each row is told with the row's words,
+  // unless another control there names the row already.
+  const nameOf = (entry) => [entry.tag, entry.type, entry.text || entry.icon || entry.href].join('|');
+  const nodeOf = (entry) => state.idToElement.get(entry.id);
+  const equals = new Map(), kinds = new Map();
+  for (const entry of elements) equals.set(nameOf(entry), (equals.get(nameOf(entry)) || []).concat(entry));
+  const rows = new Set(), places = new Map(), held = new Map(), placed = new Set();
+  const findRows = (group, quiet) => {
+    if (group.length < 2) return;
+    // How many of them each element around them holds.
+    const holds = new Map(), lists = new Map(), same = new Map();
+    for (const entry of group) for (let up = nodeOf(entry); up; up = composedParent(up)) holds.set(up, (holds.get(up) || 0) + 1);
+    for (const entry of group) {
+      let row = nodeOf(entry), list = composedParent(row);
+      while (list && holds.get(list) === 1) { row = list; list = composedParent(list); }
+      if (!list || row === nodeOf(entry)) continue;
+      if (!lists.has(list)) lists.set(list, tauKids(list));
+      const beside = lists.get(list), seen = quiet || rows.has(row);
+      if (!quiet) rows.add(row);
+      if (!beside.some(other => other !== row && other.tagName === row.tagName && holds.has(other))) continue;
+      same.set(row, beside.indexOf(row));
+      if (!held.has(row)) held.set(row, elements.filter(other => composedContains(row, nodeOf(other))));
+      const place = { row: row, list: list, group: same }, inside = held.get(row);
+      if (!placed.has(entry)) places.set(entry, place);
+      placed.add(entry);
+      for (const other of inside) if (!places.has(other)) places.set(other, place);
+      if (seen) continue;
+      if (inside.some(other => other.text && equals.get(nameOf(other)).length === 1)) continue;
+      let words = tauCollapse(row.innerText || '');
+      if (words.length > 600) continue;
+      for (const other of inside) if (other.text) words = words.replace(other.text, ' ');
+      words = tauCollapse(words.replace(/[[(]\\s*[)\\]]/g, ' '));
+      if (words) entry.row = words.length > 70 ? words.slice(0, 44) + String.fromCharCode(0x2026) + words.slice(-25) : words;
+    }
+  };
+  // "Like 5" and "Like 6" stand in rows as well, but their names tell them apart.
+  for (const entry of elements) { const kind = nameOf(entry).replace(/[0-9]+/g, '0'); kinds.set(kind, (kinds.get(kind) || []).concat(entry)); }
+  for (const group of kinds.values()) findRows(group, true);
+  for (const group of equals.values()) findRows(group);
   // The element the user pointed at with pick leads the list and gets a ref
   // even when it is not a control: they meant exactly that element.
   const pickedEl = window.__tauPickTarget;
@@ -567,22 +840,13 @@ ${ELEMENT_INFO_JS}
       const known = state.elementToId.get(pickedEl);
       const at = known === undefined ? -1 : elements.findIndex(item => item.id === known);
       let entry = at >= 0 ? elements.splice(at, 1)[0] : null;
-      if (!entry) {
-        const r = pickedEl.getBoundingClientRect();
-        let ox = 0, oy = 0, depth = 0;
-        let view = pickedEl.ownerDocument && pickedEl.ownerDocument.defaultView;
-        while (view && view !== window && view.frameElement && depth < 5) {
-          const fr = view.frameElement.getBoundingClientRect();
-          ox += fr.left; oy += fr.top; depth++;
-          view = view.parent;
-        }
-        entry = describe(pickedEl, r, ox + r.left, oy + r.top, depth);
-      }
+      if (!entry) entry = describe(pickedEl, boxAt(pickedEl.getBoundingClientRect(), tauPlaceOf(pickedEl)), pickedEl.ownerDocument === document ? 0 : 1);
       entry.picked = true;
       elements.unshift(entry);
     }
   }
   state.lastObservedIds = elements.map(el => el.id);
+  try { noteMeanings(elements, places, nodeOf, state, blockBase, basis); } catch (e) {}
   // Do not leave the legacy positional array around: resolving through it can
   // silently bind an old numeric ref to a different element after a rerender.
   try { delete window.__tauRefs; } catch (e) { window.__tauRefs = undefined; }
@@ -590,14 +854,16 @@ ${ELEMENT_INFO_JS}
   return {
     url: location.href,
     title: document.title,
-    text_sample: (document.body?.innerText || '').replace(/\\s+/g, ' ').slice(0, 600),
+    text_sample: seenText().replace(/\\s+/g, ' ').slice(0, 600),
     interactive_elements: elements,
     scroll: {
       y: Math.round(window.scrollY),
-      maxY: Math.max(0, Math.round((doc.scrollHeight || 0) - innerHeight)),
+      maxY: Math.max(0, Math.round((doc?.scrollHeight || 0) - innerHeight)),
       viewportH: Math.round(innerHeight),
     },
+    unlisted: unlisted.above || unlisted.below || unlisted.more ? unlisted : undefined,
     crossFrames: crossFrames || undefined,
+    humanCheck: humanCheck || undefined,
   };
 })()
 `;
@@ -684,9 +950,13 @@ export const READ_HELPERS_JS = `
  */
 export const PAGE_TOOLS_SCRIPT = `
 ${ELEMENT_INFO_JS}
+${PAGE_ROWS_JS}
+${PAGE_WATCH_JS}
 window.__tauPageState = window.__tauPageState || {};
 window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   version: 2,
+${PAGE_AIM_JS}
+${PAGE_LOOKS_JS}
   visible(el) {
     if (!el || typeof el.getBoundingClientRect !== 'function') return false;
     const r = el.getBoundingClientRect();
@@ -712,7 +982,8 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   },
   label(el) {
     if (tauIsField(el)) return tauFieldName(el);
-    const explicit = (el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
+    const named = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') ? tauSpoken(el) : '';
+    const explicit = (named || el.innerText || el.textContent || el.getAttribute('title') || tauHint(el) || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
     if (explicit) return explicit;
     if (String(el.tagName || '').toUpperCase() === 'BUTTON' && this.closeIconHint(el)) return 'Close';
     return '';
@@ -721,16 +992,8 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   // same-origin iframes, walks the frameElement chain adding each frame's
   // offset, so CDP real-input events (which are top-viewport coords) land right.
   absRect(el) {
-    const r = el.getBoundingClientRect();
-    let x = r.left, y = r.top;
-    let win = el.ownerDocument ? el.ownerDocument.defaultView : null;
-    let guard = 0;
-    while (win && win !== window && win.frameElement && guard++ < 5) {
-      const fr = win.frameElement.getBoundingClientRect();
-      x += fr.left; y += fr.top;
-      win = win.parent;
-    }
-    return { left: x, top: y, width: r.width, height: r.height };
+    const r = el.getBoundingClientRect(), at = tauPlaceOf(el);
+    return { left: at.x + r.left * at.kx, top: at.y + r.top * at.ky, width: r.width * at.kx, height: r.height * at.ky };
   },
   describeEl(hit) {
     const classText = hit && typeof hit.className === 'string'
@@ -809,12 +1072,22 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     }
     return false;
   },
-  // A hit counts as on-target when it IS the element, sits inside it, or wraps
-  // it. Anything else is a different element painted on top.
-  pointHitsTarget(el, hit) {
+  // A hit counts as on-target when it IS the element or sits inside it.
+  hitsItself(el, hit) {
+    return !!hit && (hit === el || el.contains(hit) || this.composedContains(el, hit));
+  },
+  // What wraps the element answers for one that lets the pointer through. But
+  // beside a box that cuts the element off, it is just the page around it.
+  // Anything else is a different element painted on top.
+  pointHitsTarget(el, hit, x, y) {
     if (!hit) return false;
-    return hit === el || el.contains(hit) || hit.contains(el)
-      || this.composedContains(el, hit) || this.composedContains(hit, el);
+    if (this.hitsItself(el, hit)) return true;
+    if (!hit.contains(el) && !this.composedContains(hit, el)) return false;
+    for (let box = el.parentElement; box && box !== hit; box = box.parentElement) {
+      const r = box.getBoundingClientRect();
+      if ((x < r.left || x > r.right || y < r.top || y > r.bottom) && getComputedStyle(box).overflow !== 'visible') return false;
+    }
+    return true;
   },
   // Hit-test in the element's own tree. Inside a shadow root, the root answers
   // with the element under the point where the document would name the host.
@@ -834,7 +1107,8 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
       if (tag === 'IFRAME' || tag === 'FRAME') {
         let inner = null;
         try { inner = el.contentDocument; } catch (e) { inner = null; }
-        if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; }
+        // Some editors are a whole page of their own: there the body is the text box.
+        if (inner && inner.activeElement && (inner.activeElement !== inner.body || inner.body.isContentEditable)) { el = inner.activeElement; continue; }
       }
       break;
     }
@@ -842,7 +1116,7 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   },
   // Matches in the document and in every open shadow root inside it, the
   // document's own first.
-  deepAll(selector) {
+  deepAll(selector, page = document) {
     const out = [];
     const visit = (scope, depth) => {
       let list = [];
@@ -853,7 +1127,7 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
       try { all = scope.querySelectorAll('*'); } catch (e) { return; }
       for (const el of all) if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
     };
-    visit(document, 0);
+    visit(page, 0);
     return out;
   },
   // Rendered text inside open shadow roots, which body.innerText leaves out.
@@ -880,7 +1154,7 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   // whenever a badge, ribbon, sticker or price label is stacked over the middle
   // of a control — common, and no reason to abandon the click when the rest of
   // the control is reachable.
-  hitPoints(el) {
+  hitPoints(el, fine) {
     const doc = el.ownerDocument || document;
     const view = doc.defaultView || window;
     const r = el.getBoundingClientRect();
@@ -895,6 +1169,19 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     const fx = [0.5, 0.22, 0.78, 0.5, 0.5, 0.22, 0.78, 0.22, 0.78];
     const fy = [0.5, 0.5, 0.5, 0.22, 0.78, 0.22, 0.22, 0.78, 0.78];
     const out = [];
+    if (fine) {
+      for (let i = 0; i < 100; i++) out.push({ x: left + (right - left) * (i % 10 + 0.5) / 10, y: top + (bottom - top) * (Math.floor(i / 10) + 0.5) / 10, centre: true });
+      return out;
+    }
+    // A link that runs over several lines is made of pieces, and the middle of
+    // its box is often other text: aim at the pieces, the longest first.
+    const pieces = el.getClientRects ? Array.from(el.getClientRects()).filter(p => p.width > 3 && p.height > 3) : [];
+    if (pieces.length > 1) {
+      for (const p of pieces.sort((a, b) => b.width * b.height - a.width * a.height).slice(0, 4)) {
+        const x = (Math.max(p.left, left) + Math.min(p.right, right)) / 2, y = (p.top + p.bottom) / 2;
+        if (x > left && x < right && y > top && y < bottom) out.push({ x: x, y: y, centre: true });
+      }
+    }
     for (let i = 0; i < fx.length; i++) {
       out.push({
         x: left + (right - left) * fx[i],
@@ -907,14 +1194,19 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   clickablePoint(el) {
     const scope = this.hitScope(el);
     const points = this.hitPoints(el);
-    let blocker = null;
-    for (let i = 0; i < points.length; i++) {
-      const hit = scope.elementFromPoint(points[i].x, points[i].y);
-      if (this.pointHitsTarget(el, hit)) {
-        return { found: true, x: points[i].x, y: points[i].y, centre: points[i].centre, tried: points.length };
-      }
-      if (!blocker && hit) blocker = hit;
+    let blocker = null, around = null;
+    for (const at of points) {
+      const hit = scope.elementFromPoint(at.x, at.y);
+      if (this.hitsItself(el, hit)) return { found: true, x: at.x, y: at.y, centre: at.centre || !!around, tried: points.length };
+      if (this.pointHitsTarget(el, hit, at.x, at.y)) around = around || at;
+      else if (!blocker && hit) blocker = hit;
     }
+    if (around && getComputedStyle(el).pointerEvents !== 'none') {
+      // A ring, a thin line or a corner shape is nowhere near its own middle.
+      const own = this.hitPoints(el, true).filter(at => this.hitsItself(el, scope.elementFromPoint(at.x, at.y)));
+      if (own.length) return Object.assign({ found: true, tried: points.length }, own[own.length >> 1]);
+    }
+    if (around) return { found: true, x: around.x, y: around.y, centre: around.centre, tried: points.length };
     return { found: false, blocker: blocker, tried: points.length };
   },
   // Why is something on top: a dialog you must close, page chrome that does not
@@ -1019,34 +1311,43 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
       }
       let z = 0;
       try { z = parseInt(getComputedStyle(scope || el).zIndex, 10) || 0; } catch (e) { z = 0; }
-      let openOverlays = 0;
-      try { openOverlays = this.overlayCandidates().length; } catch (e) { openOverlays = 0; }
+      let openOverlays = 0, closable;
+      try {
+        const open = this.overlayCandidates();
+        openOverlays = open.length;
+        closable = this.closable(open);
+      } catch (e) {}
+      const framed = this.fillsWithFrame(scope);
       return {
         ok: false,
         covering: this.describeEl(scope || el),
-        dismissible: verdict.kind === 'modal',
-        kind: verdict.kind,
+        shade: this.isShade(attempt.blocker),
+        dismissible: verdict.kind === 'modal' && !framed,
+        kind: framed ? 'frame' : verdict.kind,
         sampled: attempt.tried,
         scrolled: scrolled,
         zIndex: z,
         openOverlays: openOverlays,
+        closable: closable,
       };
     }
-    let x = Math.min(Math.max(attempt.x, 1), dwin.innerWidth - 1);
-    let y = Math.min(Math.max(attempt.y, 1), dwin.innerHeight - 1);
+    const answer = this.hitScope(el).elementFromPoint(attempt.x, attempt.y);
+    const viaWrapper = !!answer && !this.hitsItself(el, answer);
+    let x = Math.min(Math.max(attempt.x, 0.25), dwin.innerWidth - 0.25);
+    let y = Math.min(Math.max(attempt.y, 0.25), dwin.innerHeight - 0.25);
     const localPoint = { x: x, y: y };
     let win = dwin, guard = 0;
     while (win && win !== window && win.frameElement && guard++ < 5) {
-      const fe = win.frameElement;
-      const fr = fe.getBoundingClientRect();
-      x += fr.left; y += fr.top;
-      const pdoc = fe.ownerDocument;
-      const pwin = pdoc.defaultView;
-      const phit = pdoc.elementFromPoint(
+      const fe = win.frameElement, place = tauFramePlace(fe);
+      x = place.x + x * place.kx; y = place.y + y * place.ky;
+      const pwin = fe.ownerDocument.defaultView;
+      // Asked in the tree the frame is in: from outside, a web component
+      // answers for everything it holds.
+      const phit = this.hitScope(fe).elementFromPoint(
         Math.min(Math.max(x, 1), pwin.innerWidth - 1),
         Math.min(Math.max(y, 1), pwin.innerHeight - 1),
       );
-      if (phit && phit !== fe && !fe.contains(phit) && !phit.contains(fe)) {
+      if (phit && phit !== fe && !this.composedContains(fe, phit) && !this.composedContains(phit, fe)) {
         const scope = this.rememberBlocker(phit, x, y);
         const verdict = this.classifyBlocker(phit);
         return {
@@ -1064,6 +1365,7 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     }
     return {
       ok: true,
+      viaWrapper: viaWrapper,
       x: localPoint.x,
       y: localPoint.y,
       offCentre: !attempt.centre,
@@ -1071,14 +1373,27 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
       recovered: recovered,
     };
   },
+  // A layer whose content is a frame has nothing to close from out here.
+  fillsWithFrame(layer) {
+    if (!layer || !layer.matches) return false;
+    const frames = layer.matches('iframe,frame') ? [layer] : Array.from(layer.querySelectorAll('iframe,frame')).slice(0, 20);
+    return frames.some(frame => {
+      if (!this.visible(frame)) return false;
+      const r = frame.getBoundingClientRect(), side = (from, to, size) => Math.max(0, Math.min(to, size) - Math.max(from, 0));
+      return side(r.left, r.right, innerWidth) * side(r.top, r.bottom, innerHeight) >= innerWidth * innerHeight * 0.15;
+    });
+  },
   byRef(ref) {
     const state = window.__tauRefState;
     const expectedKey = String((window.__tauPageConfig && window.__tauPageConfig.sessionKey) || '');
     if (!state || state.version !== 2 || state.sessionKey !== expectedKey || state.document !== document || !(state.idToElement instanceof Map)) return { error: 'none_observed' };
     const id = Number(ref);
     const el = Number.isSafeInteger(id) ? state.idToElement.get(id) : null;
-    if (!el) return { error: 'no_such_ref' };
+    const lost = window.__tauPageState.lost;
+    if (!el) return { error: lost && lost.id === id ? 'stale' : 'no_such_ref' };
     if (!this.liveInTopTree(el)) {
+      window.__tauPageState.lost = { id: id, el: el };
+      if (state.retired) state.retired.set(id, el);
       state.idToElement.delete(id);
       if (state.elementToId && state.elementToId.delete) state.elementToId.delete(el);
       return { error: 'stale' };
@@ -1111,7 +1426,9 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   // occupies that point - usually the sticky header, which is exactly the
   // mystery 'covered by the header' failure. behavior:instant overrides the
   // page's preference; the fallback covers containers that still do not move.
-  scrollTo(el) {
+  scrollTo(el, always) {
+    el = tauDrawnLabel(el) || el;
+    if (!always && this.atHand(el)) return;
     try {
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     } catch (e) {
@@ -1128,6 +1445,26 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
       try { view.scrollTo(0, Math.max(0, r.top + (view.scrollY || 0) - view.innerHeight / 2)); } catch (e2) {}
     }
   },
+  // In good view and free, a person acts on it where it is. Scrolling first only
+  // sets the page in motion, and some pages take the scroll back at once: then
+  // any free spot of it will do. What stands low is still moved up, to leave
+  // room for a menu below it.
+  atHand(el) {
+    const spot = this.clickablePoint(el);
+    if (!spot.found) return false;
+    if (window.__tauPageState.slipped === el || window.__tauPageState.stays === el) return true;
+    // Zoomed with two fingers, only a part of the window is on screen.
+    const v = window.visualViewport || { offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight, scale: 1 };
+    const r = this.absRect(el), left = r.left - v.offsetLeft, top = r.top - v.offsetTop, zoomed = v.scale > 1.01 || innerWidth - v.width > 40;
+    const wide = zoomed ? v.width : innerWidth, high = zoomed ? v.height : innerHeight;
+    return spot.centre && left >= 0 && top >= 0 && left + r.width <= wide && top + r.height <= high && top + r.height / 2 <= high * 0.67;
+  },
+  // Nothing but an empty layer on top, and no dialog it could belong to.
+  isShade(layer) {
+    if (!layer || /^(IFRAME|FRAME|CANVAS|VIDEO|IMG|EMBED|OBJECT|INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(String(layer.tagName || '').toUpperCase())) return false;
+    if (tauCollapse(layer.innerText) || (layer.querySelector && layer.querySelector('a,button,input,select,textarea,img,video,canvas,iframe'))) return false;
+    return !this.deepAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]').some(one => this.visible(one));
+  },
   fireClick(el) {
     this.scrollTo(el);
     const r = el.getBoundingClientRect();
@@ -1140,8 +1477,15 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, button: 0, clientX: x, clientY: y }));
   },
   prepareEl(el) {
+    const drawn = tauDrawnLabel(el);
+    if (drawn) {
+      const got = this.prepareEl(drawn);
+      if (got.success) { got.label = this.label(el).slice(0, 120) || got.label; if (!el.href) got.href = undefined; return got; }
+    }
+    window.__tauPageState.target = el;
     this.scrollTo(el);
     const cov = this.coverageCheck(el);
+    window.__tauPageState.viaWrapper = !!cov.viaWrapper;
     if (!cov.ok) {
       // Three different situations, three different answers. Guessing "an
       // overlay is blocking it" for all of them sends the caller into a
@@ -1160,10 +1504,22 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
             + '. It may be hidden by a collapsed container, animating in, or laid out off-screen. Scroll, wait, or resize the viewport, then re-observe.',
         };
       }
-      if (cov.kind === 'modal') {
+      if (el.tagName === 'SELECT') {
+        // The page paints a label of its own over the real list.
+        return {
+          success: false,
+          reason: 'element_covered',
+          coverageKind: 'list',
+          suggestedAction: 'fill',
+          error: 'This is a drop-down list under a label of the page. Choose with fill on this ref. It holds: ' + (this.choices() || 'nothing yet') + '.',
+        };
+      }
+      if (cov.kind === 'frame') {
+        hint = ' It shows an iframe: enter that with the frame action, answer it there, then retry.';
+      } else if (cov.kind === 'modal') {
         hint = ' A dialog, drawer or full-page layer is open above it'
           + (cov.openOverlays > 1 ? ' (' + cov.openOverlays + ' layers are open — close the topmost first)' : '')
-          + '. Use the dismiss action, then re-observe and retry with a fresh ref.';
+          + (cov.closable === false ? ', without a close button.' : '. Use the dismiss action, then re-observe and retry with a fresh ref.');
       } else if (cov.kind === 'fixed') {
         hint = ' That is fixed or sticky page furniture, and it stays put when the page scrolls.'
           + (cov.scrolled ? ' I scrolled ' + Math.abs(cov.scrolled) + 'px to get out from under it and it still covers every point of the target.' : ' The page cannot scroll far enough to clear it.')
@@ -1182,32 +1538,40 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
         covering: cov.covering,
         suggestedAction: cov.dismissible ? 'dismiss' : 'observe',
         coverageKind: cov.kind,
+        closable: cov.closable,
+        shade: !!cov.shade,
         error: 'Target is covered by: ' + cov.covering + '.' + hint,
       };
     }
-    const r = this.absRect(el);
     const link = el.closest ? el.closest('a[href]') : null;
     const href = link && link.href && !String(link.href).startsWith('javascript:') ? String(link.href) : undefined;
-    // coverageCheck works in the element's own document; absRect is in top
-    // viewport coordinates. Carry the frame offset across so the real mouse
-    // event lands on the point that was actually hit-tested.
-    const local = el.getBoundingClientRect();
-    const offsetX = r.left - local.left;
-    const offsetY = r.top - local.top;
-    const pointX = cov.x != null ? cov.x + offsetX : r.left + r.width / 2;
-    const pointY = cov.y != null ? cov.y + offsetY : r.top + r.height / 2;
+    // coverageCheck works in the element's own document, the mouse in the top
+    // window: the real press must land on the very point that was tested.
+    const own = el.getBoundingClientRect(), at = tauPlaceOf(el);
+    const pointX = at.x + (cov.x != null ? cov.x : own.left + own.width / 2) * at.kx;
+    const pointY = at.y + (cov.y != null ? cov.y : own.top + own.height / 2) * at.ky;
     return {
       success: true,
-      x: Math.round(pointX),
-      y: Math.round(pointY),
+      x: Math.round(pointX * 100) / 100,
+      y: Math.round(pointY * 100) / 100,
       href,
       label: this.label(el).slice(0, 120),
       tag: el.tagName.toLowerCase(),
       offCentre: !!cov.offCentre,
+      around: !!cov.viaWrapper,
       scrolled: cov.scrolled || 0,
       recovered: !!cov.recovered,
     };
   },
+  // What the pressed drop-down list offers: the browser draws it outside of the page.
+  choices() {
+    const el = window.__tauPageState.target;
+    const all = el && el.tagName === 'SELECT' ? Array.from(el.options).filter(o => !o.disabled && !o.hidden).map(o => tauCollapse(o.label || o.text)).filter(Boolean) : [];
+    let said = '', n = 0;
+    while (n < all.length && said.length + all[n].length < 600) said += (n ? ' | ' : '') + all[n++];
+    return said && said + (n < all.length ? ' | … (' + (all.length - n) + ' more)' : '');
+  },
+${PAGE_MEANT_JS}
   prepareRef(ref) {
     const got = this.byRef(ref);
     if (got.error === 'none_observed') return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'No observation registry on this page. Run observe first.' };
@@ -1215,42 +1579,93 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     if (got.error === 'stale') return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'Element @' + ref + ' is no longer in the page (DOM changed). Re-observe.' };
     return this.prepareEl(got.el);
   },
-  prepareText(text, nth) {
-    const needle = String(text || '').toLowerCase().trim();
+  prepareText(text, nth, page = document) {
+    const needle = tauPlain(text);
     if (!needle) return { success: false, reason: 'no_match', error: 'Missing text' };
-    const NEG = ['no ', 'not ', 'un', 'dis', "don't ", 'do not ', 'never ', 'nao ', 'não '];
+    const literal = needle.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
+    const edge = '[^\\\\p{L}\\\\p{N}]';
+    const wordRe = new RegExp('(^|' + edge + ')' + literal + '($|' + edge + ')', 'u');
+    const negRe = new RegExp('(^|' + edge + ")(no |not |un|dis|don't |do not |never |nao |n\\u00e3o )" + literal, 'u');
     const NEG_SCORE = 900;
-    const escapeRe = (s) => s.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
-    const wordRe = new RegExp('(^|\\\\W)' + escapeRe(needle) + '($|\\\\W)');
-    const score = (label) => {
-      const l = label.toLowerCase().trim();
-      if (!l.includes(needle)) return 999;
-      for (const neg of NEG) { if (l.includes(neg + needle)) return NEG_SCORE; }
-      if (l === needle) return 0;
-      if (wordRe.test(l)) return 1;
-      return 5;
+    const score = (words) => words === needle ? 0 : negRe.test(words) ? NEG_SCORE : wordRe.test(words) ? 1 : 5;
+    const said = (el) => tauPlain(el.innerText === undefined ? el.textContent : el.innerText);
+    const shown = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && (el.checkVisibility ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : this.visible(el));
     };
-    const selector = 'a,button,[role=button],[role=link],input,textarea,select,[contenteditable="true"],[role=textbox],[tabindex]:not([tabindex="-1"]),span,div,p,li,label';
-    const candidates = this.deepAll(selector)
-      .filter(el => this.visible(el))
-      .filter(el => this.label(el).toLowerCase().includes(needle))
-      .sort((a, b) => {
-        const sa = score(this.label(a));
-        const sb = score(this.label(b));
-        if (sa !== sb) return sa - sb;
-        const ap = a.closest('a,button,[role=button],[role=link]') ? 0 : 1;
-        const bp = b.closest('a,button,[role=button],[role=link]') ? 0 : 1;
-        return ap - bp || this.label(a).length - this.label(b).length;
-      });
-    const raw = candidates[Math.max(0, Number(nth || 1) - 1)];
-    if (!raw) return { success: false, reason: 'no_match', error: 'No visible element contains text: ' + text };
-    if (score(this.label(raw)) >= NEG_SCORE) return { success: false, reason: 'no_match', error: 'Only negated matches found for "' + text + '" (e.g. "' + this.label(raw).slice(0, 60) + '"). Observe and click by ref instead.' };
-    const el = raw.closest('a,button,[role=button],[role=link]') || raw;
-    const prepared = this.prepareEl(el);
-    // How many controls carry this text. One is unambiguous; several mean the
-    // caller is relying on ordering that the page is free to change.
-    prepared.matches = candidates.filter(c => score(this.label(c)) < NEG_SCORE).length;
+    const control = 'a,button,[role=button],[role=link]';
+    const found = [];
+    const add = (el) => {
+      const target = el.closest(control) || el;
+      let one = found.find(known => known.el === target);
+      // The same words may stand on a button and in a sentence: what can be pressed comes first.
+      if (!one) found.push(one = { el: target, score: 99, begins: 1, long: Infinity, plain: this.pressable(el) ? 0 : getComputedStyle(el).cursor === 'pointer' ? 1 : 2 });
+      for (const words of [tauPlain(this.label(el)), said(el)]) {
+        if (!words.includes(needle)) continue;
+        const fits = score(words);
+        one.score = fits === NEG_SCORE || one.score === NEG_SCORE ? NEG_SCORE : Math.min(one.score, fits);
+        if (words.startsWith(needle)) one.begins = 0;
+        one.long = Math.min(one.long, words.length);
+      }
+    };
+    // By name: controls, fields, and whatever else the page has given one, as the cells of a calendar.
+    for (const el of this.deepAll(control + ',input,textarea,select,[contenteditable="true"],[role=textbox],[tabindex]:not([tabindex="-1"]),[aria-label],[aria-labelledby],[title]', page)) {
+      if (tauPlain(this.label(el)).includes(needle) && this.visible(el)) add(el);
+    }
+    // By words on the page: the innermost element that holds them, be it a cell, a heading or a drawing.
+    const dig = (el) => {
+      const inner = Array.from(el.children).filter(child => said(child).includes(needle) && getComputedStyle(child).display !== 'none').filter(dig);
+      if (inner.length) return true;
+      if (!shown(el)) return false;
+      add(el);
+      return true;
+    };
+    for (const root of [page.body].concat(this.deepAll('*', page).map(el => el.shadowRoot))) {
+      for (const top of root ? Array.from(root === page.body ? [root] : root.children) : []) if (said(top).includes(needle)) dig(top);
+    }
+    found.sort((a, b) => a.score - b.score || a.plain - b.plain || a.begins - b.begins || a.long - b.long || (a.el.compareDocumentPosition(b.el) & 4 ? -1 : 1));
+    const best = found[Math.max(0, Number(nth || 1) - 1)];
+    if (!best) {
+      // The list cuts long names.
+      const whole = needle.replace(/ ?(\\u2026|\\.\\.\\.)$/, '');
+      if (whole !== needle) return this.prepareText(whole, nth, page);
+      // Then it may stand in a frame; into those of other sites only the frame action leads.
+      for (const frame of this.deepAll('iframe,frame', page)) {
+        let inner = null;
+        try { inner = this.visible(frame) && frame.contentDocument; } catch (e) {}
+        const got = inner && inner.body && this.prepareText(text, nth, inner);
+        if (got && got.reason !== 'no_match') return got;
+      }
+      return { success: false, reason: 'no_match', error: 'No visible element contains text: ' + text };
+    }
+    if (best.score >= NEG_SCORE) return { success: false, reason: 'no_match', error: 'Only negated matches found for "' + text + '" (e.g. "' + this.label(best.el).slice(0, 60) + '"). Observe and click by ref instead.' };
+    let prepared = this.prepareEl(best.el);
+    const over = prepared.reason === 'element_covered' ? this.cardControl(best.el) : null;
+    if (over) prepared = this.prepareEl(over);
+    // How many fit as well as this one. Several mean the caller is relying on
+    // ordering that the page is free to change.
+    prepared.matches = found.filter(one => one.score === best.score && one.plain === best.plain && one.begins === best.begins).length;
+    prepared.button = this.buttonName(over || best.el);
     return prepared;
+  },
+  pressable(el) {
+    return el.closest('a,button,input,textarea,select,label,summary,[role=button],[role=link],[role=tab],[role=option],[role^=menuitem],[role=treeitem],[role=checkbox],[role=radio],[role=switch],[onclick]');
+  },
+  // What a press there would set off, by its whole name.
+  buttonName(el) {
+    const button = this.pressable(el);
+    return button ? this.label(button).slice(0, 200) : undefined;
+  },
+  // The see-through link or button that lies over a whole card. Whoever presses
+  // the words of the card presses that.
+  cardControl(el) {
+    const r = el.getBoundingClientRect(), top = this.hitScope(el).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const over = top && (top.closest('a[href],button,input,label,[role=button],[role=link],[onclick]') || (getComputedStyle(top).cursor === 'pointer' ? top : null));
+    let card = over;
+    while (card && !card.contains(el)) card = card.parentElement;
+    if (!card || card === over) return null;
+    const all = card.getBoundingClientRect(), part = over.getBoundingClientRect();
+    return part.width * part.height > all.width * all.height / 2 ? over : null;
   },
   // Why an action might have left the page unchanged. Read from the element's
   // own state, so it works for a native <select>, an ARIA toggle, or any
@@ -1291,19 +1706,38 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
       tag: String(el.tagName || '').toLowerCase(),
     };
   },
-  labelAt(x, y) {
-    let el = document.elementFromPoint(Number(x), Number(y));
-    let guard = 0;
-    while (el && el.shadowRoot && guard++ < 8) {
-      const inner = el.shadowRoot.elementFromPoint(Number(x), Number(y));
+  // What lies on top there, inside web components and frames of the same site as well.
+  elementAt(x, y) {
+    let el = null, scope = document, at = { x: 0, y: 0, kx: 1, ky: 1 };
+    for (let guard = 0; guard < 10; guard++) {
+      const inner = scope.elementFromPoint((x - at.x) / at.kx, (y - at.y) / at.ky);
       if (!inner || inner === el) break;
       el = inner;
+      if (el.shadowRoot) { scope = el.shadowRoot; continue; }
+      let page = null;
+      try { page = /^I?FRAME$/.test(el.tagName) && el.contentDocument; } catch (e) {}
+      if (!page) break;
+      at = tauFramePlace(el, at);
+      scope = page;
     }
+    return el;
+  },
+  labelAt(x, y) {
+    const el = this.elementAt(x, y);
     if (!el) return { found: false };
-    return { found: true, label: this.label(el).slice(0, 120), tag: el.tagName.toLowerCase() };
+    return { found: true, label: this.label(el).slice(0, 120), tag: el.tagName.toLowerCase(), button: this.buttonName(el) };
+  },
+  // The buttons a held mouse would press on its way: those it goes down on and
+  // comes up on again.
+  pressedBetween(ends) {
+    return ends.flatMap(([from, to]) => {
+      const a = this.elementAt(from.x, from.y), b = this.elementAt(to.x, to.y);
+      const button = a && b && this.pressable(a);
+      return button && button === this.pressable(b) ? [this.buttonName(a)] : [];
+    });
   },
   fallbackClickRef(ref) {
-    const got = this.byRef(ref);
+    const got = ref == null ? { el: window.__tauPageState.target } : this.byRef(ref);
     if (!got.el) return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'Ref @' + ref + ' cannot be resolved.' };
     this.fireClick(got.el);
     return { success: true, info: { synthetic: true } };
@@ -1315,28 +1749,11 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
   },
   editableTarget(el) {
     if (!el) return null;
+    if (/^I?FRAME$/.test(el.tagName)) { try { const page = el.contentDocument.body; return page.isContentEditable ? page : null; } catch (e) { return null; } }
     if (el.matches && (el.matches('input,textarea,select,[contenteditable="true"],[role=textbox]') || el.isContentEditable)) return el;
     return el.closest && el.closest('input,textarea,select,[contenteditable="true"],[role=textbox]');
   },
-  insertText(el, value, replace) {
-    if (el.isContentEditable || el.getAttribute('role') === 'textbox') {
-      el.focus();
-      if (replace) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const sel = getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: value, inputType: replace ? 'insertReplacementText' : 'insertText' }));
-      if (!document.execCommand('insertText', false, value)) {
-        if (replace) el.textContent = value;
-        else el.textContent = (el.textContent || '') + value;
-      }
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: value, inputType: replace ? 'insertReplacementText' : 'insertText' }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      return;
-    }
+  insertText(el, value) {
     // React/Vue controlled inputs: set through the prototype setter and emit a
     // representative key/input/change sequence so the framework registers it.
     const setter = Object.getOwnPropertyDescriptor(el.constructor.prototype, 'value')?.set;
@@ -1355,23 +1772,56 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     const got = this.byRef(ref);
     if (got.error === 'none_observed' || got.error === 'no_such_ref') return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'No element with ref @' + ref + ' in the last observation. Re-observe.' };
     if (got.error === 'stale') return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'Element @' + ref + ' is no longer in the page. Re-observe.' };
-    const el = this.editableTarget(got.el) || got.el;
+    let el = this.editableTarget(got.el) || got.el;
+    // A wrapper that only calls itself a text box holds the real one.
+    if (!('value' in el) && !el.isContentEditable && !el.editContext) el = el.querySelector('input:not([type=hidden]),textarea,[contenteditable="true"]') || el;
     if (el.tagName === 'SELECT') return this.selectOption(el, value, ref);
     if (!this.editableTarget(el)) return { success: false, reason: 'not_editable', error: 'Element @' + ref + ' (' + el.tagName.toLowerCase() + ' "' + this.label(el).slice(0, 40) + '") is not an editable field.' };
     this.scrollTo(el);
+    const before = this.deepActive();
     el.focus();
+    // A rich text box keeps its own copy of the text, and code editors show
+    // theirs elsewhere: what a script puts in arrives twice, in part or not at
+    // all. They get it like from a person, by the keyboard.
+    // The same for a text that is longer than the box: a code shared by six of
+    // them, or more than the field allows.
+    window.__tauPageState.held = tauCollapse(this.fieldValue(el));
+    const room = this.shareOf(el) || (el.maxLength > 0 ? el.maxLength : 0);
+    if (el.isContentEditable || tauHelperBox(el) || !('value' in el) || (room && String(value ?? '').length > room)) {
+      // The keys go where the focus is, and that must not be some other field.
+      const holds = this.deepActive();
+      if (!holds || (holds === before && !this.composedContains(el, holds))) return { success: false, reason: 'not_editable', error: 'Element @' + ref + ' ("' + this.label(el).slice(0, 40) + '") does not take the keyboard. Click it and observe, the real field may open then.' };
+      return { success: true, info: { ref: Number(ref), tag: el.tagName.toLowerCase(), byHand: true, terminal: tauHelperBox(el) && /\\bx?term(inal)?\\b/i.test(el.className + ' ' + this.label(el)) } };
+    }
     const want = String(value ?? '');
-    this.insertText(el, want, true);
+    this.insertText(el, want);
     const gotValue = this.fieldValue(el);
+    const format = { date: '2026-12-31', time: '23:59', month: '2026-12', week: '2026-W52', 'datetime-local': '2026-12-31T23:59', number: '12.5', color: '#ff8800' }[String(el.type || '').toLowerCase()];
+    if (want && !gotValue && format) return { success: false, reason: 'not_editable', error: 'Field @' + ref + ' is a ' + el.type + ' field and refused "' + want.slice(0, 40) + '". It takes this form: ' + format + '.' };
     if (want && !gotValue) return { success: false, reason: 'not_editable', error: 'Field @' + ref + ' stayed empty — it did not accept the text (disabled or custom widget). Try clicking it first, or use a different element.' };
-    return { success: true, info: { ref: Number(ref), tag: el.tagName.toLowerCase(), valueLength: gotValue.length, verified: gotValue === want } };
+    const secret = String(el.type || '').toLowerCase() === 'password';
+    return { success: true, info: { ref: Number(ref), tag: el.tagName.toLowerCase(), valueLength: gotValue.length, verified: gotValue === want, now: gotValue === want || secret ? undefined : gotValue.slice(0, 80), late: this.answersLate(el) } };
+  },
+  // What is wrong with a box filled by the keyboard, if anything.
+  filledWrong(ref, value) {
+    // A box may only stand for the real field, and open it when it gets the focus.
+    const own = this.fieldOf(ref), el = this.editableTarget(this.deepActive()) || own;
+    if (!el || !el.isConnected) return null;
+    if (el.type === 'password') return el.value.length === String(value).length ? null : { say: 'The field took ' + el.value.length + ' of ' + String(value).length + ' characters.' };
+    const want = tauCollapse(value), helper = tauHelperBox(el), now = tauCollapse(helper ? (tauDrawnLabel(el) || el).innerText : this.fieldValue(el));
+    // An editor shows only the lines that fit, with its line numbers.
+    if (helper) return !want || String(value).split('\\n').some(line => tauCollapse(line) && now.includes(tauCollapse(line))) ? null : { say: 'The editor does not show this text. Check it with a screenshot.' };
+    if (now === want) return null;
+    if (this.shareOf(el) && this.deepAll('input').map(one => one.type === el.type ? one.value : '').join('').includes(want.replace(/ /g, ''))) return null;
+    if (el === own && now === window.__tauPageState.held) return { failed: true, say: 'Field @' + ref + ' kept its old text. It is not a box that takes text by itself: click it and observe, the real field may open then.' };
+    return { say: 'The field now reads "' + now.slice(0, 80) + '", not exactly what was asked.' };
   },
   selectOption(el, value, ref) {
-    const want = String(value ?? '').toLowerCase().trim();
+    const want = tauPlain(value);
     const options = Array.from(el.options || []);
-    const match = options.find(o => o.value.toLowerCase() === want)
-      || options.find(o => (o.label || o.text || '').toLowerCase().trim() === want)
-      || options.find(o => (o.label || o.text || '').toLowerCase().includes(want));
+    const match = options.find(o => tauPlain(o.value) === want)
+      || options.find(o => tauPlain(o.label || o.text) === want)
+      || (want && options.find(o => tauPlain(o.label || o.text).includes(want)));
     if (!match) return { success: false, reason: 'no_match', error: 'No option matching "' + value + '" in select @' + ref + '. Options: ' + options.slice(0, 20).map(o => o.label || o.text || o.value).join(' | ').slice(0, 300) };
     const setter = Object.getOwnPropertyDescriptor(el.constructor.prototype, 'value')?.set;
     if (setter) setter.call(el, match.value); else el.value = match.value;
@@ -1379,16 +1829,11 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return { success: true, info: { ref: Number(ref), tag: 'select', selected: match.label || match.text || match.value } };
   },
-  focusedInfo() {
-    if (!document.hasFocus()) return { editable: false };
-    const el = this.editableTarget(this.deepActive());
-    if (!el) return { editable: false };
-    return { editable: true, tag: el.tagName.toLowerCase(), label: this.label(el).slice(0, 80), valueBefore: this.fieldValue(el).length };
-  },
   verifyTyped() {
     const el = this.editableTarget(this.deepActive());
-    if (!el) return { length: 0 };
-    return { length: this.fieldValue(el).length };
+    const arrived = tauWatch.seen > tauWatch.at;
+    if (!el) return { length: 0, arrived: arrived };
+    return { length: this.fieldValue(el).length, arrived: arrived };
   },
   focusedFieldMetadata() {
     if (!document.hasFocus()) return { sensitive: true };
@@ -1402,37 +1847,54 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     if (!el) return { sensitive: true };
     return { type: String(el.type || '').toLowerCase(), name: [el.getAttribute('name'),el.id].filter(Boolean).join(' '), autocomplete: el.getAttribute('autocomplete') || '', aria: el.getAttribute('aria-label') || '', text: tauFieldName(el).slice(0,120), placeholder: el.getAttribute('placeholder') || '' };
   },
-  scrollPage(direction, amount) {
-    const n = Number(amount || 650);
-    const doc = document.documentElement;
-    if (direction === 'left' || direction === 'right') {
-      window.scrollBy({ left: direction === 'left' ? -n : n, behavior: 'instant' });
-    } else {
-      const map = { up: -n, down: n, top: -doc.scrollHeight, bottom: doc.scrollHeight };
-      window.scrollBy({ top: map[direction] ?? n, behavior: 'instant' });
-    }
-    return { success: true, info: { direction, y: Math.round(window.scrollY), maxY: Math.max(0, Math.round(doc.scrollHeight - innerHeight)) } };
-  },
   scrollToRef(ref) {
     const got = this.byRef(ref);
     if (got.error) return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'Element @' + ref + ' cannot be resolved (DOM changed). Re-observe.' };
-    this.scrollTo(got.el);
+    this.scrollTo(got.el, true);
     return { success: true, info: { scrolledTo: this.label(got.el).slice(0, 60) || got.el.tagName.toLowerCase(), y: Math.round(window.scrollY) } };
   },
   // Viewport rect (with a small margin) of @ref for an element screenshot.
   rectOfRef(ref) {
     const got = this.byRef(ref);
     if (got.error) return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'Element @' + ref + ' cannot be resolved (DOM changed). Re-observe.' };
-    this.scrollTo(got.el);
-    const r = this.absRect(got.el);
+    this.scrollTo(got.el, true);
+    const r = this.absRect(tauDrawnLabel(got.el) || got.el);
     return { success: true, info: { x: Math.max(0, Math.round(r.left) - 4), y: Math.max(0, Math.round(r.top) - 4), w: Math.min(Math.round(r.width) + 8, innerWidth), h: Math.min(Math.round(r.height) + 8, innerHeight) } };
   },
   // Rect of @ref WITHOUT scrolling it into view (drag targets: scrolling the
   // target would move the just-centered source).
+  middleOf(el) {
+    const r = this.absRect(tauDrawnLabel(el) || el);
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  },
+  // What is in the window together with the place it goes to stays where it is:
+  // scrolling it into better view would move that place out. 'goal' is a ref or a spot.
+  // What the window shows of the page. Zoomed with two fingers, that is only a part of it.
+  shownPart() {
+    const v = window.visualViewport;
+    return v && v.scale > 1.01 ? [v.offsetLeft, v.offsetTop, v.offsetLeft + v.width, v.offsetTop + v.height] : [0, 0, innerWidth, innerHeight];
+  },
+  prepareDrag(ref, goal) {
+    const held = this.byRef(ref).el, to = typeof goal === 'number' ? this.byRef(goal).el : null, end = to ? this.middleOf(to) : goal;
+    const [left, top, right, bottom] = this.shownPart();
+    const seen = at => at.length === 2 && at[0] > left && at[1] > top && at[0] < right && at[1] < bottom;
+    if (held && Array.isArray(end) && seen(end) && seen(this.middleOf(held))) window.__tauPageState.stays = held;
+    try { return this.prepareRef(ref); } finally { window.__tauPageState.stays = null; }
+  },
+  // Too far apart for one window: while the thing is held, the page brings the place it goes to.
+  async bringGoal(goal) {
+    const el = typeof goal === 'number' ? this.byRef(goal).el : null, x = scrollX, y = scrollY;
+    if (el) this.scrollTo(el, true);
+    else if (Array.isArray(goal)) window.scrollBy({ left: goal[0] < 0 || goal[0] > innerWidth ? goal[0] - innerWidth / 2 : 0, top: goal[1] < 0 || goal[1] > innerHeight ? goal[1] - innerHeight / 2 : 0, behavior: 'instant' });
+    await this.frameTick();
+    if (el) await this.steady(el);
+    const at = el ? this.middleOf(el) : Array.isArray(goal) ? [goal[0] - scrollX + x, goal[1] - scrollY + y] : null;
+    return at && { x: Math.round(at[0]), y: Math.round(at[1]), shown: this.shownPart() };
+  },
   rectOfRefNoScroll(ref) {
     const got = this.byRef(ref);
     if (got.error) return { success: false, reason: 'stale_ref', staleKind: this.staleKind(got), error: 'Element @' + ref + ' cannot be resolved (DOM changed). Re-observe.' };
-    const r = this.absRect(got.el);
+    const r = this.absRect(tauDrawnLabel(got.el) || got.el);
     return { success: true, info: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) } };
   },
   // Closes the topmost modal/dialog/drawer/popup. Finds the highest-stacked
@@ -1519,6 +1981,19 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     }
     return closer;
   },
+  // Whether one of the open layers can simply be closed. If not, they are kept in mind: they want an answer.
+  closable(layers) {
+    const can = layers.some(layer => this.closeControl(layer));
+    window.__tauPageState.unclosed = can ? [] : layers;
+    return can;
+  },
+  // The layers that nothing closes: is one still open, and which of the listed controls does it hold?
+  unclosedLayer() {
+    const state = window.__tauRefState, known = window.__tauPageState.unclosed || [];
+    const open = this.overlayCandidates().filter(layer => known.includes(layer));
+    const held = layer => ((state && state.lastObservedIds) || []).filter(id => this.composedContains(layer, state.idToElement.get(id)));
+    return { open: open.length > 0, ids: open.map(held).find(ids => ids.length) || [] };
+  },
   dismissTopOverlay() {
     const containers = this.overlayCandidates();
     if (containers.length === 0) return { success: false, reason: 'no_overlay', error: 'No modal/overlay is currently open.' };
@@ -1529,6 +2004,7 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
       this.fireClick(closer);
       return { success: true, info: { closed: String(label).slice(0, 40), overlay: this.describeEl(top).slice(0, 100) } };
     }
+    this.closable(containers);
     return { success: false, reason: 'no_close_button', error: 'Found an overlay but no obvious close control. Try the Escape key (press Escape), or click its close control by ref after observing.' };
   },
   // Waits until a CSS selector or a text substring appears (or, with gone=true,
@@ -1546,9 +2022,13 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
         return { met: gone ? !present : present };
       }
       if (text) {
-        const needle = String(text).toLowerCase();
-        let has = ((document.body && document.body.innerText) || '').toLowerCase().includes(needle);
-        if (!has) has = this.shadowText().toLowerCase().includes(needle);
+        // A line break or an unbreakable space, as in most prices, reads like any other space.
+        const needle = tauPlain(text);
+        const holds = words => tauPlain(words).includes(needle);
+        const has = holds(document.body && document.body.innerText) || holds(this.shadowText())
+          // On screen as well: what a field holds, and the frames of this site.
+          || this.deepAll('input,textarea,select').some(field => this.visible(field) && holds(tauShownValue(field)))
+          || this.deepAll('iframe,frame').some(frame => { try { return this.visible(frame) && holds(frame.contentDocument.body.innerText); } catch (e) { return false; } });
         return { met: gone ? !has : has };
       }
       return { bad: 'Nothing to wait for: give a selector or a text.' };
@@ -1622,7 +2102,7 @@ window.__tauPageTools = Object.assign(window.__tauPageTools || {}, {
     ids.forEach(id => {
       const el = state.idToElement.get(id);
       if (!el || !this.liveInTopTree(el)) return;
-      const r = this.absRect(el);
+      const r = this.absRect(tauDrawnLabel(el) || el);
       if (r.width < 2 || r.height < 2) return;
       if (r.top > innerHeight || r.left > innerWidth || r.top + r.height < 0 || r.left + r.width < 0) return;
       const box = document.createElement('div');
@@ -1651,6 +2131,27 @@ ${READ_HELPERS_JS}
   // that ended the previous page) the read continues from wherever that text
   // is now, so content that moved in between is neither repeated nor skipped.
   readPage(selector, offset, maxChars, anchor) {
+    const seenLinks = new Set();
+    // Click-tracking parameters say where a click came from, never what opens.
+    const TRACKING = /^(utm_\\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|twclid|ttclid|igshid|mc_[ce]id|_ga|_gl|_hs\\w+)$/i;
+    // Without these a link no longer opens.
+    const NEEDED = /token|signature|credential|secret|hmac|jwt|expires|(api|auth|access)[-_]?key|(^|[-_.])(sig|sign|hash|auth|key|policy)([-_.]|$)/i;
+    const leadsOn = (value) => /^(https?:)?[/]/i.test(value);
+    const wholeLink = (href) => {
+      try {
+        const url = new URL(href, location.href);
+        for (const key of Array.from(url.searchParams.keys())) if (TRACKING.test(key)) url.searchParams.delete(key);
+        const parts = Array.from(url.searchParams.entries()).sort((a, b) => b[1].length - a[1].length);
+        const most = parts.some(([, value]) => leadsOn(value)) ? 600 : 200;
+        const isFile = /[.][a-z0-9]{2,5}$/i.test(url.pathname) && !/[.]([a-z]?html?|php|aspx?|jsp|cgi)$/i.test(url.pathname);
+        if (url.href.length > most && !isFile && !parts.some(([key]) => NEEDED.test(key))) {
+          // Whole parameters go, the longest first, but never the address that the link leads on to.
+          for (const [key, value] of parts) if (leadsOn(value)) url.searchParams.set(key, wholeLink(value));
+          for (const [key, value] of parts) { if (url.href.length <= 200 || value.length < 24) break; if (!leadsOn(value)) url.searchParams.delete(key); }
+        }
+        return /^[/](?![/])/.test(href) ? url.pathname + url.search + url.hash : url.href;
+      } catch (e) { return href; }
+    };
     let root = null;
     if (selector) {
       try { root = document.querySelector(selector); } catch (e) { return { success: false, error: 'Invalid selector: ' + selector }; }
@@ -1679,7 +2180,22 @@ ${READ_HELPERS_JS}
     const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
     const hidden = (el) => {
       try {
-        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return true;
+        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') {
+          // Screen readers skip it, people do not: a price is often painted
+          // here and spoken elsewhere. Kept unless it is an icon or repeats
+          // the spoken copy beside it.
+          const words = tauLetters(tauWords(el.innerText || ''));
+          if (!words) return true;
+          const r = el.getBoundingClientRect();
+          if (r.width < 3 || r.height < 5) return true;
+          if (words.length < 3 && !/\\p{N}/u.test(words)) return true;
+          let beside = '';
+          const parent = el.parentElement;
+          if (parent) for (const other of parent.children) if (other !== el && other.getAttribute('aria-hidden') !== 'true') beside += ' ' + (other.textContent || '');
+          if (parent && parent.getAttribute('aria-label')) beside += ' ' + parent.getAttribute('aria-label');
+          if (beside && tauLetters(tauWords(beside)).indexOf(words) >= 0) return true;
+          return false;
+        }
         if (el.getClientRects().length > 0 || el.tagName === 'HTML' || el.tagName === 'BODY') return false;
         // display:contents draws no box of its own while its children still
         // render; every <slot> works this way.
@@ -1711,14 +2227,31 @@ ${READ_HELPERS_JS}
         const label = clean(inline(node));
         let href = '';
         try { href = String(node.href || ''); } catch (e) {}
-        if (label && /^https?:/.test(href) && href !== label && label.length < 120) return '[' + label + '](' + href.slice(0, 200) + ')';
-        return label;
+        if (!label || !/^https?:/.test(href) || href === label) return label;
+        // The same target twice in one card (picture, title, price) is given once.
+        const short = wholeLink(href);
+        if (seenLinks.has(short)) return label;
+        seenLinks.add(short);
+        return '[' + label + '](' + short + ')';
       }
       return inline(node);
     };
+    // Boxes side by side read as separate words, also without a space in the
+    // page's source: "4.5" and "(1,204)" are two facts, not "4.5(1,204)".
+    const boxed = (node) => {
+      if (node.nodeType !== 1 || node.tagName === 'BR') return false;
+      try {
+        const style = getComputedStyle(node);
+        return !/^(inline|contents|)$/.test(style.display) || parseFloat(style.marginLeft) > 2 || parseFloat(style.marginRight) > 2;
+      } catch (e) { return false; }
+    };
+    const word = (node) => {
+      const piece = inlineNode(node);
+      return piece && boxed(node) ? ' ' + piece + ' ' : piece;
+    };
     const inline = (el) => {
       let out = '';
-      for (const node of kids(el)) out += inlineNode(node);
+      for (const node of kids(el)) out += word(node);
       return out;
     };
     const serialize = (el, depth) => {
@@ -1750,10 +2283,8 @@ ${READ_HELPERS_JS}
       if (t === 'IMG') { const alt = clean(el.getAttribute('alt')); if (alt) push('\\n[image: ' + alt + ']\\n'); return; }
       if (t === 'TABLE') {
         const rows = el.querySelectorAll('tr');
-        let i = 0;
         for (const row of rows) {
-          if (len >= want) { stopped = true; push('\\n(...more rows)'); break; }
-          if (i++ >= 40) { push('\\n(...more rows)'); break; }
+          if (len >= want) { stopped = true; break; }
           const cells = Array.from(row.querySelectorAll('th,td')).map(c => clean(inline(c)));
           if (cells.some(Boolean)) push('\\n| ' + cells.join(' | ') + ' |');
         }
@@ -1774,7 +2305,7 @@ ${READ_HELPERS_JS}
         // A shadow host or a slot is read as a block, so the structure inside
         // a web component (headings, paragraphs, lists) survives.
         if (BLOCKS[node.tagName] || node.shadowRoot || node.tagName === 'SLOT') { flush(); serialize(node, depth + 1); }
-        else buf += inlineNode(node);
+        else buf += word(node);
       }
       flush();
     };
@@ -2010,7 +2541,7 @@ export function prunePayloadElements(
 
   // A picked element never folds into a run: the user pointed at that one.
   const sig = (e: InteractiveElement) =>
-    `${e.tag}|${e.role || ""}|${(e.text || "").toLowerCase()}${e.picked ? "|picked" : ""}`;
+    `${e.tag}|${e.role || ""}|${(e.text || e.icon || (e.tag === "a" && e.href) || "").toLowerCase()}|${e.row ?? ""}${e.picked ? "|picked" : ""}`;
   const out: InteractiveElement[] = [];
   for (let i = 0; i < dedup.length; ) {
     let j = i + 1;
@@ -2027,6 +2558,9 @@ export function prunePayloadElements(
   }
   return out;
 }
+
+/** A page with fewer controls than this has not much else to show. */
+const SMALL_PAGE = 15;
 
 /**
  * Detects pages where the agent should stop and ask the user to intervene
@@ -2047,8 +2581,16 @@ export function detectBlocker(
     .toLowerCase();
 
   const CAPTCHA =
-    /\b(captcha|recaptcha|hcaptcha|not\s*a\s*robot|verify\s*you\s*are\s*human|prove\s*you'?re\s*human|verify\s*you'?re\s*human|checking\s*your\s*browser|are\s*you\s*a\s*robot|unusual\s*traffic|security\s*check)\b/i;
-  if (CAPTCHA.test(page)) {
+    /\b(captcha|recaptcha|hcaptcha|not\s*a\s*robot|verify(?:ing)?\s*you\s*are\s*human|confirm\s*you\s*are\s*(?:a\s*)?human|prove\s*you'?re\s*human|verify\s*you'?re\s*human|checking\s*your\s*browser|are\s*you\s*a\s*robot|unusual\s*traffic|security\s*check)\b/i;
+  if (observation.humanCheck && observation.interactive_elements.length >= SMALL_PAGE) {
+    return {
+      kind: "captcha",
+      hint: "A human check (captcha) is on this page. Only the user can pass it: when the task needs it, ask them to do it in the browser window.",
+    };
+  }
+  // On a page with much else, these words are its subject or the small print
+  // under a form, not a wall.
+  if (observation.humanCheck || (observation.interactive_elements.length < SMALL_PAGE && CAPTCHA.test(page.replace(/protected\s+by\s+\w*captcha/g, " ")))) {
     return {
       kind: "captcha",
       hint: "This page is showing a human-verification challenge. Ask the user to solve it manually in the browser window, then continue.",
