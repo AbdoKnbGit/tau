@@ -1967,7 +1967,9 @@ function PromptInput({
     // guard, Escape inside a dialog leaks to the double-press message-selector.
     // The task list (showBashesDialog) also renders in the prompt's place: an
     // Esc there must not also count toward the empty prompt's Esc Esc (/rewind).
-    if (showTeamsDialog || showQuickOpen || showGlobalSearch || showHistoryPicker || showBashesDialog) {
+    // A command opened while Tau works (/diff, /tasks) keeps the prompt mounted
+    // behind it: its Esc must not reach the prompt or the queued messages either.
+    if (showTeamsDialog || showQuickOpen || showGlobalSearch || showHistoryPicker || showBashesDialog || isLocalJSXCommandActive) {
       return;
     }
 

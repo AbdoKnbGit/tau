@@ -77,17 +77,13 @@ export type TasksDialogChangesTarget = {
   view: 'changes';
 };
 
-// Finished agents listed after the running tasks, newest first.
-const MAX_FINISHED_AGENTS = 10;
-
 /**
  * The agents this conversation started that are no longer running, newest
  * first: finished ones still registered, then the ones the registry let go
  * (read back from the conversation's Agent results).
  */
-function getFinishedAgents(tasks: Record<string, TaskState>, conversationAgents: readonly ConversationAgent[], limit = MAX_FINISHED_AGENTS): {
+function getFinishedAgents(tasks: Record<string, TaskState>, conversationAgents: readonly ConversationAgent[]): {
   items: ListItem[];
-  more: number;
   released: Map<string, ConversationAgent>;
 } {
   const released = new Map<string, ConversationAgent>();
@@ -98,7 +94,7 @@ function getFinishedAgents(tasks: Record<string, TaskState>, conversationAgents:
     finished.push(finishedAgentTaskState(agent));
   }
   finished.sort((a, b) => b.startTime - a.startTime);
-  const items = finished.slice(0, limit).map((task): ListItem => ({
+  const items = finished.map((task): ListItem => ({
     id: task.id,
     type: 'local_agent',
     label: task.description,
@@ -107,7 +103,6 @@ function getFinishedAgents(tasks: Record<string, TaskState>, conversationAgents:
   }));
   return {
     items,
-    more: Math.max(0, finished.length - items.length),
     released
   };
 }
@@ -276,7 +271,7 @@ export function BackgroundTasksDialog({
       status: 'running'
     }] : [];
     // Rendered last, after the running tasks.
-    const finished = getFinishedAgents(typedTasks ?? {}, conversationAgents, agentsOnly ? Infinity : MAX_FINISHED_AGENTS);
+    const finished = getFinishedAgents(typedTasks ?? {}, conversationAgents);
     return {
       bashTasks: bash,
       remoteSessions: remote,
@@ -530,6 +525,9 @@ export function BackgroundTasksDialog({
               {runningAgentCount !== 1 ? 'active agents' : 'active agent'}
             </Text>] : [])], index => <Text key={`separator-${index}`}> · </Text>);
   const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...(currentSelection?.type === 'in_process_teammate' && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...(currentSelection?.type === 'local_agent' && (currentSelection.status === 'running' || finishedAgentIds.has(currentSelection.id)) ? [<KeyboardShortcutHint key="open" shortcut="o" action="open" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'dream' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
+  // The running tasks above the finished agents: their lines, and a heading
+  // and a gap for each kind.
+  const rowsAboveFinished = allSelectableItems.length - finishedAgents.items.length + 2 * [teammateTasks, bashTasks, mcpMonitors, remoteSessions, agentTasks, workflowTasks, dreamTasks_0].filter(list => list.length > 0).length;
   const handleCancel = () => onDone(dismissed, {
     display: 'system'
   });
@@ -606,17 +604,35 @@ export function BackgroundTasksDialog({
 
             {finishedAgents.items.length > 0 && <Box flexDirection="column" marginTop={allSelectableItems.length > finishedAgents.items.length ? 1 : 0}>
                 <Text dimColor>
-                  <Text bold>{'  '}Finished agents</Text> ({finishedAgents.items.length + finishedAgents.more})
+                  <Text bold>{'  '}Finished agents</Text> ({finishedAgents.items.length})
                 </Text>
-                <Box flexDirection="column">
-                  {finishedAgents.items.map(item_12 => <Item key={item_12.id} item={item_12} isSelected={item_12.id === currentSelection?.id} />)}
-                </Box>
-                {finishedAgents.more > 0 && <Text dimColor>
-                    {'    '}… {finishedAgents.more} earlier
-                  </Text>}
+                <ItemWindow items={finishedAgents.items} selectedId={currentSelection?.id} rows={Math.max(3, terminalRows - AGENTS_LIST_RESERVED_ROWS - rowsAboveFinished)} />
               </Box>}
           </Box>}
       </Dialog>
+    </Box>;
+}
+/** As many items as fit in `rows`, keeping the selected one in view. */
+function ItemWindow({
+  items,
+  selectedId,
+  rows
+}: {
+  items: ListItem[];
+  selectedId: string | undefined;
+  rows: number;
+}): React.ReactNode {
+  const start = React.useRef(0);
+  const visible = Math.max(1, rows);
+  const selected = items.findIndex(item => item.id === selectedId);
+  let first = Math.min(start.current, Math.max(0, items.length - visible));
+  if (selected >= 0) first = Math.max(Math.min(first, selected), selected - visible + 1);
+  start.current = first;
+  const below = items.length - first - visible;
+  return <Box flexDirection="column">
+      {first > 0 && <Text dimColor>{'    '}↑ {first} more</Text>}
+      {items.slice(first, first + visible).map(item => <Item key={item.id} item={item} isSelected={item.id === selectedId} />)}
+      {below > 0 && <Text dimColor>{'    '}↓ {below} more</Text>}
     </Box>;
 }
 // Rows /children's dialog takes around its list: frame, title, subtitle,
@@ -668,9 +684,11 @@ function AgentsOnlyList({
   first = Math.max(0, first);
   start.current = first;
   const shown = all.slice(first, first + visible);
-  const below = Math.max(0, all.length - first - visible);
+  // The marks count agents, not a heading that scrolled away.
+  const above = count(all.slice(0, first), row => row.kind === 'item');
+  const below = count(all.slice(first + visible), row => row.kind === 'item');
   return <Box flexDirection="column">
-      {first > 0 && <Text dimColor>{'    '}↑ {first} more</Text>}
+      {above > 0 && <Text dimColor>{'    '}↑ {above} more</Text>}
       {shown.map((row, index) => row.kind === 'header' ? <Text key={`header-${first + index}`} dimColor>
             <Text bold>{'  '}{row.text}</Text>
           </Text> : <Item key={row.item.id} item={row.item} isSelected={row.item.id === selectedId} />)}

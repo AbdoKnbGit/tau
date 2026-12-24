@@ -3836,14 +3836,13 @@ export function REPL({
                 priority: 'immediate'
               });
               // In fullscreen the command just showed as a centered modal
-              // pane — the notification above is enough feedback. Adding
-              // "❯ /config" + "⎿ dismissed" to the transcript is clutter
-              // (those messages are type:system subtype:local_command —
-              // user-visible but NOT sent to the model, so skipping them
-              // doesn't change model context). Outside fullscreen the
-              // transcript entry stays so scrollback shows what ran.
+              // pane — the notification above is enough feedback. Outside
+              // fullscreen a line stays so scrollback shows what ran. It is
+              // display-only: a local_command entry would go to the model with
+              // the next request, inside a turn already sent, and the cached
+              // prefix would be lost from there.
               if (!isFullscreenEnvEnabled()) {
-                newMessages.push(createCommandInputMessage(formatCommandInputTags(getCommandName(matchingCommand), commandArgs)), createCommandInputMessage(`<${LOCAL_COMMAND_STDOUT_TAG}>${escapeXml(result)}</${LOCAL_COMMAND_STDOUT_TAG}>`));
+                newMessages.push(createSystemMessage(`/${getCommandName(matchingCommand)}${commandArgs ? ` ${commandArgs}` : ''} · ${result}`, 'suggestion'));
               }
             }
             // Inject meta messages (model-visible, user-hidden) into the transcript
