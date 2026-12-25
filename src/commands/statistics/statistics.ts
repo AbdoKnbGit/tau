@@ -22,6 +22,7 @@ import type {
   FileHistoryState,
 } from '../../utils/fileHistory.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
+import { measuresUsageLast } from '../../utils/measuredUsage.js'
 import {
   getAssistantMessageContentLength,
   getTokenCountFromUsage,
@@ -74,6 +75,9 @@ type SubagentStats = {
 }
 
 const integerFormatter = new Intl.NumberFormat('en-US')
+
+/** Per file. A longer comparison would freeze the terminal, so the file counts as rewritten. */
+const DIFF_TIMEOUT_MS = 200
 
 export const call: LocalCommandCall = async (_args, context) => ({
   type: 'text',
@@ -702,24 +706,18 @@ function collectContextStats(messages: Message[]): {
   currentTokens: number
   growthTokens: number
 } {
-  const seenResponses = new Set<string>()
+  // The first reply's first part can still have no count: a later part has it.
   let firstApiTokens = 0
-
   for (const message of messages) {
-    if (message.type !== 'assistant') continue
     const usage = getTokenUsage(message)
-    if (!usage) continue
-
-    const responseKey = `${message.message.model}:${message.message.id}`
-    if (seenResponses.has(responseKey)) continue
-    seenResponses.add(responseKey)
-
-    if (firstApiTokens === 0) {
-      firstApiTokens = getTokenCountFromUsage(usage)
-    }
+    if (usage) firstApiTokens = getTokenCountFromUsage(usage)
+    if (firstApiTokens > 0) break
   }
 
-  const currentTokens = tokenCountWithEstimation(messages)
+  // A reply may still be streaming while this is on screen.
+  const currentTokens = tokenCountWithEstimation(messages, {
+    skipUnmeasured: measuresUsageLast(getAPIProvider()),
+  })
   return {
     currentTokens,
     growthTokens: currentTokens - firstApiTokens,
@@ -809,7 +807,17 @@ function countChangedLines(
   newContent: string | null,
 ): LineStats {
   const stats: LineStats = { added: 0, updated: 0, deleted: 0 }
-  const changes = diffLines(oldContent ?? '', newContent ?? '')
+  const changes = diffLines(oldContent ?? '', newContent ?? '', {
+    timeout: DIFF_TIMEOUT_MS,
+  })
+  if (!changes) {
+    const removedLines = countLines(oldContent ?? '')
+    const addedLines = countLines(newContent ?? '')
+    stats.updated = Math.min(removedLines, addedLines)
+    stats.deleted = removedLines - stats.updated
+    stats.added = addedLines - stats.updated
+    return stats
+  }
 
   for (let i = 0; i < changes.length; i++) {
     const change = changes[i]!

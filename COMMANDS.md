@@ -66,8 +66,11 @@ List the files Tau counts as read in this session: files the model opened, @-men
 **`/usage`**
 Show provider usage live as you work.
 
+**`/context`**
+Show what fills the context window: system prompt, tools, skills, memory files and messages, each with its share. It opens in a window, also while Tau is working. `r` counts again and Esc closes it. The report is not added to the conversation.
+
 **`/statistics`**
-Show activity and tool-call details for the current session. With Ollama or LM Studio models it also shows their generation speed and how long the first token took.
+Show activity and tool-call details for the current session. With Ollama or LM Studio models it also shows their generation speed and how long the first token took. It opens in the same kind of window as `/context`, with the same keys.
 
 **`/report`**
 Write a readable report of the session as Markdown, PDF or HTML.

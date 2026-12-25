@@ -126,7 +126,7 @@ export function SkillsMenu(t0) {
     }
     let t5;
     if ($[8] !== handleCancel) {
-      t5 = <Dialog title="Skills" subtitle="No skills found" onCancel={handleCancel} hideInputGuide={true}>{t3}{t4}</Dialog>;
+      t5 = <Dialog title="Skills" subtitle="No skills found" onCancel={handleCancel} closeOnInterrupt={true} hideInputGuide={true}>{t3}{t4}</Dialog>;
       $[8] = handleCancel;
       $[9] = t5;
     } else {
@@ -223,7 +223,7 @@ export function SkillsMenu(t0) {
   }
   let t14;
   if ($[31] !== handleCancel || $[32] !== t12 || $[33] !== t6) {
-    t14 = <Dialog title="Skills" subtitle={t6} onCancel={handleCancel} hideInputGuide={true}>{t12}{t13}</Dialog>;
+    t14 = <Dialog title="Skills" subtitle={t6} onCancel={handleCancel} closeOnInterrupt={true} hideInputGuide={true}>{t12}{t13}</Dialog>;
     $[31] = handleCancel;
     $[32] = t12;
     $[33] = t6;

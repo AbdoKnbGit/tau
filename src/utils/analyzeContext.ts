@@ -55,6 +55,7 @@ import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
 import { errorMessage, toError } from './errors.js'
 import { logError } from './log.js'
+import { measuresUsageLast } from './measuredUsage.js'
 import { normalizeMessagesForAPI } from './messages.js'
 import { getRuntimeMainLoopModel } from './model/model.js'
 import { getAPIProvider, isThirdPartyProvider } from './model/providers.js'
@@ -1034,6 +1035,138 @@ export async function measureContextBaseline(
   }
 }
 
+/**
+ * The colored grid for a terminal of this width. Apart from the counting, so a
+ * window can redraw it on a resize without counting again.
+ */
+export function buildContextGrid(
+  categories: readonly ContextCategory[],
+  contextWindow: number,
+  terminalWidth?: number,
+): GridSquare[][] {
+  // For narrow screens (< 80 cols), use 5x5 for 200k models, 5x10 for 1M+ models
+  // For normal screens, use 10x10 for 200k models, 20x10 for 1M+ models
+  const isNarrowScreen = terminalWidth && terminalWidth < 80
+  const GRID_WIDTH =
+    contextWindow >= 1000000
+      ? isNarrowScreen
+        ? 5
+        : 20
+      : isNarrowScreen
+        ? 5
+        : 10
+  const GRID_HEIGHT = contextWindow >= 1000000 ? 10 : isNarrowScreen ? 5 : 10
+  const TOTAL_SQUARES = GRID_WIDTH * GRID_HEIGHT
+
+  // Filter out deferred categories - they don't take up actual context space
+  // (e.g., MCP tools when tool search is enabled)
+  const nonDeferredCats = categories.filter(cat => !cat.isDeferred)
+
+  // Calculate squares per category (use rawEffectiveMax for visualization to show full context)
+  const categorySquares = nonDeferredCats.map(cat => ({
+    ...cat,
+    squares:
+      cat.name === 'Free space'
+        ? Math.round((cat.tokens / contextWindow) * TOTAL_SQUARES)
+        : Math.max(1, Math.round((cat.tokens / contextWindow) * TOTAL_SQUARES)),
+    percentageOfTotal: Math.round((cat.tokens / contextWindow) * 100),
+  }))
+
+  // Helper function to create grid squares for a category
+  function createCategorySquares(
+    category: (typeof categorySquares)[0],
+  ): GridSquare[] {
+    const squares: GridSquare[] = []
+    const exactSquares = (category.tokens / contextWindow) * TOTAL_SQUARES
+    const wholeSquares = Math.floor(exactSquares)
+    const fractionalPart = exactSquares - wholeSquares
+
+    for (let i = 0; i < category.squares; i++) {
+      // Determine fullness: full squares get 1.0, partial square gets fractional amount
+      let squareFullness = 1.0
+      if (i === wholeSquares && fractionalPart > 0) {
+        // This is the partial square
+        squareFullness = fractionalPart
+      }
+
+      squares.push({
+        color: category.color,
+        isFilled: true,
+        categoryName: category.name,
+        tokens: category.tokens,
+        percentage: category.percentageOfTotal,
+        squareFullness,
+      })
+    }
+
+    return squares
+  }
+
+  // Build the grid as an array of squares with full metadata
+  const gridSquares: GridSquare[] = []
+
+  // Separate reserved category for end placement (either autocompact or manual compact buffer)
+  const reservedCategory = categorySquares.find(
+    cat =>
+      cat.name === RESERVED_CATEGORY_NAME ||
+      cat.name === MANUAL_COMPACT_BUFFER_NAME,
+  )
+  const nonReservedCategories = categorySquares.filter(
+    cat =>
+      cat.name !== RESERVED_CATEGORY_NAME &&
+      cat.name !== MANUAL_COMPACT_BUFFER_NAME &&
+      cat.name !== 'Free space',
+  )
+
+  // Add all non-reserved, non-free-space squares first
+  for (const cat of nonReservedCategories) {
+    const squares = createCategorySquares(cat)
+    for (const square of squares) {
+      if (gridSquares.length < TOTAL_SQUARES) {
+        gridSquares.push(square)
+      }
+    }
+  }
+
+  // Calculate how many squares are needed for reserved
+  const reservedSquareCount = reservedCategory ? reservedCategory.squares : 0
+
+  // Fill with free space, leaving room for reserved at the end
+  const freeSpaceCat = categories.find(c => c.name === 'Free space')
+  const freeSpaceTarget = TOTAL_SQUARES - reservedSquareCount
+
+  while (gridSquares.length < freeSpaceTarget) {
+    gridSquares.push({
+      color: 'promptBorder',
+      isFilled: true,
+      categoryName: 'Free space',
+      tokens: freeSpaceCat?.tokens || 0,
+      percentage: freeSpaceCat
+        ? Math.round((freeSpaceCat.tokens / contextWindow) * 100)
+        : 0,
+      squareFullness: 1.0, // Free space is always "full"
+    })
+  }
+
+  // Add reserved squares at the end
+  if (reservedCategory) {
+    const squares = createCategorySquares(reservedCategory)
+    for (const square of squares) {
+      if (gridSquares.length < TOTAL_SQUARES) {
+        gridSquares.push(square)
+      }
+    }
+  }
+
+  // Convert to rows for rendering
+  const gridRows: GridSquare[][] = []
+  for (let i = 0; i < GRID_HEIGHT; i++) {
+    gridRows.push(gridSquares.slice(i * GRID_WIDTH, (i + 1) * GRID_WIDTH))
+  }
+
+  return gridRows
+}
+
 export async function analyzeContextUsage(
   messages: Message[],
   model: string,
@@ -1279,7 +1412,9 @@ export async function analyzeContextUsage(
 
   // Extract API usage from original messages (if provided) to match status line
   // This uses the same source of truth as the status line for consistency
-  const apiUsage = getCurrentUsage(originalMessages ?? messages)
+  const apiUsage = getCurrentUsage(originalMessages ?? messages, {
+    skipUnmeasured: measuresUsageLast(getAPIProvider()),
+  })
 
   // When API usage is available, use it for total to match status line calculation
   // Status line uses: input_tokens + cache_creation_input_tokens + cache_read_input_tokens
@@ -1296,126 +1431,7 @@ export async function analyzeContextUsage(
       ? totalIncludingReserved
       : Math.max(totalFromAPI, totalIncludingReserved)
 
-  // Pre-calculate grid based on model context window and terminal width
-  // For narrow screens (< 80 cols), use 5x5 for 200k models, 5x10 for 1M+ models
-  // For normal screens, use 10x10 for 200k models, 20x10 for 1M+ models
-  const isNarrowScreen = terminalWidth && terminalWidth < 80
-  const GRID_WIDTH =
-    contextWindow >= 1000000
-      ? isNarrowScreen
-        ? 5
-        : 20
-      : isNarrowScreen
-        ? 5
-        : 10
-  const GRID_HEIGHT = contextWindow >= 1000000 ? 10 : isNarrowScreen ? 5 : 10
-  const TOTAL_SQUARES = GRID_WIDTH * GRID_HEIGHT
-
-  // Filter out deferred categories - they don't take up actual context space
-  // (e.g., MCP tools when tool search is enabled)
-  const nonDeferredCats = cats.filter(cat => !cat.isDeferred)
-
-  // Calculate squares per category (use rawEffectiveMax for visualization to show full context)
-  const categorySquares = nonDeferredCats.map(cat => ({
-    ...cat,
-    squares:
-      cat.name === 'Free space'
-        ? Math.round((cat.tokens / contextWindow) * TOTAL_SQUARES)
-        : Math.max(1, Math.round((cat.tokens / contextWindow) * TOTAL_SQUARES)),
-    percentageOfTotal: Math.round((cat.tokens / contextWindow) * 100),
-  }))
-
-  // Helper function to create grid squares for a category
-  function createCategorySquares(
-    category: (typeof categorySquares)[0],
-  ): GridSquare[] {
-    const squares: GridSquare[] = []
-    const exactSquares = (category.tokens / contextWindow) * TOTAL_SQUARES
-    const wholeSquares = Math.floor(exactSquares)
-    const fractionalPart = exactSquares - wholeSquares
-
-    for (let i = 0; i < category.squares; i++) {
-      // Determine fullness: full squares get 1.0, partial square gets fractional amount
-      let squareFullness = 1.0
-      if (i === wholeSquares && fractionalPart > 0) {
-        // This is the partial square
-        squareFullness = fractionalPart
-      }
-
-      squares.push({
-        color: category.color,
-        isFilled: true,
-        categoryName: category.name,
-        tokens: category.tokens,
-        percentage: category.percentageOfTotal,
-        squareFullness,
-      })
-    }
-
-    return squares
-  }
-
-  // Build the grid as an array of squares with full metadata
-  const gridSquares: GridSquare[] = []
-
-  // Separate reserved category for end placement (either autocompact or manual compact buffer)
-  const reservedCategory = categorySquares.find(
-    cat =>
-      cat.name === RESERVED_CATEGORY_NAME ||
-      cat.name === MANUAL_COMPACT_BUFFER_NAME,
-  )
-  const nonReservedCategories = categorySquares.filter(
-    cat =>
-      cat.name !== RESERVED_CATEGORY_NAME &&
-      cat.name !== MANUAL_COMPACT_BUFFER_NAME &&
-      cat.name !== 'Free space',
-  )
-
-  // Add all non-reserved, non-free-space squares first
-  for (const cat of nonReservedCategories) {
-    const squares = createCategorySquares(cat)
-    for (const square of squares) {
-      if (gridSquares.length < TOTAL_SQUARES) {
-        gridSquares.push(square)
-      }
-    }
-  }
-
-  // Calculate how many squares are needed for reserved
-  const reservedSquareCount = reservedCategory ? reservedCategory.squares : 0
-
-  // Fill with free space, leaving room for reserved at the end
-  const freeSpaceCat = cats.find(c => c.name === 'Free space')
-  const freeSpaceTarget = TOTAL_SQUARES - reservedSquareCount
-
-  while (gridSquares.length < freeSpaceTarget) {
-    gridSquares.push({
-      color: 'promptBorder',
-      isFilled: true,
-      categoryName: 'Free space',
-      tokens: freeSpaceCat?.tokens || 0,
-      percentage: freeSpaceCat
-        ? Math.round((freeSpaceCat.tokens / contextWindow) * 100)
-        : 0,
-      squareFullness: 1.0, // Free space is always "full"
-    })
-  }
-
-  // Add reserved squares at the end
-  if (reservedCategory) {
-    const squares = createCategorySquares(reservedCategory)
-    for (const square of squares) {
-      if (gridSquares.length < TOTAL_SQUARES) {
-        gridSquares.push(square)
-      }
-    }
-  }
-
-  // Convert to rows for rendering
-  const gridRows: GridSquare[][] = []
-  for (let i = 0; i < GRID_HEIGHT; i++) {
-    gridRows.push(gridSquares.slice(i * GRID_WIDTH, (i + 1) * GRID_WIDTH))
-  }
+  const gridRows = buildContextGrid(cats, contextWindow, terminalWidth)
 
   // Format message breakdown (used by context suggestions for all users)
   // Combine tool calls and results, then get top 5

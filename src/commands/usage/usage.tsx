@@ -4,6 +4,7 @@ import { ConfigurableShortcutHint } from '../../components/ConfigurableShortcutH
 import { Byline } from '../../components/design-system/Byline.js'
 import { Dialog } from '../../components/design-system/Dialog.js'
 import { ProgressBar } from '../../components/design-system/ProgressBar.js'
+import type { ExitState } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
 import { Box, Link, Text, useInput } from '../../ink.js'
 import {
@@ -63,18 +64,23 @@ function ProviderUsageDialog({
       title="Usage"
       subtitle={refreshedAt ? `Refreshed ${refreshedAt}` : 'Refreshing...'}
       onCancel={() => onDone('Usage dialog dismissed', { display: 'system' })}
+      closeOnInterrupt
       color="permission"
-      inputGuide={() => (
-        <Byline>
-          <Text>r refresh</Text>
-          <ConfigurableShortcutHint
-            action="confirm:no"
-            context="Usage"
-            fallback="Esc"
-            description="close"
-          />
-        </Byline>
-      )}
+      inputGuide={(exitState: ExitState) =>
+        exitState.pending ? (
+          <Text>Press {exitState.keyName} again to exit</Text>
+        ) : (
+          <Byline>
+            <Text>r refresh</Text>
+            <ConfigurableShortcutHint
+              action="confirm:no"
+              context="Confirmation"
+              fallback="Esc"
+              description="close"
+            />
+          </Byline>
+        )
+      }
     >
       <Box flexDirection="column" gap={1} width={maxWidth}>
         {error ? <Text color="error">Error: {error}</Text> : null}

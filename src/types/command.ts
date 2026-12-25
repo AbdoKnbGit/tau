@@ -83,7 +83,14 @@ type LocalCommand = {
 export type LocalJSXCommandContext = ToolUseContext & {
   canUseTool?: CanUseToolFn
   setMessages: (updater: (prev: Message[]) => Message[]) => void
+  /** The conversation as it is now; `messages` is the one the command started with. */
   getLatestMessages: () => Message[]
+  /**
+   * Nobody typed this command: a mod runs it. A window would open by itself and
+   * hold the queue until someone closes it, so a command that has a text form
+   * prints that instead.
+   */
+  unattended?: true
   options: {
     dynamicMcpConfig?: Record<string, ScopedMcpServerConfig>
     ideInstallationStatus: IDEExtensionInstallationStatus | null
