@@ -43,7 +43,7 @@ import mcp from './commands/mcp/index.js'
 import mobile from './commands/mobile/index.js'
 import onboarding from './commands/onboarding/index.js'
 import pr_comments from './commands/pr_comments/index.js'
-import releaseNotes from './commands/release-notes/index.js'
+import releaseNotes, { releaseNotesNonInteractive } from './commands/release-notes/index.js'
 import remote from './commands/remote/index.js'
 import rename from './commands/rename/index.js'
 import report from './commands/report/index.js'
@@ -209,7 +209,7 @@ import visionModel from './commands/vision-model/index.js'
 import thinking from './commands/thinking/index.js'
 import dangerouslySkipPermissions from './commands/dangerously-skip-permissions/index.js'
 import stats from './commands/stats/index.js'
-import statistics from './commands/statistics/index.js'
+import statistics, { statisticsNonInteractive } from './commands/statistics/index.js'
 // insights.ts is 113KB (3200 lines, includes diffLines/html rendering). Lazy
 // shim defers the heavy module until /insights is actually invoked.
 const usageReport: Command = {
@@ -332,6 +332,7 @@ const COMMANDS = memoize((): Command[] => [
   plugin,
   pr_comments,
   releaseNotes,
+  releaseNotesNonInteractive,
   remote,
   report,
   reloadPlugins,
@@ -341,6 +342,7 @@ const COMMANDS = memoize((): Command[] => [
   skills,
   stats,
   statistics,
+  statisticsNonInteractive,
   status,
   statusline,
   thinking,

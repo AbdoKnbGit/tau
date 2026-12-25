@@ -83,6 +83,7 @@ type LocalCommand = {
 export type LocalJSXCommandContext = ToolUseContext & {
   canUseTool?: CanUseToolFn
   setMessages: (updater: (prev: Message[]) => Message[]) => void
+  getLatestMessages: () => Message[]
   options: {
     dynamicMcpConfig?: Record<string, ScopedMcpServerConfig>
     ideInstallationStatus: IDEExtensionInstallationStatus | null

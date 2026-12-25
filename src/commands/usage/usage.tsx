@@ -62,7 +62,7 @@ function ProviderUsageDialog({
     <Dialog
       title="Usage"
       subtitle={refreshedAt ? `Refreshed ${refreshedAt}` : 'Refreshing...'}
-      onCancel={() => onDone()}
+      onCancel={() => onDone('Usage dialog dismissed', { display: 'system' })}
       color="permission"
       inputGuide={() => (
         <Byline>

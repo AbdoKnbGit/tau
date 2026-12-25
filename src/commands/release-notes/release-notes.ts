@@ -43,12 +43,13 @@ async function readPackagedChangelog(): Promise<string> {
   }
 }
 
-export async function call(): Promise<LocalCommandResult> {
+export async function getReleaseNotesText(): Promise<string> {
   const notes = formatNewestTauRelease(await readPackagedChangelog())
-  return {
-    type: 'text',
-    value: notes
-      ? `${notes}\n\nFull changelog: ${TAU_CHANGELOG_URL}`
-      : `See the full changelog at: ${TAU_CHANGELOG_URL}`,
-  }
+  return notes
+    ? `${notes}\n\nFull changelog: ${TAU_CHANGELOG_URL}`
+    : `See the full changelog at: ${TAU_CHANGELOG_URL}`
+}
+
+export async function call(): Promise<LocalCommandResult> {
+  return { type: 'text', value: await getReleaseNotesText() }
 }

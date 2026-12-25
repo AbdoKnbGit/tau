@@ -12,7 +12,10 @@ import {
   AGENT_TOOL_NAME,
   LEGACY_AGENT_TOOL_NAME,
 } from '../../tools/AgentTool/constants.js'
-import type { LocalCommandCall } from '../../types/command.js'
+import type {
+  LocalCommandCall,
+  LocalJSXCommandContext,
+} from '../../types/command.js'
 import type { Message } from '../../types/message.js'
 import type {
   FileHistoryBackup,
@@ -72,25 +75,33 @@ type SubagentStats = {
 
 const integerFormatter = new Intl.NumberFormat('en-US')
 
-export const call: LocalCommandCall = async (_args, context) => {
+export const call: LocalCommandCall = async (_args, context) => ({
+  type: 'text',
+  value: await getStatisticsText(context),
+})
+
+export async function getStatisticsText(
+  context: LocalJSXCommandContext,
+  signal?: AbortSignal,
+): Promise<string> {
   const messages = context.messages ?? []
-  const fileStats = await collectFileStats(context.getAppState().fileHistory)
+  const fileStats = await collectFileStats(
+    context.getAppState().fileHistory,
+    signal,
+  )
   const modelStats = collectModelStats(messages)
   const toolStats = collectToolStats(messages)
   const subagentStats = collectSubagentStats(messages)
   const contextStats = collectContextStats(messages)
 
-  return {
-    type: 'text',
-    value: formatStatistics({
-      messages,
-      fileStats,
-      modelStats,
-      toolStats,
-      subagentStats,
-      contextStats,
-    }),
-  }
+  return formatStatistics({
+    messages,
+    fileStats,
+    modelStats,
+    toolStats,
+    subagentStats,
+    contextStats,
+  })
 }
 
 function formatStatistics({
@@ -717,6 +728,7 @@ function collectContextStats(messages: Message[]): {
 
 async function collectFileStats(
   state: FileHistoryState | undefined,
+  signal?: AbortSignal,
 ): Promise<FileStats[]> {
   if (!state || state.trackedFiles.size === 0) {
     return []
@@ -724,6 +736,7 @@ async function collectFileStats(
 
   const stats: FileStats[] = []
   for (const trackingPath of state.trackedFiles) {
+    if (signal?.aborted) break
     const firstBackup = getFirstBackup(state, trackingPath)
     if (!firstBackup) continue
 
@@ -732,6 +745,7 @@ async function collectFileStats(
       readBackupContent(firstBackup),
       readTextOrNull(filePath),
     ])
+    if (signal?.aborted) break
 
     if (oldContent === newContent) continue
 
