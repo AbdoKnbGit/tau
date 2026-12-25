@@ -170,6 +170,16 @@ export function messageTokenCountFromLastAPIResponse(
   return 0
 }
 
+/** A reply still streaming from a provider that counts the prompt last: its zeros measure nothing yet. */
+function isUnmeasured(usage: Usage): boolean {
+  return (
+    usage.input_tokens +
+      (usage.cache_creation_input_tokens ?? 0) +
+      (usage.cache_read_input_tokens ?? 0) <=
+    0
+  )
+}
+
 export function getCurrentUsage(messages: Message[], options: { skipUnmeasured?: boolean } = {}): {
   input_tokens: number
   output_tokens: number
@@ -183,8 +193,7 @@ export function getCurrentUsage(messages: Message[], options: { skipUnmeasured?:
     if (usage) {
       // OpenRouter publishes content blocks before its trailing usage frame.
       // Their initial zero counters are not a new context measurement.
-      if (options.skipUnmeasured && usage.input_tokens +
-        (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) <= 0) continue
+      if (options.skipUnmeasured && isUnmeasured(usage)) continue
       return {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -266,14 +275,21 @@ export function getAssistantMessageContentLength(
  * be in the next API request. To avoid undercounting, after finding a usage-
  * bearing record we walk back to the FIRST sibling with the same message.id
  * so every interleaved tool_result is included in the rough estimate.
+ *
+ * `skipUnmeasured` is for displays that read a reply while it streams: a
+ * provider that counts the prompt last has zeros there until the reply ends.
+ * Threshold checks run between replies and leave it off.
  */
-export function tokenCountWithEstimation(messages: readonly Message[]): number {
+export function tokenCountWithEstimation(
+  messages: readonly Message[],
+  options: { skipUnmeasured?: boolean } = {},
+): number {
   const { contextStart, usageStart } = getContextAccountingRange(messages)
   let i = messages.length - 1
   while (i >= usageStart) {
     const message = messages[i]
     const usage = message ? getTokenUsage(message) : undefined
-    if (message && usage) {
+    if (message && usage && !(options.skipUnmeasured && isUnmeasured(usage))) {
       // Walk back past any earlier sibling records split from the same API
       // response (same message.id) so interleaved tool_results between them
       // are included in the estimation slice.

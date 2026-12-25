@@ -209,7 +209,7 @@ import visionModel from './commands/vision-model/index.js'
 import thinking from './commands/thinking/index.js'
 import dangerouslySkipPermissions from './commands/dangerously-skip-permissions/index.js'
 import stats from './commands/stats/index.js'
-import statistics from './commands/statistics/index.js'
+import statistics, { statisticsNonInteractive } from './commands/statistics/index.js'
 // insights.ts is 113KB (3200 lines, includes diffLines/html rendering). Lazy
 // shim defers the heavy module until /insights is actually invoked.
 const usageReport: Command = {
@@ -341,6 +341,7 @@ const COMMANDS = memoize((): Command[] => [
   skills,
   stats,
   statistics,
+  statisticsNonInteractive,
   status,
   statusline,
   thinking,

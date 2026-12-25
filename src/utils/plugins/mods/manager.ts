@@ -1165,7 +1165,7 @@ async function runModCommandApi(mod: ActiveMod, input: unknown, signal: AbortSig
     .find(item => item.name === name || item.aliases?.includes(name))
   if (!command) throw new Error(`Unknown command /${name}`)
   const { enqueue } = await import('../../messageQueueManager.js')
-  enqueue({ value: `/${command.name}${args ? ' ' + args : ''}`, mode: 'prompt', priority: 'next' })
+  enqueue({ value: `/${command.name}${args ? ' ' + args : ''}`, mode: 'prompt', priority: 'next', unattended: true })
   return {}
 }
 

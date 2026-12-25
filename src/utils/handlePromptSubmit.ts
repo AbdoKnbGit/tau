@@ -510,7 +510,9 @@ async function executeUserInput(params: ExecuteUserInputParams): Promise<void> {
           preExpansionInput: cmd.preExpansionValue,
           mode: cmd.mode,
           setToolJSX,
-          context: makeContext(),
+          context: cmd.unattended
+            ? { ...makeContext(), unattended: true }
+            : makeContext(),
           pastedContents: isFirst ? cmd.pastedContents : undefined,
           messages,
           setUserInputOnProcessing: isFirst

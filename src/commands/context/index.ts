@@ -6,6 +6,7 @@ export const context: Command = {
   description: 'Visualize current context usage as a colored grid',
   isEnabled: () => !getIsNonInteractiveSession(),
   type: 'local-jsx',
+  immediate: true,
   load: () => import('./context.js'),
 }
 
@@ -14,9 +15,6 @@ export const contextNonInteractive: Command = {
   name: 'context',
   supportsNonInteractive: true,
   description: 'Show current context usage',
-  get isHidden() {
-    return !getIsNonInteractiveSession()
-  },
   isEnabled() {
     return getIsNonInteractiveSession()
   },

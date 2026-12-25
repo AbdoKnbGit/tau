@@ -26,6 +26,12 @@ type DialogProps = {
    * press, delete-forward on ctrl+d with text). Defaults to `true`.
    */
   isCancelActive?: boolean;
+  /**
+   * Ctrl+C closes the window, like Esc, instead of arming the second press that
+   * exits Tau. For view-only windows: a turn can be running behind them, and in
+   * one taller than the terminal the "press again" line is out of sight.
+   */
+  closeOnInterrupt?: boolean;
 };
 export function Dialog(t0) {
   const $ = _c(27);
@@ -38,11 +44,16 @@ export function Dialog(t0) {
     hideInputGuide,
     hideBorder,
     inputGuide,
-    isCancelActive: t2
+    isCancelActive: t2,
+    closeOnInterrupt
   } = t0;
   const color = t1 === undefined ? "permission" : t1;
   const isCancelActive = t2 === undefined ? true : t2;
-  const exitState = useExitOnCtrlCDWithKeybindings(undefined, undefined, isCancelActive);
+  const handleInterrupt = React.useCallback(() => {
+    onCancel();
+    return true;
+  }, [onCancel]);
+  const exitState = useExitOnCtrlCDWithKeybindings(undefined, closeOnInterrupt ? handleInterrupt : undefined, isCancelActive);
   let t3;
   if ($[0] !== isCancelActive) {
     t3 = {

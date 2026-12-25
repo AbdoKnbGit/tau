@@ -2771,6 +2771,7 @@ export function REPL({
       setAppState,
       messages,
       setMessages,
+      getLatestMessages: () => messagesRef.current,
       updateFileHistoryState(updater: (prev: FileHistoryState) => FileHistoryState) {
         // Perf: skip the setState when the updater returns the same reference
         // (e.g. fileHistoryTrackEdit returns `state` when the file is already

@@ -101,11 +101,14 @@ function groupBySource<T extends {
 }
 interface Props {
   data: ContextData;
+  /** For a window whose own title says it. */
+  hideTitle?: boolean;
 }
 export function ContextVisualization(t0) {
   const $ = _c(87);
   const {
-    data
+    data,
+    hideTitle
   } = t0;
   const {
     categories,
@@ -375,15 +378,16 @@ export function ContextVisualization(t0) {
   } else {
     t17 = $[78];
   }
+  const heading = hideTitle ? null : t8;
   let t18;
-  if ($[79] !== T1 || $[80] !== t15 || $[81] !== t17 || $[82] !== t6 || $[83] !== t7 || $[84] !== t8 || $[85] !== t9) {
-    t18 = <T1 flexDirection={t6} paddingLeft={t7}>{t8}{t9}{t15}{t17}</T1>;
+  if ($[79] !== T1 || $[80] !== t15 || $[81] !== t17 || $[82] !== t6 || $[83] !== t7 || $[84] !== heading || $[85] !== t9) {
+    t18 = <T1 flexDirection={t6} paddingLeft={t7}>{heading}{t9}{t15}{t17}</T1>;
     $[79] = T1;
     $[80] = t15;
     $[81] = t17;
     $[82] = t6;
     $[83] = t7;
-    $[84] = t8;
+    $[84] = heading;
     $[85] = t9;
     $[86] = t18;
   } else {

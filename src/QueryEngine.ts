@@ -372,6 +372,7 @@ export class QueryEngine {
         const next = fn(this.mutableMessages)
         if (next !== this.mutableMessages) this.mutableMessages.splice(0, this.mutableMessages.length, ...next)
       },
+      getLatestMessages: () => this.mutableMessages,
       onChangeAPIKey: () => {},
       handleElicitation: this.config.handleElicitation,
       options: {
@@ -524,6 +525,7 @@ export class QueryEngine {
     processUserInputContext = {
       messages,
       setMessages: () => {},
+      getLatestMessages: () => this.mutableMessages,
       onChangeAPIKey: () => {},
       handleElicitation: this.config.handleElicitation,
       options: {

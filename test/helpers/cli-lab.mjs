@@ -213,6 +213,8 @@ export async function openLab(name, { reply = () => 'done', settings = {}, state
         async type(text) { for (const letter of text) { term.write(letter); await pause(15) } },
         async press(keys, wait = 250) { term.write(keys); await pause(wait) },
         async submit(text) { term.write(text); await pause(300); term.write('\r') },
+        /** The same number of rows, another width. */
+        resize(width) { view.resize(width, rows); term.resize(width, rows) },
         /** Presses `keys` until `pattern` shows. A press waits for the last one to have moved
          * the pointer: a slow machine draws late. One that moved nothing is made again. */
         async pressUntil(pattern, keys, milliseconds = 20_000) {

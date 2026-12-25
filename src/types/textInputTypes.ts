@@ -372,6 +372,8 @@ export type QueuedCommand = {
    * hoisted into bootstrap state when THIS command is dequeued.
    */
   workload?: string
+  /** A mod runs this command. See LocalJSXCommandContext.unattended. */
+  unattended?: true
   /**
    * Agent that should receive this notification. Undefined = main thread.
    * Subagents run in-process and share the module-level command queue; the
