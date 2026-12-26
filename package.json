@@ -1,6 +1,6 @@
 {
   "name": "@abdoknbgit/tau",
-  "version": "0.92.47",
+  "version": "0.92.48",
   "workspaces": [
     "packages/*"
   ],
