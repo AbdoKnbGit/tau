@@ -25,6 +25,7 @@ import { countLinesChanged, getPatchForDisplay } from '../../utils/diff.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { isENOENT } from '../../utils/errors.js'
 import { getFileModificationTime, writeTextContent } from '../../utils/file.js'
+import { characterMissingFrom } from '../../utils/fileEncoding.js'
 import {
   fileHistoryEnabled,
   fileHistoryTrackEdit,
@@ -404,7 +405,12 @@ export const FileWriteTool = buildTool({
         }
       }
 
-      const enc = meta?.encoding ?? 'utf8'
+      // The file keeps its encoding when that can hold the new content.
+      const enc =
+        meta !== null &&
+        characterMissingFrom(meta.encoding, content) === undefined
+          ? meta.encoding
+          : 'utf8'
       const oldContent = meta?.content ?? null
 
       if (

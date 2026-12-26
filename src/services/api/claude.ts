@@ -284,6 +284,7 @@ import {
   CannotRetryError,
   FallbackTriggeredError,
   is529Error,
+  noteProviderAnswered,
   type RetryContext,
   withRetry,
 } from './withRetry.js'
@@ -3751,6 +3752,8 @@ async function* queryModel(
   if (feature('CACHED_MICROCOMPACT') && cachedMCEnabled) {
     markToolsSentToAPIState()
   }
+
+  noteProviderAnswered(getAPIProvider())
 
   // Track the last requestId for the main conversation chain so shutdown
   // can send a cache eviction hint to inference. Exclude backgrounded

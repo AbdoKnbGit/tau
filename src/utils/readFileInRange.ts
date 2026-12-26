@@ -26,7 +26,8 @@
 //   On error (including maxBytes exceeded), stream.destroy(err) emits
 //   'error' → reject (passed directly to .once('error')).
 //
-// Both paths strip UTF-8 BOM and \r (CRLF → LF).
+// Both paths strip the byte order mark and \r (CRLF → LF).  The fast path
+// also reads files that are not UTF-8 (fileEncoding.ts); streaming is UTF-8.
 //
 // mtime comes from fstat/stat on the already-open fd — no extra open().
 //
@@ -39,9 +40,10 @@
 
 import { createReadStream, fstat } from 'fs'
 import { stat as fsStat, readFile } from 'fs/promises'
+import { decodeFileBytes, STREAMED_FILE_SIZE } from './fileEncoding.js'
 import { formatFileSize } from './format.js'
 
-const FAST_PATH_MAX_SIZE = 10 * 1024 * 1024 // 10 MB
+const FAST_PATH_MAX_SIZE = STREAMED_FILE_SIZE
 
 export type ReadFileRangeResult = {
   content: string
@@ -103,7 +105,7 @@ export async function readFileInRange(
       throw new FileTooLargeError(stats.size, maxBytes)
     }
 
-    const text = await readFile(filePath, { encoding: 'utf8', signal })
+    const { text } = decodeFileBytes(await readFile(filePath, { signal }))
     const result = readFileInRangeFast(
       text,
       stats.mtimeMs,

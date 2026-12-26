@@ -45,6 +45,21 @@ export function openAICatalogImageInput(model: string): boolean | undefined {
  */
 export const OPENAI_AGENT_MODEL = 'gpt-6-luna'
 
+/**
+ * Whether OpenAI appends top-level `instructions` after the input for a model,
+ * past the cached prefix and at the full input price on every request. True
+ * from GPT-6.2 on; there the prompt has to lead the input as a developer
+ * message to be cached. An id that does not state a version counts as older.
+ */
+export function openAIInstructionsFollowInput(model: string): boolean {
+  const id = model.trim().toLowerCase().replace(/^openai\//, '')
+  // One digit: Azure deployments of GPT-3.5 are called `gpt-35-...`.
+  const version = /^gpt-(\d)(?:\.(\d+))?(?![\d.])/.exec(id)
+  if (!version) return false
+  const major = Number(version[1])
+  return major > 6 || (major === 6 && Number(version[2] ?? 0) >= 2)
+}
+
 export function isConcreteOpenAIGptModelForProvider(
   value: unknown,
   provider: APIProvider | string,

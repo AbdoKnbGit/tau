@@ -31,6 +31,7 @@
  * the fallback and the API-key/Azure path.
  */
 
+import { isCertificateError } from '../../services/api/errorUtils.js'
 import { getProviderRetryBudget, reportProviderRetry } from '../../services/api/providerRetryBudget.js'
 import {
   isTerminalProviderQuotaText,
@@ -87,7 +88,8 @@ export type CodexToolSpec =
 
 export interface CodexResponsesRequest {
   model: string
-  instructions: string
+  /** Absent where the prompt leads `input` (openAIInstructionsFollowInput). */
+  instructions?: string
   input: CodexInputItem[]
   tools?: CodexToolSpec[]
   tool_choice?: 'auto' | 'required' | 'none' | { type: 'function'; name: string }
@@ -908,7 +910,7 @@ async function retryWithBackoff<T>(
       return await fn()
     } catch (err: any) {
       if (err?.name === 'AbortError' || signal?.aborted) throw err
-      if (!isRetryableTransport(err) || budget.remaining <= 0) throw err
+      if (!isRetryableTransport(err) || isCertificateError(err) || budget.remaining <= 0) throw err
       budget.remaining--
 
       const retryAfter = err instanceof CodexApiError ? err.retryAfterMs : undefined

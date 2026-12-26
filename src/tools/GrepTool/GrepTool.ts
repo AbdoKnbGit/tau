@@ -30,6 +30,7 @@ import { semanticNumber } from '../../utils/semanticNumber.js'
 import { plural } from '../../utils/stringUtils.js'
 import { buildGroupedGrepSummary } from './groupFlood.js'
 import { getGrepIgnoreArgs } from './grepIgnore.js'
+import { showLongLines } from './longLines.js'
 import { GREP_TOOL_NAME, getDescription } from './prompt.js'
 import {
   getToolUseSummary,
@@ -513,11 +514,19 @@ export const GrepTool = buildTool({
         }
         return line
       })
+      const readableLines = multiline
+        ? finalLines
+        : await showLongLines(limitedResults, finalLines, {
+            pattern,
+            caseInsensitive: case_insensitive,
+            target: absolutePath,
+            signal: abortController.signal,
+          })
       const output = {
         mode: 'content' as const,
         numFiles: 0, // Not applicable for content mode
         filenames: [],
-        content: finalLines.join('\n'),
+        content: readableLines.join('\n'),
         numLines: finalLines.length,
         ...(appliedLimit !== undefined && { appliedLimit }),
         ...(offset > 0 && { appliedOffset: offset }),

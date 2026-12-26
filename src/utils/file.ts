@@ -16,14 +16,11 @@ import { logEvent } from 'src/services/analytics/index.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import { getCwd } from '../utils/cwd.js'
 import { logForDebugging } from './debug.js'
-import { isENOENT, isFsInaccessible } from './errors.js'
-import {
-  detectEncodingForResolvedPath,
-  detectLineEndingsForString,
-  type LineEndingType,
-} from './fileRead.js'
+import { isENOENT } from './errors.js'
+import { encodeFileText, type FileEncoding } from './fileEncoding.js'
+import type { LineEndingType } from './fileRead.js'
 import { fileReadCache } from './fileReadCache.js'
-import { getFsImplementation, safeResolvePath } from './fsOperations.js'
+import { getFsImplementation } from './fsOperations.js'
 import { logError } from './log.js'
 import { enforceAgentFileClaim } from './agentFileClaims.js'
 import { expandPath } from './path.js'
@@ -85,7 +82,7 @@ export async function getFileModificationTimeAsync(
 export function writeTextContent(
   filePath: string,
   content: string,
-  encoding: BufferEncoding,
+  encoding: FileEncoding,
   endings: LineEndingType,
 ): void {
   // Single choke point for every file mutation the agent can issue — Edit,
@@ -103,44 +100,17 @@ export function writeTextContent(
     toWrite = content.replaceAll('\r\n', '\n').split('\n').join('\r\n')
   }
 
-  writeFileSyncAndFlush_DEPRECATED(filePath, toWrite, { encoding })
-}
-
-export function detectFileEncoding(filePath: string): BufferEncoding {
-  try {
-    const fs = getFsImplementation()
-    const { resolvedPath } = safeResolvePath(fs, filePath)
-    return detectEncodingForResolvedPath(resolvedPath)
-  } catch (error) {
-    if (isFsInaccessible(error)) {
-      logForDebugging(
-        `detectFileEncoding failed for expected reason: ${error.code}`,
-        {
-          level: 'debug',
-        },
-      )
-    } else {
-      logError(error)
+  const encoded = encodeFileText(toWrite, encoding, () => {
+    try {
+      return getFsImplementation().readFileBytesSync(filePath)
+    } catch {
+      // A new file, or one that cannot be read: there is nothing to restore.
+      return undefined
     }
-    return 'utf8'
-  }
-}
-
-export function detectLineEndings(
-  filePath: string,
-  encoding: BufferEncoding = 'utf8',
-): LineEndingType {
-  try {
-    const fs = getFsImplementation()
-    const { resolvedPath } = safeResolvePath(fs, filePath)
-    const { buffer, bytesRead } = fs.readSync(resolvedPath, { length: 4096 })
-
-    const content = buffer.toString(encoding, 0, bytesRead)
-    return detectLineEndingsForString(content)
-  } catch (error) {
-    logError(error)
-    return 'LF'
-  }
+  })
+  writeFileSyncAndFlush_DEPRECATED(filePath, encoded.text, {
+    encoding: encoded.encoding,
+  })
 }
 
 export function convertLeadingTabsToSpaces(content: string): string {

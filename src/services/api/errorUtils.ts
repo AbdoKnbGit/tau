@@ -2,7 +2,7 @@ import type { APIError } from '@anthropic-ai/sdk'
 
 // SSL/TLS error codes from OpenSSL (used by both Node.js and Bun)
 // See: https://www.openssl.org/docs/man3.1/man3/X509_STORE_CTX_get_error.html
-const SSL_ERROR_CODES = new Set([
+const CERTIFICATE_ERROR_CODES = new Set([
   // Certificate verification errors
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
   'UNABLE_TO_GET_ISSUER_CERT',
@@ -22,6 +22,9 @@ const SSL_ERROR_CODES = new Set([
   // Hostname/altname errors
   'ERR_TLS_CERT_ALTNAME_INVALID',
   'HOSTNAME_MISMATCH',
+])
+const SSL_ERROR_CODES = new Set([
+  ...CERTIFICATE_ERROR_CODES,
   // TLS handshake errors
   'ERR_TLS_HANDSHAKE_TIMEOUT',
   'ERR_SSL_WRONG_VERSION_NUMBER',
@@ -80,6 +83,18 @@ export function extractConnectionErrorDetails(
   }
 
   return null
+}
+
+/** Was the server's certificate refused? Proxies wrap that code in their own. */
+export function isCertificateError(error: unknown): boolean {
+  let current = error
+  for (let depth = 0; depth < 6; depth++) {
+    if (typeof current !== 'object' || current === null) return false
+    const { code, cause } = current as { code?: unknown; cause?: unknown }
+    if (typeof code === 'string' && CERTIFICATE_ERROR_CODES.has(code)) return true
+    current = cause
+  }
+  return false
 }
 
 /**

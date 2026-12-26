@@ -3,7 +3,7 @@ import { basename, relative } from 'path';
 import React, { Suspense, use, useMemo } from 'react';
 import { FileEditToolDiff } from 'src/components/FileEditToolDiff.js';
 import { getCwd } from 'src/utils/cwd.js';
-import { detectEncodingForResolvedPath } from 'src/utils/fileRead.js';
+import { decodeFileBytes } from 'src/utils/fileEncoding.js';
 import { getFsImplementation } from 'src/utils/fsOperations.js';
 import { Text } from '../../../ink.js';
 import { BashTool } from '../../../tools/BashTool/BashTool.js';
@@ -39,10 +39,7 @@ export function SedEditPermissionRequest(t0) {
   let t1;
   if ($[3] !== filePath) {
     t1 = (async () => {
-      const encoding = detectEncodingForResolvedPath(filePath);
-      const raw = await getFsImplementation().readFile(filePath, {
-        encoding
-      });
+      const raw = decodeFileBytes(await getFsImplementation().readFileBytes(filePath)).text;
       return {
         oldContent: raw.replaceAll("\r\n", "\n"),
         fileExists: true

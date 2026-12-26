@@ -477,9 +477,7 @@ export const NotebookEditTool = buildTool({
 
     try {
       // readFileSyncWithMetadata gives content + encoding + line endings in
-      // one safeResolvePath + readFileSync pass, replacing the previous
-      // detectFileEncoding + readFile + detectLineEndings chain (each of
-      // which redid safeResolvePath and/or a 4KB readSync).
+      // one safeResolvePath + readFileSync pass.
       const { content, encoding, lineEndings } =
         readFileSyncWithMetadata(fullPath)
       const lastRead = readFileState.get(fullPath)

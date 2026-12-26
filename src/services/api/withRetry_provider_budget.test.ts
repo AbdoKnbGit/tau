@@ -12,7 +12,6 @@ const stubs: Array<[string, string[]]> = [
   ['../../utils/debug.js', ['logForDebugging']],
   ['../../utils/log.js', ['logError']],
   ['../../utils/messages.js', ['createSystemAPIErrorMessage']],
-  ['../../utils/model/providers.js', ['getAPIProvider', 'getAPIProviderForStatsig', 'isThirdPartyProvider']],
   ['../../utils/model/contextWindows.js', ['recordProviderModelContextWindows']],
   ['../../utils/auth.js', ['clearApiKeyHelperCache', 'clearAwsCredentialsCache', 'clearGcpCredentialsCache', 'getClaudeAIOAuthTokens', 'handleOAuth401Error', 'isClaudeAISubscriber', 'isEnterpriseSubscriber']],
   ['../../utils/model/model.js', ['isNonCustomOpusModel']],
@@ -20,12 +19,17 @@ const stubs: Array<[string, string[]]> = [
   ['../analytics/growthbook.js', ['getFeatureValue_CACHED_MAY_BE_STALE']],
   ['../analytics/index.js', ['logEvent']],
   ['../rateLimitMocking.js', ['checkMockRateLimitError', 'isMockRateLimitError']],
-  ['./errorUtils.js', ['extractConnectionErrorDetails']],
 ]
 for (const [path, names] of stubs) {
   mock.module(fileURLToPath(new URL(path, import.meta.url)), () =>
     Object.fromEntries(names.map(name => [name, () => false])))
 }
+let provider = 'antigravity'
+mock.module(fileURLToPath(new URL('../../utils/model/providers.js', import.meta.url)), () => ({
+  getAPIProvider: () => provider,
+  getAPIProviderForStatsig: () => provider,
+  isThirdPartyProvider: () => false,
+}))
 let unattendedRetry = false
 mock.module('bun:bundle', () => ({ feature: (name: string) => name === 'UNATTENDED_RETRY' && unattendedRetry }))
 mock.module('./errors.js', () => ({ REPEATED_529_ERROR_MESSAGE: 'overloaded' }))
@@ -41,7 +45,7 @@ mock.module('../../utils/fastMode.js', () => ({
   handleFastModeRejectedByAPI: () => {},
 }))
 
-const { withRetry, CannotRetryError } = await import('./withRetry.js')
+const { withRetry, CannotRetryError, noteProviderAnswered } = await import('./withRetry.js')
 const { getProviderRetryBudget, getProviderSetupWindow, ProviderSetupTimeoutError } = await import('./providerRetryBudget.js')
 const { markAntigravityRetryHandled } = await import('../../lanes/gemini/antigravity_retry.js')
 const previousUnattended = process.env.CLAUDE_CODE_UNATTENDED_RETRY
@@ -376,6 +380,65 @@ try {
       }, conversation)), error => error instanceof CannotRetryError)
       assert.equal(attempts, 3, failure.message)
     }
+  })
+
+  // A refused certificate as fetch reports it, as the SDK or a lane passes it
+  // on, and behind a proxy, which puts its own code in front.
+  const refused = (code: string) => new TypeError('fetch failed', { cause: Object.assign(new Error('certificate'), { code }) })
+  const refusals = [
+    refused('DEPTH_ZERO_SELF_SIGNED_CERT'),
+    new APIConnectionError({ message: 'deepseek API connection error: fetch failed', cause: refused('SELF_SIGNED_CERT_IN_CHAIN') }),
+    new APIConnectionError({ message: 'Connection error.', cause: refused('CERT_HAS_EXPIRED') }),
+    new APIConnectionError({
+      message: 'fetch failed',
+      cause: new TypeError('fetch failed', { cause: Object.assign(new Error('Proxy TLS'), { code: 'UND_ERR_PRX_TLS', cause: refused('UNABLE_TO_VERIFY_LEAF_SIGNATURE').cause }) }),
+    }),
+  ]
+
+  await test('a certificate that was never accepted ends the request at once', async () => {
+    provider = 'behind-a-proxy'
+    for (const failure of refusals) {
+      let attempts = 0
+      await assert.rejects(complete(withRetry(getClient, async () => {
+        attempts++
+        throw failure
+      }, { ...conversation, maxRetries: 10 })), error =>
+        // The message the user reads is made from a connection error's cause.
+        error instanceof CannotRetryError && error.originalError instanceof APIConnectionError &&
+        (error.originalError === failure || error.originalError.cause === failure))
+      assert.equal(attempts, 1, failure.message)
+      assert.deepEqual(sleeps, [])
+    }
+  })
+
+  await test('a certificate refused after an answer is retried like a lost connection', async () => {
+    provider = 'behind-a-wifi-login'
+    // A lane can hand over its stream before it has connected. That is no answer.
+    await complete(withRetry(getClient, async () => 'a stream', conversation))
+    await assert.rejects(complete(withRetry(getClient, async () => { throw refusals[1] }, conversation)), error => error instanceof CannotRetryError)
+    noteProviderAnswered(provider)
+    for (const failure of refusals) {
+      let attempts = 0
+      const { value } = await drive(withRetry(getClient, async () => {
+        if (++attempts <= 2) throw failure
+        return 'back'
+      }, conversation))
+      assert.equal(value, 'back')
+      attempts = 0
+      await assert.rejects(drive(withRetry(getClient, async () => {
+        if (++attempts > 20) throw new Error('kept retrying')
+        throw failure
+      }, conversation)), error => error instanceof CannotRetryError)
+      assert.equal(attempts, 3, 'the usual limit')
+    }
+    // The answer of one provider says nothing about another.
+    provider = 'just-set-up'
+    let attempts = 0
+    await assert.rejects(complete(withRetry(getClient, async () => {
+      attempts++
+      throw refusals[1]
+    }, conversation)), error => error instanceof CannotRetryError)
+    assert.equal(attempts, 1)
   })
 
   await test('a connection back with a server error gets the usual retries again', async () => {

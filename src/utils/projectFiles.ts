@@ -34,11 +34,20 @@ export type ProjectWalk = {
   names?: readonly string[]
   /** Deepest level listed; files directly in the root are level 1. */
   maxDepth?: number
+  /** Leave out files larger than this many bytes. */
+  maxFileBytes?: number
   signal: AbortSignal
 }
 
-async function walkArgs(root: string, walk: ProjectWalk): Promise<string[]> {
-  const args = ['--files']
+/**
+ * The ripgrep arguments that select the files of `walk`: the same ones for a
+ * listing (`--files`) and for a text search of the listed files.
+ */
+export async function projectWalkArgs(
+  root: string,
+  walk: ProjectWalk,
+): Promise<string[]> {
+  const args: string[] = []
   if (walk.hidden !== 'none') args.push('--hidden')
   args.push(
     ...(await getGrepIgnoreArgs(
@@ -50,6 +59,9 @@ async function walkArgs(root: string, walk: ProjectWalk): Promise<string[]> {
   args.push(...fileNameFilterArgs(NAME_TYPE, walk.names ?? []))
   if (walk.maxDepth !== undefined) {
     args.push('--max-depth', String(walk.maxDepth))
+  }
+  if (walk.maxFileBytes !== undefined) {
+    args.push('--max-filesize', String(walk.maxFileBytes))
   }
   args.push(...vcsExclusionArgs())
   if (walk.hidden === 'files') args.push('--glob', '!.*/')
@@ -68,7 +80,11 @@ export async function listProjectFiles(
   // Paths are printed under the root as spelled; give it one spelling.
   const dir = normalize(root)
   try {
-    return await ripGrep(await walkArgs(dir, walk), dir, walk.signal)
+    return await ripGrep(
+      ['--files', ...(await projectWalkArgs(dir, walk))],
+      dir,
+      walk.signal,
+    )
   } catch {
     // Best effort: a failed or cancelled walk finds nothing.
     return []
@@ -101,8 +117,8 @@ export async function foldersWithProjectFiles(
   const forward = () => stop.abort()
   walk.signal.addEventListener('abort', forward, { once: true })
   try {
-    const args = await walkArgs(dir, { ...walk })
-    await ripGrepStream(args, dir, stop.signal, lines => {
+    const args = await projectWalkArgs(dir, { ...walk })
+    await ripGrepStream(['--files', ...args], dir, stop.signal, lines => {
       for (const line of lines) {
         const top = segmentsUnder(line, dir)
         if (top.length > 1 && pending.delete(top[0]!)) found.add(top[0]!)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { fixtureContext, fixtureTool, loadMcpRuntime } from './helpers/mcp-built-runtime.mjs'
@@ -20,6 +20,7 @@ const r = await loadMcpRuntime({
     'src/tools/EvalTool/EvalTool.ts', 'src/utils/forcedProvider.ts', 'src/utils/cwd.ts',
     'src/utils/agentContext.ts', 'src/utils/model/providers.ts'],
   exports: ['createFileHistoryBatch', 'fileHistoryGetDiffStatsBetween', 'fileHistoryMakeSnapshot',
+    'fileHistoryHasAnyChanges', 'fileHistoryRewind',
     'MAX_BATCH_BACKUP_BYTES', 'MAX_BATCH_CREATED_FILES', 'turnHasUnpatchedWrites',
     'EvalTool', 'acquireKernel', 'discardKernel', 'resolvePythonInterpreter', 'getCwd',
     'runWithCwdOverride', 'runWithForcedProvider', 'runWithAgentContext', 'getAgentContext',
@@ -116,6 +117,28 @@ test('the rewind list reads what a stretch changed from file history', async () 
 
   assert.equal(await r.fileHistoryGetDiffStatsBetween(h.state, first, randomUUID()), undefined)
   assert.equal(await r.fileHistoryGetDiffStatsBetween(h.state, randomUUID(), undefined), undefined)
+})
+
+test('undo sees a change of nothing but an accent in a file that is not UTF-8', async () => {
+  const dir = workDir('accents')
+  const first = randomUUID()
+  const second = randomUUID()
+  const h = history(first)
+  const note = join(dir, 'note.txt')
+  const [before, after] = ['caf\xe9\n', 'caf\xe8\n'].map(text => Buffer.from(text, 'latin1'))
+  writeFileSync(note, before)
+  const batch = r.createFileHistoryBatch(h.update, first)
+  await batch.backup(note)
+  await batch.commit()
+  assert.equal(await r.fileHistoryHasAnyChanges(h.state, first), false)
+  writeFileSync(note, after)
+  await r.fileHistoryMakeSnapshot(h.update, second)
+
+  assert.equal(await r.fileHistoryHasAnyChanges(h.state, first), true)
+  const changed = { filesChanged: [note], insertions: 1, deletions: 1 }
+  assert.deepEqual(await r.fileHistoryGetDiffStatsBetween(h.state, first, second), changed)
+  await r.fileHistoryRewind(h.update, first)
+  assert.deepEqual(readFileSync(note), before)
 })
 
 test('a huge rewrite is counted without stalling the rewind list', async () => {

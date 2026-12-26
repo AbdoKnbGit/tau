@@ -78,6 +78,7 @@ import {
 import { parseGeminiApiSSE as parseGeminiApiSSEEvent } from './api_sse.js'
 import { markAntigravityRetryHandled, retryAntigravityRequest } from './antigravity_retry.js'
 import { reportProviderRetry } from '../../services/api/providerRetryBudget.js'
+import { isCertificateError } from '../../services/api/errorUtils.js'
 import { hasLongProviderCooldown } from '../../services/api/transport_error.js'
 
 // Duplicated from services/api/errors.ts to avoid pulling in its
@@ -1531,7 +1532,7 @@ async function retryWithBackoff<T>(
     } catch (err: any) {
       if (err?.name === 'AbortError' || signal?.aborted) throw err
 
-      if (!isRetryableTransport(err) || attempt >= maxAttempts) throw err
+      if (!isRetryableTransport(err) || isCertificateError(err) || attempt >= maxAttempts) throw err
       if (hasLongProviderCooldown(err)) throw err
 
       // Server-specified Retry-After wins if present.

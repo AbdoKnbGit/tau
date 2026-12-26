@@ -29,9 +29,12 @@ function ollamaToolCall(idField: IdField): Response {
   })
 }
 
-function sseToolCall(idField: IdField): Response {
+function sseToolCall(idField: IdField, secondCall?: IdField): Response {
+  const call = (field: IdField, file: string) => (
+    { id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...field, type: 'function', function: { name: 'Read', arguments: `{"file_path":"${file}"}` } }] }, finish_reason: null }] })
   const chunks = [
-    { id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...idField, type: 'function', function: { name: 'Read', arguments: '{"file_path":"a.txt"}' } }] }, finish_reason: null }] },
+    call(idField, 'a.txt'),
+    ...(secondCall ? [call(secondCall, 'b.txt')] : []),
     { id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
   ]
   return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n', {
@@ -49,7 +52,7 @@ function sseEmpty(): Response {
   })
 }
 
-async function toolUseIds(providerHint: 'ollama' | 'lmstudio', idField: IdField, opts: { nonStreaming?: boolean } = {}): Promise<string[]> {
+async function toolUseIds(providerHint: 'ollama' | 'lmstudio', idField: IdField, opts: { nonStreaming?: boolean; secondCall?: IdField; inputs?: unknown[] } = {}): Promise<string[]> {
   initOpenAICompatLane({ ollama: { baseUrl: OLLAMA }, lmstudio: { baseUrl: LMSTUDIO } })
   const oldFetch = globalThis.fetch
   globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -60,7 +63,7 @@ async function toolUseIds(providerHint: 'ollama' | 'lmstudio', idField: IdField,
     if (href.endsWith('/api/chat')) return ollamaToolCall(idField)
     if (href.endsWith('/api/v1/models')) return Response.json({ models: [] })
     if (href.endsWith('/chat/completions')) {
-      if (!opts.nonStreaming) return sseToolCall(idField)
+      if (!opts.nonStreaming) return sseToolCall(idField, opts.secondCall)
       if (body?.stream) return sseEmpty()
       return Response.json({
         choices: [{ index: 0, message: { role: 'assistant', content: '', tool_calls: [{ ...idField, type: 'function', function: { name: 'Read', arguments: '{"file_path":"a.txt"}' } }] }, finish_reason: 'tool_calls' }],
@@ -80,6 +83,9 @@ async function toolUseIds(providerHint: 'ollama' | 'lmstudio', idField: IdField,
       signal: new AbortController().signal,
       providerHint,
     })) events.push(event)
+    for (const event of events) {
+      if (event.type === 'content_block_delta' && event.delta?.type === 'input_json_delta') opts.inputs?.push(JSON.parse(event.delta.partial_json as string))
+    }
     return events.flatMap(event =>
       event.type === 'content_block_start' && event.content_block?.type === 'tool_use' ? [event.content_block.id as string] : [],
     )
@@ -131,6 +137,17 @@ describe('tool-call ids the server left out', () => {
     expect(streamed).toStartWith('toolu_compat_call_0_')
     const [native] = await twoTurns('ollama', { id: '' })
     expect(native).toStartWith('toolu_ollama_call_0_')
+  })
+
+  test('a server that numbers every call 0: two calls stay two', async () => {
+    const inputs: unknown[] = []
+    expect(await toolUseIds('lmstudio', { id: 'one' }, { secondCall: { id: 'two' }, inputs })).toEqual(['toolu_compat_one', 'toolu_compat_two'])
+    const [first, second, ...more] = await toolUseIds('lmstudio', {}, { secondCall: {}, inputs })
+    expect(second).toStartWith('toolu_compat_call_')
+    expect(second!.length).toBeLessThanOrEqual(40)
+    expect(second).not.toBe(first)
+    expect(more).toEqual([])
+    expect(inputs).toEqual([{ file_path: 'a.txt' }, { file_path: 'b.txt' }, { file_path: 'a.txt' }, { file_path: 'b.txt' }])
   })
 
   test('LM Studio non-streaming retry without ids: each turn gets its own id', async () => {

@@ -324,17 +324,20 @@ async function ripGrepFileCount(
  * Unlike `ripGrep()` which buffers the entire stdout, this flushes complete
  * lines as soon as each chunk arrives — first results paint while rg is still
  * walking the tree (the fzf `change:reload` pattern). Partial trailing lines
- * are carried across chunk boundaries.
+ * are carried across chunk boundaries. When `onLines` returns a promise, the
+ * next lines wait until it settles, so slow work can give way to the screen.
  *
  * Callers that want to stop early (e.g. after N matches) should abort the
  * signal — spawn's signal option kills rg. No EAGAIN retry, no internal
- * timeout, stderr is ignored; interactive callers own recovery.
+ * timeout, stderr is ignored; interactive callers own recovery. A rejection
+ * carries rg's exit status as `code`: 2 also means that it went on past files
+ * or folders it could not read.
  */
 export async function ripGrepStream(
   args: string[],
   target: string,
   abortSignal: AbortSignal,
-  onLines: (lines: string[]) => void,
+  onLines: (lines: string[]) => void | Promise<void>,
   {
     globsRelativeToTarget = false,
   }: {
@@ -361,30 +364,75 @@ export async function ripGrepStream(
     const toLine = cwd
       ? (l: string) => rebaseDotPath(stripCR(l), cwd)
       : stripCR
-    let remainder = ''
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const data = remainder + chunk.toString()
-      const lines = data.split('\n')
-      remainder = lines.pop() ?? ''
-      if (lines.length) onLines(lines.map(toLine))
-    })
-
     // On Windows, both 'close' and 'error' can fire for the same process.
     let settled = false
-    child.on('close', code => {
+    // Lines `onLines` is still working on. A paused stream is not enough to
+    // hold back the next ones: Node starts it again when the process ends.
+    let work: Promise<void> | undefined
+    const deliver = (lines: string[]) => {
+      const taken = work ? work.then(() => onLines(lines)) : onLines(lines)
+      if (!(taken instanceof Promise)) return
+      work = taken
+      child.stdout?.pause()
+      taken.then(
+        () => {
+          if (work !== taken) return
+          work = undefined
+          child.stdout?.resume()
+        },
+        error => {
+          if (settled) return
+          settled = true
+          child.kill()
+          reject(error)
+        },
+      )
+    }
+
+    let remainder = ''
+    // Decoded by the stream: a character can be split between two chunks.
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      const data = remainder + chunk
+      const lines = data.split('\n')
+      remainder = lines.pop() ?? ''
+      if (lines.length) deliver(lines.map(toLine))
+    })
+
+    const onClose = (code: number | null) => {
       if (settled) return
+      const done = code === 0 || code === 1
       // Abort races close — don't flush a torn tail from a killed process.
-      // Promise still settles: spawn's signal option fires 'error' with
-      // AbortError → reject below.
-      if (abortSignal.aborted) return
+      if (remainder && done && !abortSignal.aborted) {
+        const last = toLine(remainder)
+        remainder = ''
+        deliver([last])
+      }
+      if (work) {
+        work.then(() => onClose(code), () => {})
+        return
+      }
       settled = true
-      if (code === 0 || code === 1) {
-        if (remainder) onLines([toLine(remainder)])
+      // Usually spawn's signal option has fired 'error' with an AbortError by
+      // now (→ reject below), but not when rg was already gone at the abort.
+      if (abortSignal.aborted) {
+        reject(
+          Object.assign(new Error('The operation was aborted'), {
+            name: 'AbortError',
+            code: 'ABORT_ERR',
+          }),
+        )
+        return
+      }
+      if (done) {
         resolve()
       } else {
-        reject(new Error(`ripgrep exited with code ${code}`))
+        reject(
+          Object.assign(new Error(`ripgrep exited with code ${code}`), { code }),
+        )
       }
-    })
+    }
+    child.on('close', onClose)
     child.on('error', err => {
       if (settled) return
       settled = true

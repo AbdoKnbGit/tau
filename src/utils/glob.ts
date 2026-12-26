@@ -466,6 +466,20 @@ export async function listFolderFiles(
   }
 }
 
+/**
+ * Did ripgrep only complain about folders under `searchDir` that it may not
+ * read? It went on past those, so finding no file elsewhere is an answer.
+ */
+function isAboutFoldersBelow(error: unknown, searchDir: string): boolean {
+  if (!(error instanceof Error) || !error.message.startsWith('rg: ')) return false
+  const below = ['./', '.\\', `${searchDir}${sep}`]
+  // Further faults of one ignore file come on lines without the `rg: `.
+  return error.message
+    .split('\n')
+    .map(line => line.replace(/^rg: /, ''))
+    .every(line => below.some(start => line.startsWith(start)))
+}
+
 export async function glob(
   filePattern: string,
   cwd: string,
@@ -542,9 +556,20 @@ export async function glob(
     ...exclusions,
   ]
 
-  // The pattern and the deny globs are relative to the search root.
-  const rg = (args: string[]) =>
-    ripGrep(args, searchDir, abortSignal, { globsRelativeToTarget: true })
+  // The pattern and the deny globs are relative to the search root. A search
+  // that fails (a pattern ripgrep cannot parse, a missing folder) says so
+  // instead of finding nothing.
+  const rg = async (args: string[]) => {
+    try {
+      return await ripGrep(args, searchDir, abortSignal, {
+        globsRelativeToTarget: true,
+        strictErrors: true,
+      })
+    } catch (error) {
+      if (isAboutFoldersBelow(error, searchDir)) return []
+      throw error
+    }
+  }
 
   // One walk's matches, oldest first; with firstMatchesOnTimeout, the first
   // ones found when sorting them all runs past the time limit, noted in

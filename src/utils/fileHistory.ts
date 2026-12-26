@@ -25,6 +25,7 @@ import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { getErrnoCode, isENOENT } from './errors.js'
 import { pathExists } from './file.js'
+import { decodeFileBytes } from './fileEncoding.js'
 import { logError } from './log.js'
 import {
   getPlanHistoryPath,
@@ -819,11 +820,12 @@ export async function checkOriginFileChanged(
 
   return compareStatsAndContent(originalStats, backupStats, async () => {
     try {
-      const [originalContent, backupContent] = await Promise.all([
-        readFile(originalFile, 'utf-8'),
-        readFile(backupPath, 'utf-8'),
+      // As bytes: in a file that is not UTF-8 two accents decode the same.
+      const [original, backup] = await Promise.all([
+        readFile(originalFile),
+        readFile(backupPath),
       ])
-      return originalContent !== backupContent
+      return !original.equals(backup)
     } catch {
       // File deleted between stat and read -> treat as changed.
       return true
@@ -1400,7 +1402,7 @@ async function notifyVscodeSnapshotFilesUpdated(
 /** Async read that swallows all errors and returns null (best-effort). */
 async function readFileAsyncOrNull(path: string): Promise<string | null> {
   try {
-    return await readFile(path, 'utf-8')
+    return decodeFileBytes(await readFile(path)).text
   } catch {
     return null
   }

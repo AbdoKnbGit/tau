@@ -22,6 +22,7 @@ import { assembleCodexSystemPrompt } from './prompt.js'
 import { CODEX_TOOL_REGISTRY, getCodexRegistrationByNativeName } from './tools.js'
 import { findCodexToolSchemaViolations } from './tool_schema.js'
 import { CODEX_TOOL_USAGE_RULES } from '../shared/mcp_bridge.js'
+import { OPENAI_CODEX_MODELS, openAIInstructionsFollowInput } from '../../utils/model/openaiGptModels.js'
 import {
   cycleOpenAIReasoningLevel,
   getAllReasoningLevels,
@@ -788,6 +789,76 @@ async function main(): Promise<void> {
     const { stable, volatile } = splitCodexSystemForCache(head)
     assert(stable === head, 'should leave head-occurring matches alone')
     assert(volatile === '', 'no volatile expected from head-region match')
+  })
+
+  // ── Where the stable prompt travels ──────────────────────────────
+  // From GPT-6.2 on, OpenAI appends `instructions` after the input and never
+  // caches them, so there the prompt leads the input as a developer message.
+
+  await test('only GPT-6.2 and later put the prompt in the input', () => {
+    const moved = OPENAI_CODEX_MODELS.map(model => model.id).filter(openAIInstructionsFollowInput)
+    assert(moved.join() === 'gpt-6.3-astra,gpt-6.2-sol,gpt-6.2-astra', `catalog rows moved: ${moved.join()}`)
+    for (const id of ['gpt-6.2', 'gpt-6.2-sol-2026-11-30', 'openai/gpt-6.2-sol', ' GPT-6.2-Sol ', 'gpt-6.10-sol', 'gpt-7', 'gpt-7-sol']) {
+      assert(openAIInstructionsFollowInput(id), `${id} should lead the input`)
+    }
+    for (const id of ['', 'gpt-6', 'gpt-6-sol', 'gpt-6.1-terra', 'gpt-5.6-luna', 'gpt-5-codex', 'gpt-5.10', 'gpt-4o', 'gpt-4.1', 'gpt-35-turbo', 'gpt-oss-120b', 'o3', 'my-gpt-6.2-deployment']) {
+      assert(!openAIInstructionsFollowInput(id), `${id} should keep instructions`)
+    }
+  })
+
+  await test('the prompt keeps its bytes, leads the input from GPT-6.2 on, and later turns extend it', async () => {
+    const originalStream = codexApi.streamResponses
+    const requests: any[] = []
+    codexApi.streamResponses = async function* (request) {
+      requests.push(structuredClone(request))
+      yield { type: 'response.completed', response: { id: 'r', usage: { input_tokens: 1, output_tokens: 1 } } }
+    }
+    const tools = [{ name: 'Read', description: 'Read a file', input_schema: { type: 'object', properties: { file_path: { type: 'string' } } } }]
+    const user = (text: string) => ({ role: 'user' as const, content: text })
+    const assistant = (text: string) => ({ role: 'assistant' as const, content: [{ type: 'text' as const, text }] })
+    const send = async (model: string, system: string, messages: any[], withTools = true): Promise<any> => {
+      for await (const _ of codexLane.streamAsProvider({ model, system, messages, tools: withTools ? tools : [],
+        effortValue: null, max_tokens: 100, signal: new AbortController().signal, sessionId: `prompt-place-${model}` } as never)) { /* drain */ }
+      return requests.at(-1)
+    }
+    const stable = 'You are Tau.\n'.repeat(200).trimEnd()
+    const system = (env: string) => `${stable}\n__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__\n${env}`
+    const prompt = `${CODEX_TOOL_USAGE_RULES}\n${stable}`
+    try {
+      codexApi.clearChain()
+      for (const model of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-sol']) {
+        const leads = openAIInstructionsFollowInput(model)
+        const first = await send(model, system('<env>one</env>'), [user('Hello.')])
+        const roles = first.input.map((item: any) => item.role).join()
+        if (leads) {
+          assert(!('instructions' in first), `${model} still sends instructions`)
+          assert(roles === 'developer,developer,user', `${model} input order: ${roles}`)
+          assert(first.input[0].content.length === 1 && first.input[0].content[0].text === prompt, `${model} changed the prompt text`)
+          assert(first.input[1].content[0].text === '<env>one</env>', `${model} lost the environment`)
+        } else {
+          assert(first.instructions === prompt, `${model} changed its instructions`)
+          assert(Object.keys(first).slice(0, 3).join() === 'model,instructions,input', `${model} changed its field order`)
+          assert(roles === 'developer,user', `${model} input order: ${roles}`)
+        }
+        const second = await send(model, system('<env>two</env>'), [user('Hello.'), assistant('Hi.'), user('Go on.')])
+        assert(JSON.stringify(second.input.slice(0, first.input.length)) === JSON.stringify(first.input), `${model} rewrote its earlier input`)
+        assert(second.instructions === first.instructions, `${model} changed its instructions between turns`)
+        assert(JSON.stringify(second.tools) === JSON.stringify(first.tools), `${model} changed its tools between turns`)
+        // Helper calls: a short system text without tools, or none at all.
+        const helper = await send(model, 'Name this chat.', [user('Hello.')], false)
+        const bare = await send(model, '', [user('Hello.')], false)
+        if (leads) {
+          assert(helper.input[0].content[0].text === 'Name this chat.' && helper.input.length === 2, `${model} helper prompt`)
+          assert(bare.input.length === 1 && !('instructions' in bare), `${model} sent an empty prompt message`)
+        } else {
+          assert(helper.instructions === 'Name this chat.' && helper.input.length === 1, `${model} helper instructions`)
+          assert(bare.instructions === '' && bare.input.length === 1, `${model} empty instructions`)
+        }
+      }
+    } finally {
+      codexApi.streamResponses = originalStream
+      codexApi.clearChain()
+    }
   })
 
   // ── Frozen volatile anchor: input[0] byte-stability ──────────────

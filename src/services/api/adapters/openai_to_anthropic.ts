@@ -16,6 +16,7 @@ import type {
   AnthropicContentBlock,
 } from '../providers/base_provider.js'
 import { coerceToolCallArgs } from './tool_schema_cache.js'
+import { ToolCallSlots } from '../../../lanes/shared/tool_call_slots.js'
 import {
   InFlightToolCall,
   isOutputCapTruncation,
@@ -204,6 +205,7 @@ export async function* openAIStreamToAnthropicEvents(
     started: boolean
     closed: boolean
   }> = new Map()
+  const toolCallSlots = new ToolCallSlots()
 
   let totalInputTokens = 0
   let totalOutputTokens = 0
@@ -314,7 +316,7 @@ export async function* openAIStreamToAnthropicEvents(
       }
 
       for (const tc of choice.delta.tool_calls) {
-        const tcIndex = tc.index ?? 0
+        const tcIndex = toolCallSlots.slotOf(tc)
 
         if (!toolCallState.has(tcIndex)) {
           // New tool call — emit content_block_start

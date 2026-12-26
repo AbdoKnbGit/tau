@@ -39,6 +39,7 @@ import {
 import { isNonCustomOpusModel } from '../../utils/model/model.js'
 import { disableKeepAlive } from '../../utils/proxy.js'
 import {
+  createRetryableConnectionError,
   getAPIUserAbortError,
   getBoundedProviderRetryAfterMs,
   getProviderHttpStatus,
@@ -61,7 +62,7 @@ import {
   isMockRateLimitError,
 } from '../rateLimitMocking.js'
 import { REPEATED_529_ERROR_MESSAGE } from './errors.js'
-import { extractConnectionErrorDetails } from './errorUtils.js'
+import { extractConnectionErrorDetails, isCertificateError } from './errorUtils.js'
 import {
   reportProviderRetry,
   withProviderRetryState,
@@ -200,6 +201,12 @@ function getThirdPartyErrorStatus(error: unknown): number | null {
  */
 function isThirdParty429(error: unknown): boolean {
   return getThirdPartyErrorStatus(error) === 429
+}
+
+/** Providers that have answered a whole request of this process. */
+const answeredProviders = new Set<string>()
+export function noteProviderAnswered(provider: string): void {
+  answeredProviders.add(provider)
 }
 
 function isStaleConnectionError(error: unknown): boolean {
@@ -492,6 +499,18 @@ export async function* withRetry<T>(
         (isTerminalProviderQuotaError(error) || hasLongProviderCooldown(error))
       ) {
         throw new CannotRetryError(error, retryContext)
+      }
+
+      // A certificate this machine refuses comes from a proxy, an antivirus or
+      // the server's own setup, and minutes of retries end the same way. Only
+      // once the provider has answered can it be something that passes, such
+      // as a Wi-Fi login page: that is retried like any lost connection.
+      if (isCertificateError(error) && !answeredProviders.has(getAPIProvider())) {
+        // A connection error names the certificate, "fetch failed" does not.
+        throw new CannotRetryError(
+          createRetryableConnectionError('API connection error', error),
+          retryContext,
+        )
       }
 
       // Only retry if the error indicates we should.

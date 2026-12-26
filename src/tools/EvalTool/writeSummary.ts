@@ -8,6 +8,7 @@
  */
 import { stat, readFile } from 'fs/promises'
 import { structuredPatch } from 'diff'
+import { decodeFileBytes } from '../../utils/fileEncoding.js'
 import { lineShiftAfterEdit } from '../FileEditTool/matchResolver.js'
 
 // Files past this size, binary files and unreadable ones are listed plainly.
@@ -20,7 +21,7 @@ export async function readTextForSummary(path: string): Promise<string | null> {
   try {
     const info = await stat(path)
     if (!info.isFile() || info.size > MAX_SUMMARY_BYTES) return null
-    const text = await readFile(path, 'utf8')
+    const { text } = decodeFileBytes(await readFile(path))
     return text.includes('\u0000') ? null : text.replace(/\r\n/g, '\n')
   } catch {
     return null

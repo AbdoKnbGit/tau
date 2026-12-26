@@ -139,6 +139,7 @@ import {
 } from '../shared/volatile_freeze.js'
 import { providerFailureEvents } from '../shared/provider_failure.js'
 import { isMediaBlock } from '../shared/media_blocks.js'
+import { ToolCallSlots } from '../shared/tool_call_slots.js'
 import {
   InFlightToolCall,
   isOutputCapTruncation,
@@ -919,6 +920,7 @@ export class OpenAICompatLane implements Lane {
       decodeStatus?: ReturnType<typeof decodeToolArguments>['status']
       reasoning?: OpenRouterReasoning
     }>()
+    const toolCallSlots = new ToolCallSlots()
     let emittedAnyToolUse = false
     let emittedAnyAssistantOutput = false
     // Output-cap truncation state. `inFlightToolCall` names the buffer that
@@ -1439,7 +1441,7 @@ export class OpenAICompatLane implements Lane {
           if (Array.isArray(delta.tool_calls)) {
             if (delta.tool_calls.length > 0) emittedAnyAssistantOutput = true
             for (const tc of delta.tool_calls) {
-              const idx = tc.index ?? 0
+              const idx = toolCallSlots.slotOf(tc)
               let buf = toolCallBuffers.get(idx)
               if (!buf) {
                 // Close any currently-open text/thinking block.

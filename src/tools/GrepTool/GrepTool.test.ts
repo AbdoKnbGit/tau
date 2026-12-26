@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -14,7 +14,7 @@ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 // no terminal, user settings, accounts or telemetry are initialized by a search.
 // The permission fixture supplies deny patterns; Grep's ordering and exclusions
 // still run against a real ripgrep process, including explicit-glob overrides.
-async function loadSearchTools() {
+async function loadSearchTools(replaced: Array<[RegExp, string, string]> = []) {
   const stubs: Array<[RegExp, string, string]> = [
     [/^test:grep-state$/, 'state', `export const state = { cwd: '', pluginExclusions: [] };`],
     [/(?:^|\/)Tool\.js$/, 'tool', `export const buildTool = definition => definition;`],
@@ -51,6 +51,7 @@ async function loadSearchTools() {
     [/(?:^|\/)log\.js$/, 'log', `export const logError = () => {};`],
     [/(?:^|\/)slowOperations\.js$/, 'slow', `export const slowLogging = () => ({ [Symbol.dispose]() {} }); export const jsonStringify = JSON.stringify;`],
     [/(?:^|\/)ink\.js$/, 'ink', `export const Text = () => null;`],
+    ...replaced,
   ]
   const bundled = await build({
     stdin: {
@@ -707,6 +708,329 @@ describe('GrepTool with real ripgrep', () => {
     execFileSync('git', ['add', '-A'], { cwd: root })
     expect(await retrieved({})).toContain('app/keys_link.py')
     expect(await retrieved({ denyPatterns: ['private/**'] })).toEqual(['app/tokenizer.py'])
+  })
+
+  test('Glob reports a search that failed, not "no files"', async () => {
+    await file('src/a.ts')
+    await file('.gitignore', 'dist/\n')
+    const globbed = (pattern: string, options = {}) =>
+      tools.glob(pattern, root, { limit: 100, offset: 0 }, new AbortController().signal, {}, options)
+    for (const pattern of ['**/*.{ts,js', '*.{ts,js', 'src/{a', '[a-', 'src/**/[z-a].ts']) {
+      for (const includeIgnored of [false, true]) {
+        await expect(globbed(pattern, { includeIgnored })).rejects.toThrow(/error parsing glob/)
+      }
+    }
+    await expect(globbed(`${root.replaceAll('\\', '/')}/missing/**/*.ts`)).rejects.toThrow('missing')
+    expect((await globbed('**/*.{ts,js}')).files).toHaveLength(1)
+    expect((await globbed('**/*.nothing')).files).toEqual([])
+    const cancelled = new AbortController()
+    cancelled.abort()
+    await expect(tools.glob('**/*.ts', root, { limit: 100, offset: 0 }, cancelled.signal, {})).rejects.toThrow()
+  })
+
+  test('Glob goes on past a folder it may not read', async () => {
+    if (process.getuid?.() === 0) return // root reads everything
+    await file('open/a.ts')
+    await file('locked/b.ts')
+    const locked = join(root, 'locked')
+    const windows = process.platform === 'win32'
+    const everyone = '*S-1-1-0'
+    if (windows) execFileSync('icacls', [locked, '/deny', `${everyone}:(RX)`], { stdio: 'ignore', windowsHide: true })
+    else await chmod(locked, 0o000)
+    try {
+      const globbed = (pattern: string, options = {}) =>
+        tools.glob(pattern, root, { limit: 100, offset: 0 }, new AbortController().signal, {}, options)
+      // The folder is really closed to ripgrep.
+      await expect(tools.ripGrep(['--files'], locked, new AbortController().signal, { strictErrors: true })).rejects.toThrow('locked')
+      for (const options of [{}, { includeIgnored: true }]) {
+        expect((await globbed('**/*.ts', options)).files).toEqual([join(root, 'open', 'a.ts')])
+        expect((await globbed('*.py', options)).files).toEqual([])
+        expect((await globbed('open/*.py', options)).files).toEqual([])
+      }
+      // Broken lines in an ignore file are no fault of the pattern either.
+      await file('.ignore', '{a,b\n[z-a]\n')
+      expect((await globbed('**/*.py')).files).toEqual([])
+      expect((await globbed('**/*.ts')).files).toHaveLength(1)
+      await expect(globbed('**/*.{ts,js')).rejects.toThrow(/error parsing glob/)
+    } finally {
+      if (windows) execFileSync('icacls', [locked, '/remove:d', everyone], { stdio: 'ignore', windowsHide: true })
+      else await chmod(locked, 0o755)
+    }
+  })
+
+  // A long line as ripgrep hides it, and how Grep shows it.
+  const HIDDEN = '[Omitted long matching line]'
+  const PART = '[long line, part around the match] '
+  const linesOf = async (input: Record<string, unknown>) =>
+    ((await search({ output_mode: 'content', ...input })).content as string).split('\n')
+
+  test('a hit in a long line shows the text around it', async () => {
+    const record = JSON.stringify({ a: 'x'.repeat(900), message: 'the needle is here', z: 'y'.repeat(900) })
+    const path = await file('log.jsonl', `{}\n${record}\nshort needle\n`)
+    const [long, short] = await linesOf({})
+    expect(short).toEndWith('log.jsonl:3:short needle')
+    const [place, part] = long!.split(PART)
+    expect(place).toEndWith('log.jsonl:2:')
+    expect(part).toContain('"message":"the needle is here","z":"yyy')
+    expect(part!.length).toBeLessThanOrEqual(440)
+    expect(record).toContain(part!)
+    // The same when that one file is searched: its lines carry no path.
+    expect(await linesOf({ path })).toEqual([`2:${PART}${part}`, '3:short needle'])
+  })
+
+  test('the text around a hit is found for every kind of pattern', async () => {
+    const x = 'x'.repeat(700)
+    const text = `start ${x} Needle-one ${x} foo {"id": 7} needle two é漢😀 ${x} end`
+    await file('a.txt', `${text}\r\n${'-'.repeat(600)}needle${'='.repeat(600)}\n`)
+    for (const [pattern, expected, extra] of [
+      ['needle two', 'foo {"id": 7} needle two é漢😀 xx'],
+      ['missing|needle two', 'needle two'],
+      ['Needle', 'x Needle-one x'],
+      ['NEEDLE-ONE', 'x Needle-one x', { '-i': true }],
+      ['(?i)needle-ONE', 'x Needle-one x'],
+      ['^start', 'start xxx'],
+      ['end\\r?$', 'x end'],
+      ['\\bfoo\\b', ' foo {"id": 7}'],
+      ['\\{"id": \\d+\\}', '{"id": 7} needle two'],
+      ['-needle=', '-needle='],
+      ['漢.', 'é漢😀 x'],
+      ['start.*end', 'start xxx'],
+      ['(need)(le) (two)', 'needle two'],
+    ] as Array<[string, string, Record<string, unknown>?]>) {
+      const lines = await linesOf({ pattern, ...extra })
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain(PART)
+      expect(lines[0]).toContain(expected)
+      expect(lines[0]).not.toContain('more match')
+      expect(lines[0]!.split(PART)[1]!.length).toBeLessThanOrEqual(445)
+    }
+  })
+
+  test('a line with thousands of hits is shown once', async () => {
+    await file('min.js', `${'needle();'.repeat(50_000)}\nneedle\n`)
+    const lines = await linesOf({})
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain(`:1:${PART}needle();needle();`)
+  })
+
+  test('what is not a hidden hit stays as ripgrep prints it', async () => {
+    const long = 'x'.repeat(600)
+    await file('a.txt', `${long}\nneedle\n${long}needle\n`)
+    const lines = await linesOf({ '-B': 1 })
+    expect(lines[0]).toEndWith('a.txt-1-[Omitted long context line]')
+    expect(lines[1]).toEndWith('a.txt:2:needle')
+    expect(lines[2]).toContain(`a.txt:3:${PART}`)
+    // Without line numbers, across lines, or when the second search fails.
+    expect((await linesOf({ '-n': false }))[1]).toEndWith(`a.txt:${HIDDEN}`)
+    expect((await linesOf({ multiline: true }))[1]).toEndWith(`a.txt:3:${HIDDEN}`)
+    const alone = await loadSearchTools([[/^\.\/longLines\.js$/, 'failing-search', `
+      import { showLongLines as real } from ${JSON.stringify(join(projectRoot, 'src/tools/GrepTool/longLines.ts'))};
+      export const showLongLines = (lines, shown, search) => real(lines, shown, { ...search, pattern: '(' });
+    `]])
+    alone.state.cwd = root
+    const failing = await alone.GrepTool.call({ pattern: 'needle', path: root, output_mode: 'content' }, {
+      abortController: new AbortController(),
+      getAppState: () => ({ toolPermissionContext: {} }),
+    })
+    expect(failing.data.content.split('\n')[1]).toEndWith(`a.txt:3:${HIDDEN}`)
+    // A file that quotes the marker.
+    await rm(join(root, 'a.txt'))
+    await file('b.txt', `needle b.txt:7:${HIDDEN}\n${long}needle\n`)
+    const quoted = await linesOf({})
+    expect(quoted[0]).toEndWith(`b.txt:1:needle b.txt:7:${HIDDEN}`)
+    expect(quoted[1]).toContain(`b.txt:2:${PART}`)
+  })
+
+  test('long lines never push a result over the size limit', async () => {
+    const long = `${'x'.repeat(600)}needle${'y'.repeat(600)}\n`
+    for (const count of [10, 60, 120, 160]) {
+      await file('a.txt', long.repeat(count))
+      const { content, numLines } = await search({ output_mode: 'content' })
+      const lines = (content as string).split('\n')
+      expect(numLines).toBe(count)
+      expect(lines.map(line => Number(/a\.txt:(\d+):/.exec(line)![1]))).toEqual(Array.from({ length: count }, (_, i) => i + 1))
+      expect(content.length).toBeLessThan(20_000)
+      // All of them can be read, or the result is full.
+      const readable = lines.filter(line => line.includes('xneedley')).length
+      expect(readable === count || content.length > 18_500).toBe(true)
+      expect(readable).toBeGreaterThan(9)
+      for (const line of lines.slice(readable)) expect(line).toEndWith(HIDDEN)
+    }
+    // Pages of a result are read alike.
+    const page = await linesOf({ head_limit: 3, offset: 100 })
+    expect(page.map(line => /a\.txt:(\d+):/.exec(line)![1])).toEqual(['101', '102', '103'])
+    for (const line of page) expect(line).toContain('xneedley')
+    // Over the limit without any text: left alone.
+    await rm(join(root, 'a.txt'))
+    await file(`${'folder'.repeat(15)}/a.txt`, long.repeat(240))
+    for (const line of await linesOf({})) expect(line).toEndWith(HIDDEN)
+  })
+
+  const retrieve = (query: string, extra = {}, from = tools) =>
+    from.retrieveCodebase({ query, root, ...extra }, { permissionContext: {} })
+  const slashed = (path: string) => path.replaceAll('\\', '/')
+  const commitAll = (...paths: string[]) => {
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    execFileSync('git', ['add', '-f', ...paths], { cwd: root })
+  }
+
+  test('code retrieval names the line to open and quotes the code there', async () => {
+    const imports = Array.from({ length: 30 }, (_, i) => `import { tokenize${i} } from './x'`)
+    await file('src/tokenizer.ts', [...imports, ...Array(30).fill(''), '// Tokenize a prompt.', 'export function tokenizePrompt() {}'].join('\r\n'))
+    await file('src/other.ts', 'nothing to see\n')
+    const { matches } = await retrieve('where do we tokenize a prompt')
+    expect(matches).toHaveLength(1)
+    expect(slashed(matches[0].relativePath)).toBe('src/tokenizer.ts')
+    expect(matches[0].path).toBe(join(root, 'src', 'tokenizer.ts'))
+    expect(matches[0].reason).toBe('line 62: prompt, tokenize')
+    expect(matches[0].snippet).toBe('export function tokenizePrompt() {}')
+    expect((await retrieve('tokenizePrompt')).matches[0].reason).toStartWith('defines tokenizePrompt at line 62')
+    expect((await retrieve('tokenize prompt', { includeSnippets: false })).matches[0].snippet).toBeUndefined()
+    expect((await retrieve('zebra crossing')).matches).toEqual([])
+  })
+
+  test('code retrieval searches a tracked file that ignore rules hide from ripgrep', async () => {
+    await file('.gitignore', 'lib/\nbuild/\n')
+    await file('.ignore', 'gen/\n')
+    await file('lib/tokenizer.py', 'def tokenize_prompt(): pass\n')
+    await file('build/tokenizer.py', 'def tokenize_prompt(): pass\n')
+    await file('gen/tokenizer.py', 'def tokenize_prompt(): pass\n')
+    commitAll('.gitignore', 'lib/tokenizer.py', 'gen/tokenizer.py')
+    const { matches } = await retrieve('tokenize prompt')
+    expect(matches.map((match: { relativePath: string }) => slashed(match.relativePath)).sort()).toEqual(['gen/tokenizer.py', 'lib/tokenizer.py'])
+    // Recognised as a definition in a file read without ripgrep, too.
+    expect((await retrieve('tokenize_prompt')).matches[0].reason).toStartWith('defines tokenize_prompt at line 1')
+  })
+
+  test('code retrieval reads the code of a notebook, not the file around it', async () => {
+    await file('nb/train.ipynb', JSON.stringify({
+      cells: [
+        { cell_type: 'code', source: ['import os\n', 'def tokenize_prompt():\n', '    pass\n'], outputs: [{ data: { 'image/png': 'watermark'.repeat(50) } }] },
+      ],
+      metadata: { kernelspec: { name: 'python3' } },
+    }, null, 1))
+    const { matches } = await retrieve('tokenize prompt')
+    expect(matches[0]).toMatchObject({ reason: 'notebook: tokenize, prompt', snippet: 'def tokenize_prompt(): pass' })
+    expect((await retrieve('watermark')).matches).toEqual([])
+    expect((await retrieve('kernelspec')).matches).toEqual([])
+  })
+
+  test('code retrieval reads any text and no binary file', async () => {
+    const text = 'tokenize the prompt\n'
+    await file('big.ts', `${'// filler\n'.repeat(60_000)}${text}`)
+    await file('huge.ts', `${'// filler\n'.repeat(110_000)}${text}`)
+    await writeFile(join(root, 'utf16.txt'), Buffer.from(`\ufeff${text}`, 'utf16le'))
+    await writeFile(join(root, 'late-zero.ts'), `${'// filler\n'.repeat(900)}const zero = '\0'\n${text}`)
+    await writeFile(join(root, 'program'), Buffer.concat([Buffer.alloc(64), Buffer.from(text)]))
+    await writeFile(join(root, 'photo.PNG'), text)
+    const { matches, searchedFiles } = await retrieve('tokenize prompt')
+    expect(matches.map((match: { path: string }) => basename(match.path)).sort()).toEqual(['big.ts', 'late-zero.ts', 'utf16.txt'])
+    for (const match of matches) expect(match.snippet).toBe('tokenize the prompt')
+    expect(searchedFiles).toBe(4)
+  })
+
+  test('code retrieval is not changed by the ripgrep settings of the user', async () => {
+    await file('src/a.ts', 'function tokenizePrompt() {}\n')
+    const expected = await retrieve('tokenize prompt')
+    const settings = join(configRoot, 'ripgreprc')
+    await writeFile(settings, '--max-columns=5\n--case-sensitive\n--no-line-number\n--glob=!*.ts\n--column\n--replace=x\n')
+    process.env.RIPGREP_CONFIG_PATH = settings
+    try {
+      expect(await retrieve('tokenize prompt')).toEqual(expected)
+      expect(expected.matches).toHaveLength(1)
+    } finally {
+      process.env.RIPGREP_CONFIG_PATH = ''
+    }
+  })
+
+  test('code retrieval lists a file with a merge conflict once', async () => {
+    await file('a.py', 'tokenize = 1\n')
+    const git = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root })
+    git('init', '-q', '-b', 'main')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    git('checkout', '-qb', 'other')
+    await file('a.py', 'tokenize = 2\n')
+    git('commit', '-qam', 'other')
+    git('checkout', '-q', 'main')
+    await file('a.py', 'tokenize = 3\n')
+    git('commit', '-qam', 'main')
+    git('merge', 'other')
+    expect(git('ls-files', '-u').stdout.toString().split('\n').length).toBeGreaterThan(3)
+    const { matches, searchedFiles } = await retrieve('tokenize')
+    expect([matches.length, searchedFiles]).toEqual([1, 1])
+  })
+
+  test('code retrieval gives the same answer when ripgrep cannot run', async () => {
+    const broken = await loadSearchTools([[/(?:^|\/)ripgrep\.js$/, 'broken-ripgrep', `
+      const fail = async () => { throw Object.assign(new Error('spawn rg ENOENT'), { code: 'ENOENT' }) };
+      export const ripGrep = fail, ripGrepStream = fail, ensureRipgrepReady = fail;
+      export const getRipgrepMajorVersion = async () => null, getRipgrepTimeoutMs = () => 20_000;
+      export const ripgrepCommand = () => ({ rgPath: 'rg', rgArgs: [] });
+      export class RipgrepTimeoutError extends Error {}
+    `]])
+    await file('src/a.ts', `${'x\n'.repeat(90)}function tokenizePrompt() {}\n`)
+    await file('src/b.ts', 'the prompt\n'.repeat(40))
+    await file('test/a.test.ts', 'tokenize prompt\n')
+    commitAll('.')
+    expect(await retrieve('tokenize prompt', {}, broken)).toEqual(await retrieve('tokenize prompt'))
+    // Without git either, saying "nothing found" would be a lie.
+    await rm(join(root, '.git'), { recursive: true, force: true })
+    await expect(retrieve('tokenize prompt', {}, broken)).rejects.toThrow('ENOENT')
+  })
+
+  test('code retrieval stops when it is cancelled', async () => {
+    await file('a.ts', 'tokenize\n'.repeat(5000))
+    for (const delay of [0, 5, 20, 40]) {
+      const cancel = new AbortController()
+      const running = tools.retrieveCodebase({ query: 'tokenize', root }, { permissionContext: {}, signal: cancel.signal }).then(() => 'done', (error: Error) => error.name)
+      await Bun.sleep(delay)
+      cancel.abort()
+      expect(['done', 'AbortError']).toContain(await running)
+    }
+    // Windows keeps the folder until the stopped processes are gone.
+    await Bun.sleep(300)
+  })
+
+  test('a stream that is told to wait delivers every line, in order', async () => {
+    // With few lines ripgrep is gone long before the first ones are dealt with.
+    for (const [length, firstWait] of [[60_000, 1], [6_000, 200], [1, 200]] as const) {
+      const lines = Array.from({ length }, (_, i) => `needle ${i} é`)
+      await file('a.txt', lines.join('\n'))
+      const got: string[] = []
+      let calls = 0
+      let working = false
+      await tools.ripGrepStream(['--no-filename', 'needle'], root, new AbortController().signal, async (chunk: string[]) => {
+        expect(working).toBe(false)
+        working = true
+        await Bun.sleep(calls++ === 0 ? firstWait : 1)
+        got.push(...chunk)
+        working = false
+      })
+      expect(got).toEqual(lines)
+    }
+  })
+
+  test('a stream whose lines cannot be dealt with ends with that error', async () => {
+    await file('a.txt', 'needle\n'.repeat(60_000))
+    let calls = 0
+    await expect(tools.ripGrepStream(['needle'], root, new AbortController().signal, async () => {
+      calls++
+      throw new Error('disk full')
+    })).rejects.toThrow('disk full')
+    await Bun.sleep(200)
+    expect(calls).toBe(1)
+  })
+
+  test('a stream cancelled after ripgrep has ended still settles', async () => {
+    await file('a.txt', 'needle\n')
+    const cancel = new AbortController()
+    // Cancelled from its last line on: ripgrep is gone, only the reader is left.
+    const outcome = tools.ripGrepStream(['needle'], root, cancel.signal, async () => {
+      await Bun.sleep(300)
+      cancel.abort()
+    }).then(() => 'done', (error: Error) => error.name)
+    expect(await Promise.race([outcome, Bun.sleep(4000).then(() => 'hangs')])).not.toBe('hangs')
   })
 
   test('code retrieval asks the read-permission check about the folder it will search', async () => {

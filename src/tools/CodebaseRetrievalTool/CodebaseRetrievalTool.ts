@@ -1,12 +1,14 @@
-import { execFileSync } from 'child_process'
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'fs'
+import { execFile } from 'child_process'
+import { realpathSync, statSync } from 'fs'
+import { lstat, readFile, stat } from 'fs/promises'
 import { createElement } from 'react'
-import { extname, isAbsolute, join, relative, resolve } from 'path'
+import { extname, isAbsolute, join, normalize, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 
 import { buildTool, type ToolDef, type ToolPermissionContext } from '../../Tool.js'
 import { Text } from '../../ink.js'
 import { getCwd } from '../../utils/cwd.js'
+import { decodeFileBytes } from '../../utils/fileEncoding.js'
 import { getPathsForPermissionCheck } from '../../utils/fsOperations.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import {
@@ -15,8 +17,10 @@ import {
   matchingRuleForInput,
 } from '../../utils/permissions/filesystem.js'
 import type { PermissionDecision } from '../../utils/permissions/PermissionResult.js'
-import { listProjectFiles } from '../../utils/projectFiles.js'
+import { projectWalkArgs } from '../../utils/projectFiles.js'
+import { getRipgrepTimeoutMs, ripGrep, ripGrepStream } from '../../utils/ripgrep.js'
 import { CODEBASE_RETRIEVAL_TOOL_NAME } from './constants.js'
+import { createRanking, MAX_LINE_LENGTH, type RankedFile } from './ranking.js'
 
 const DESCRIPTION =
   'Find where behavior lives in this repo from a plain-language question — "where is X handled", "what should I change to do Y", "how does Z work". Ranks files by intent instead of matching text. Read-only.'
@@ -55,6 +59,15 @@ const SKIP_EXTS = new Set([
   // generated text that is real, searchable, and never what anyone means
   '.map', '.min.js', '.min.css',
 ])
+
+/** Larger files are data or generated code. */
+const MAX_FILE_BYTES = 1_000_000
+/** Files read one by one, because ripgrep did not search them, at most. */
+const MAX_FILES_READ = 15_000
+const READS_AT_ONCE = 16
+/** How long lines are counted before the screen and the keyboard get a turn. */
+const TURN_MS = 10
+const SNIPPET_LENGTH = 540
 
 /**
  * `extname` sees only the last dot, so the compound suffixes in
@@ -154,29 +167,9 @@ function renderText(message: string): React.ReactNode {
   return createElement(Text, null, message)
 }
 
-function tokenize(text: string): string[] {
-  return [
-    ...new Set(
-      text
-        .toLowerCase()
-        .split(/[^a-z0-9_./-]+/i)
-        .map(t => t.trim())
-        .filter(t => t.length >= 2),
-    ),
-  ]
-}
-
 function safeStat(path: string) {
   try {
     return statSync(path)
-  } catch {
-    return null
-  }
-}
-
-function safeLstat(path: string) {
-  try {
-    return lstatSync(path)
   } catch {
     return null
   }
@@ -199,29 +192,32 @@ function resolveRoot(root: string | undefined): string {
  * .gitignore already records which of those the project disowns, so this asks
  * git rather than guessing with directory names.
  *
- * Returns null when the root is not a git repo, git is missing, or the
- * listing is unusable — every one of which falls back to
- * {@link listProjectFiles}, which reads the same ignore files without git.
+ * Paths are relative to the root, with `/` between folders. Null when the root
+ * is not a git repo, git is missing, or the listing is unusable: then ripgrep's
+ * own walk decides, which reads the same ignore files without git.
  */
-function listGitFiles(root: string): string[] | null {
-  let stdout: string
-  try {
-    stdout = execFileSync(
+function listGitFiles(
+  root: string,
+  signal: AbortSignal,
+): Promise<string[] | null> {
+  return new Promise(done => {
+    execFile(
       'git',
       ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
       {
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
         timeout: 10_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
+        signal,
+      },
+      (error, stdout) => {
+        // A file with a merge conflict is listed once per version.
+        const files = error ? [] : [...new Set(stdout.split('\0').filter(Boolean))]
+        done(files.length > 0 ? files : null)
       },
     )
-  } catch {
-    return null
-  }
-  const relatives = stdout.split('\0').filter(Boolean)
-  return relatives.length > 0 ? relatives.map(rel => join(root, rel)) : null
+  })
 }
 
 /**
@@ -251,106 +247,223 @@ function readDenyCheck(
     (isLink && getPathsForPermissionCheck(path).some(denied))
 }
 
+const isNotebook = (path: string) => /\.ipynb$/i.test(path)
+
+/** `path` below `root`, with `/` between folders. */
+function pathBelow(root: string, path: string): string {
+  const start = root.endsWith(sep) ? root : root + sep
+  const below = path.startsWith(start) ? path.slice(start.length) : relative(root, path)
+  return sep === '\\' ? below.replaceAll('\\', '/') : below
+}
+
+const CUT_LINE = ' [... omitted end of long line]'
+
 /**
- * The files to score, at most `maxFiles`. The walk stops at that budget, so
- * whatever the project disowns (a virtualenv holds tens of thousands of
- * `.py` files) must never be listed: inside a repository git decides, and
- * anywhere else the project's own ignore files do, read by ripgrep the way
- * Grep reads them. Neither needs a list of folder names.
+ * Hands every line ripgrep finds under `root` to `onLine`. True when it went
+ * through all the files; a search that was stopped or failed gives false and
+ * keeps what it found.
  */
-async function walk(
+async function searchLines(
+  args: string[],
   root: string,
-  maxFiles: number,
   signal: AbortSignal,
-  isReadDenied: ((path: string, isLink: boolean) => boolean) | null,
-): Promise<{ files: string[]; truncated: boolean }> {
-  const listed =
-    listGitFiles(root) ??
-    (await listProjectFiles(root, { hidden: 'all', signal })).sort()
-  const files: string[] = []
-  for (const path of listed) {
-    if (files.length >= maxFiles) return { files, truncated: true }
-    if (isSkippedFile(path)) continue
-    const entry = safeLstat(path)
-    if (!entry) continue
-    const isLink = entry.isSymbolicLink()
-    if (isReadDenied?.(path, isLink)) continue
-    const stat = isLink ? safeStat(path) : entry
-    if (stat?.isFile() && stat.size <= 250_000) files.push(path)
-  }
-  return { files, truncated: false }
-}
-
-function snippetFor(content: string, terms: string[]): string | undefined {
-  const lower = content.toLowerCase()
-  const index = terms
-    .map(term => lower.indexOf(term))
-    .filter(i => i >= 0)
-    .sort((a, b) => a - b)[0]
-  if (index === undefined) return undefined
-  const start = Math.max(0, index - 180)
-  const end = Math.min(content.length, index + 360)
-  return content.slice(start, end).replace(/\s+/g, ' ').trim()
-}
-
-function scoreFile(path: string, root: string, queryTerms: string[], includeSnippets: boolean): Match | null {
-  let content = ''
+  onLine: (path: string, line: number, text: string) => void,
+): Promise<boolean> {
+  let path = ''
+  let found = false
+  let turnStart = performance.now()
   try {
-    content = readFileSync(path, 'utf8')
+    await ripGrepStream(
+      [
+        ...args,
+        // Source with a zero byte in it is still source.
+        '--text',
+        '--heading',
+        '--null',
+        '--line-number',
+        '--no-messages',
+        '--color',
+        'never',
+        '--max-columns',
+        String(MAX_LINE_LENGTH),
+        '--max-columns-preview',
+      ],
+      root,
+      signal,
+      lines => {
+        for (const line of lines) {
+          // `path NUL number:text` starts a file, `number:text` goes on with
+          // it, and a blank line ends it.
+          let start = 0
+          if (!/^\d+:/.test(line)) {
+            start = line.indexOf('\0') + 1
+            if (start === 0) continue
+            path = pathBelow(root, line.slice(0, start - 1))
+          }
+          const colon = line.indexOf(':', start)
+          const number = Number(line.slice(start, colon))
+          if (!(number > 0)) continue
+          found = true
+          const text = line.slice(colon + 1)
+          onLine(
+            path,
+            number,
+            text.endsWith(CUT_LINE) ? text.slice(0, -CUT_LINE.length) : text,
+          )
+        }
+        if (performance.now() - turnStart < TURN_MS) return
+        return new Promise(goOn =>
+          setImmediate(() => {
+            turnStart = performance.now()
+            goOn()
+          }),
+        )
+      },
+      { globsRelativeToTarget: true },
+    )
+    return true
+  } catch (error) {
+    // Status 2 after results: it went on past something it could not read.
+    return found && (error as { code?: unknown }).code === 2
+  }
+}
+
+/** A file's text as it is ranked and quoted, or null when it holds none. */
+async function readText(path: string): Promise<string | null> {
+  try {
+    const info = await stat(path)
+    if (!info.isFile() || info.size > MAX_FILE_BYTES) return null
+    const { text } = decodeFileBytes(await readFile(path))
+    if (looksBinary(text)) return null
+    return isNotebook(path) ? extractNotebookSource(text) : text
   } catch {
     return null
   }
-  if (looksBinary(content)) return null
-  if (extname(path).toLowerCase() === '.ipynb') {
-    content = extractNotebookSource(content)
-  }
-  const rel = relative(root, path)
-  const haystack = `${rel}\n${content}`.toLowerCase()
-  let score = 0
-  const reasons: string[] = []
-  for (const term of queryTerms) {
-    const inPath = rel.toLowerCase().includes(term)
-    const occurrences = haystack.split(term).length - 1
-    if (inPath) {
-      score += 12
-      reasons.push(`path:${term}`)
-    }
-    if (occurrences > 0) {
-      score += Math.min(occurrences, 8) * 3
-      reasons.push(`text:${term}`)
-    }
-  }
-  if (/\b(route|handler|controller|tool|command|schema|prompt|provider|lane)\b/i.test(rel)) {
-    score += 4
-  }
-  if (score < 6) return null
-  return {
-    path,
-    relativePath: rel,
-    score,
-    reason: reasons.slice(0, 6).join(', '),
-    ...(includeSnippets ? { snippet: snippetFor(content, queryTerms) } : {}),
-  }
 }
 
+/** Why a file is listed, starting with the place to open it at. */
+function reasonFor(file: RankedFile, line: number | undefined): string {
+  const words = file.words.slice(0, 6).join(', ')
+  if (file.definition) {
+    const { symbol, line: at } = file.definition
+    return `defines ${symbol} at line ${at}${words && `; ${words}`}`
+  }
+  if (line === undefined) return `file name: ${words}`
+  // Lines of a notebook's code are not lines of the file.
+  return `${isNotebook(file.path) ? 'notebook' : `line ${line}`}: ${words}`
+}
+
+/**
+ * The files that answer the question, best first (see {@link createRanking}).
+ *
+ * What the project disowns (a virtualenv holds tens of thousands of `.py`
+ * files) is never searched: inside a repository git decides, and anywhere else
+ * the project's own ignore files do, read by ripgrep the way Grep reads them.
+ * Neither needs a list of folder names.
+ */
 export async function retrieveCodebase(
   input: RetrieveCodebaseInput,
   { permissionContext, signal = new AbortController().signal }: RetrieveCodebaseOptions,
 ): Promise<Output> {
   const root = resolveRoot(input.root)
-  const stat = safeStat(root)
-  const { files, truncated } =
-    existsSync(root) && stat?.isDirectory()
-      ? await walk(root, 15_000, signal, readDenyCheck(root, permissionContext))
-      : { files: [], truncated: false }
-  const terms = tokenize(input.query)
-  const includeSnippets = input.includeSnippets !== false
-  const matches = files
-    .map(path => scoreFile(path, root, terms, includeSnippets))
-    .filter((m): m is Match => m !== null)
-    .sort((a, b) => b.score - a.score || a.relativePath.localeCompare(b.relativePath))
-    .slice(0, input.maxResults ?? 10)
-  return { query: input.query, root, matches, searchedFiles: files.length, truncated }
+  if (!safeStat(root)?.isDirectory()) {
+    return { query: input.query, root, matches: [], searchedFiles: 0, truncated: false }
+  }
+  // Paths are printed under the root as spelled; give it one spelling.
+  const dir = normalize(root)
+  const ranking = createRanking(input.query)
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(getRipgrepTimeoutMs())])
+  const args = [
+    // A user's ripgrep settings could change what is printed.
+    '--no-config',
+    ...(await projectWalkArgs(dir, {
+      hidden: 'all',
+      maxFileBytes: MAX_FILE_BYTES,
+      signal: stop,
+    })),
+    '--iglob',
+    `!*{${[...SKIP_EXTS].join(',')}}`,
+  ]
+  const notebooks = new Set<string>()
+  const [listed, walked, searched] = await Promise.all([
+    listGitFiles(dir, stop),
+    ripGrep(['--files', ...args], dir, stop, { globsRelativeToTarget: true }).then(
+      paths => ({ paths, error: undefined }),
+      (error: unknown) => ({ paths: [] as string[], error }),
+    ),
+    ranking.needles.length === 0 ||
+      searchLines(
+        ['--fixed-strings', '--ignore-case', ...ranking.needles.flatMap(text => ['-e', text]), ...args],
+        dir,
+        stop,
+        (path, line, text) => {
+          // Lines of a notebook's file are not lines of its code.
+          if (isNotebook(path)) notebooks.add(path)
+          else ranking.addLine(path, line, text)
+        },
+      ),
+    ranking.definitionPattern !== undefined &&
+      searchLines(['-e', ranking.definitionPattern, ...args], dir, stop, ranking.addDefinition),
+  ])
+  signal.throwIfAborted()
+  if (listed === null && walked.error !== undefined) throw walked.error
+
+  // Ripgrep does not search everything git lists: not a symlink, nor a tracked
+  // file under an ignored folder. Those files are read here, and so are
+  // notebooks, and everything if ripgrep fails.
+  const isReadDenied = readDenyCheck(dir, permissionContext)
+  const byRipgrep = new Set(walked.paths.map(path => pathBelow(dir, path)))
+  const files: string[] = []
+  const unread: string[] = []
+  for (const path of listed ?? byRipgrep) {
+    if (isSkippedFile(path)) continue
+    const done = ranking.has(path) || (searched && byRipgrep.has(path))
+    if (done && !notebooks.has(path)) {
+      if (!isReadDenied?.(join(dir, path), false)) files.push(path)
+    } else {
+      unread.push(path)
+    }
+  }
+  const toRead = unread.slice(0, MAX_FILES_READ)
+  for (let at = 0; at < toRead.length && !stop.aborted; at += READS_AT_ONCE) {
+    await Promise.all(
+      toRead.slice(at, at + READS_AT_ONCE).map(async relativePath => {
+        const path = join(dir, relativePath)
+        if (isReadDenied) {
+          const isLink = await lstat(path).then(info => info.isSymbolicLink(), () => false)
+          if (isReadDenied(path, isLink)) return
+        }
+        const text = await readText(path)
+        if (text === null) return
+        files.push(relativePath)
+        ranking.addText(relativePath, text)
+      }),
+    )
+  }
+  signal.throwIfAborted()
+
+  const matches: Match[] = []
+  for (const file of ranking.rank(files)) {
+    if (matches.length >= (input.maxResults ?? 10)) break
+    const path = join(dir, file.path)
+    const text = await readText(path)
+    if (text === null) continue
+    const quote = ranking.excerpt(file, text, SNIPPET_LENGTH)
+    matches.push({
+      path,
+      relativePath: normalize(file.path),
+      score: Math.round(file.score * 100),
+      reason: reasonFor(file, quote?.line),
+      ...(input.includeSnippets !== false && quote && { snippet: quote.text }),
+    })
+  }
+  return {
+    query: input.query,
+    root,
+    matches,
+    searchedFiles: files.length,
+    truncated: stop.aborted || unread.length > toRead.length,
+  }
 }
 
 export const CodebaseRetrievalTool = buildTool({

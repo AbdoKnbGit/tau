@@ -23,6 +23,12 @@ import { countLinesChanged } from '../../utils/diff.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { isENOENT } from '../../utils/errors.js'
 import {
+  characterMissingFrom,
+  decodeFileBytes,
+  type FileEncoding,
+  missingCharacterMessage,
+} from '../../utils/fileEncoding.js'
+import {
   addLineNumbers,
   FILE_NOT_FOUND_CWD_NOTE,
   findSimilarFile,
@@ -252,19 +258,12 @@ export const FileEditTool = buildTool({
       }
     }
 
-    // Read the file as bytes first so we can detect encoding from the buffer
-    // instead of calling detectFileEncoding (which does its own sync readSync
-    // and would fail with a wasted ENOENT when the file doesn't exist).
     let fileContent: string | null
+    let encoding: FileEncoding = 'utf8'
     try {
-      const fileBuffer = await fs.readFileBytes(fullFilePath)
-      const encoding: BufferEncoding =
-        fileBuffer.length >= 2 &&
-        fileBuffer[0] === 0xff &&
-        fileBuffer[1] === 0xfe
-          ? 'utf16le'
-          : 'utf8'
-      fileContent = fileBuffer.toString(encoding).replaceAll('\r\n', '\n')
+      const decoded = decodeFileBytes(await fs.readFileBytes(fullFilePath))
+      encoding = decoded.encoding
+      fileContent = decoded.text.replaceAll('\r\n', '\n')
     } catch (e) {
       if (isENOENT(e)) {
         fileContent = null
@@ -500,6 +499,16 @@ export const FileEditTool = buildTool({
           actualOldString,
         },
         errorCode: 9,
+      }
+    }
+
+    const missingCharacter = characterMissingFrom(encoding, new_string)
+    if (missingCharacter !== undefined) {
+      return {
+        result: false,
+        behavior: 'ask',
+        message: missingCharacterMessage(missingCharacter),
+        errorCode: 12,
       }
     }
 
@@ -1061,7 +1070,7 @@ function staleReadRefusal(
 function readFileForEdit(absoluteFilePath: string): {
   content: string
   fileExists: boolean
-  encoding: BufferEncoding
+  encoding: FileEncoding
   lineEndings: LineEndingType
 } {
   try {

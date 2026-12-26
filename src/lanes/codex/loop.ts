@@ -77,7 +77,7 @@ import {
   resolveOpenAIRequestEffort,
   modelSupportsReasoning,
 } from '../../utils/model/openaiReasoning.js'
-import { OPENAI_AGENT_MODEL, OPENAI_CODEX_MODELS } from '../../utils/model/openaiGptModels.js'
+import { OPENAI_AGENT_MODEL, OPENAI_CODEX_MODELS, openAIInstructionsFollowInput } from '../../utils/model/openaiGptModels.js'
 
 // ─── Lane Implementation ─────────────────────────────────────────
 
@@ -200,6 +200,17 @@ export class CodexLane implements Lane {
       ? `${CODEX_TOOL_USAGE_RULES}\n${rawInstructions}`
       : rawInstructions
 
+    // From GPT-6.2 on, `instructions` are never cached: the prompt goes
+    // first in the input instead, ahead of the frozen anchor above.
+    const promptLeadsInput = openAIInstructionsFollowInput(model)
+    if (promptLeadsInput && instructions) {
+      inputItems.unshift({
+        type: 'message',
+        role: 'developer',
+        content: [{ type: 'input_text', text: instructions }],
+      })
+    }
+
     // Effort is independent of Anthropic thinking budgets. Use the same
     // preference resolution as the picker and the OpenAI provider.
     const reasoning = resolveReasoning(thinking, model, effort ?? null, !codexApi.isAzureResponsesEndpoint)
@@ -216,7 +227,7 @@ export class CodexLane implements Lane {
     void max_tokens
     const request: CodexResponsesRequest = {
       model,
-      instructions,
+      ...(!promptLeadsInput && { instructions }),
       input: inputItems,
       tools: codexTools,
       tool_choice: 'auto',

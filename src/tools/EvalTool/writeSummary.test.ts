@@ -28,6 +28,12 @@ test('written files: new, deleted, binary and edited', async () => {
     const edited = join(dir, 'a.txt')
     writeFileSync(edited, rows(10).replace('row 3\n', 'row 3\nextra\n'))
     expect(await describeWrittenFile(edited, rows(10), false)).toBe('changed line 4; lines below moved down 1 (old line 4 is now 5)')
+    // Not UTF-8, and nothing but an accent changed.
+    const latin1 = join(dir, 'latin1.txt')
+    writeFileSync(latin1, Buffer.from('caf\xe9\nth\xe9\n', 'latin1'))
+    const accents = await readTextForSummary(latin1)
+    writeFileSync(latin1, Buffer.from('caf\xe9\nth\xe8\n', 'latin1'))
+    expect(await describeWrittenFile(latin1, accents, false)).toBe('changed line 2')
     const created = join(dir, 'b.txt')
     writeFileSync(created, rows(3))
     expect(await describeWrittenFile(created, null, true)).toBe('new, 3 lines')

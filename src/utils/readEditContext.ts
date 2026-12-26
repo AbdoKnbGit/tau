@@ -1,5 +1,6 @@
 import { type FileHandle, open } from 'fs/promises'
 import { isENOENT } from './errors.js'
+import { decodeFileBytes, REPLACEMENT } from './fileEncoding.js'
 
 export const CHUNK_SIZE = 8 * 1024
 export const MAX_SCAN_BYTES = 10 * 1024 * 1024
@@ -63,6 +64,47 @@ export async function scanForContext(
   contextLines: number,
 ): Promise<EditContext> {
   if (needle === '') return { content: '', lineOffset: 1, truncated: false }
+  const found = await scanUtf8(handle, needle, contextLines)
+  if (found.truncated) return found
+  if (found.content !== '' && !found.content.includes(REPLACEMENT)) return found
+  // Not there, or with broken characters around it: the file may not be UTF-8.
+  const bytes = await readCappedBytes(handle)
+  const file = bytes && decodeFileBytes(bytes)
+  if (!file || file.encoding === 'utf8') return found
+  return contextInText(normalizeCRLF(file.text), needle, contextLines)
+}
+
+/** The same window as sliceContext, for a text that is already decoded. */
+function contextInText(
+  text: string,
+  needle: string,
+  contextLines: number,
+): EditContext {
+  const at = text.indexOf(needle)
+  if (at === -1) return { content: '', lineOffset: 1, truncated: false }
+  const end = at + needle.length
+  const before = text
+    .slice(Math.max(0, at - CHUNK_SIZE), at)
+    .split('\n')
+    .slice(-contextLines - 1)
+    .join('\n')
+  const after = text
+    .slice(end, end + CHUNK_SIZE)
+    .split(/(?<=\n)/)
+    .slice(0, contextLines + 1)
+    .join('')
+  return {
+    content: before + needle + after,
+    lineOffset: text.slice(0, at - before.length).split('\n').length,
+    truncated: false,
+  }
+}
+
+async function scanUtf8(
+  handle: FileHandle,
+  needle: string,
+  contextLines: number,
+): Promise<EditContext> {
   const needleLF = Buffer.from(needle, 'utf8')
   // Model sends LF; files may be CRLF. Count newlines to size the overlap for
   // the longer CRLF form; defer encoding the CRLF buffer until LF scan misses.
@@ -116,11 +158,17 @@ export async function scanForContext(
  * Reads the entire file via `handle` up to MAX_SCAN_BYTES. Returns null if the
  * file exceeds the cap. For the multi-edit path in FileEditToolDiff where
  * sequential replacements need the full string.
- *
+ */
+export async function readCapped(handle: FileHandle): Promise<string | null> {
+  const bytes = await readCappedBytes(handle)
+  return bytes && normalizeCRLF(decodeFileBytes(bytes).text)
+}
+
+/**
  * Single buffer, doubles on fill — ~log2(size/8KB) allocs instead of O(n)
  * chunks + concat. Reads directly into the right offset; no intermediate copies.
  */
-export async function readCapped(handle: FileHandle): Promise<string | null> {
+async function readCappedBytes(handle: FileHandle): Promise<Buffer | null> {
   let buf = Buffer.allocUnsafe(CHUNK_SIZE)
   let total = 0
   for (;;) {
@@ -141,7 +189,7 @@ export async function readCapped(handle: FileHandle): Promise<string | null> {
     total += bytesRead
     if (total > MAX_SCAN_BYTES) return null
   }
-  return normalizeCRLF(buf, total)
+  return buf.subarray(0, total)
 }
 
 /** buf.indexOf bounded to [0, end) without allocating a view. */
@@ -156,9 +204,7 @@ function countNewlines(buf: Buffer, start: number, end: number): number {
   return n
 }
 
-/** Decode buf[0..len) to utf8, normalizing CRLF only if CR is present. */
-function normalizeCRLF(buf: Buffer, len: number): string {
-  const s = buf.toString('utf8', 0, len)
+function normalizeCRLF(s: string): string {
   return s.includes('\r') ? s.replaceAll('\r\n', '\n') : s
 }
 
@@ -223,5 +269,9 @@ async function sliceContext(
   const out = len <= scratch.length ? scratch : Buffer.allocUnsafe(len)
   const { bytesRead: outRead } = await handle.read(out, 0, len, ctxStart)
 
-  return { content: normalizeCRLF(out, outRead), lineOffset, truncated: false }
+  return {
+    content: normalizeCRLF(out.toString('utf8', 0, outRead)),
+    lineOffset,
+    truncated: false,
+  }
 }

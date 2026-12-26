@@ -22,8 +22,10 @@ import { extractClaudeCodeHints } from '../../utils/claudeCodeHints.js';
 import { detectCodeIndexingFromCommand } from '../../utils/codeIndexing.js';
 import { isEnvTruthy, shouldMaintainProjectWorkingDir } from '../../utils/envUtils.js';
 import { isENOENT, ShellError } from '../../utils/errors.js';
-import { detectFileEncoding, detectLineEndings, getFileModificationTime, writeTextContent } from '../../utils/file.js';
+import { getFileModificationTime, writeTextContent } from '../../utils/file.js';
+import { decodeFileBytes, type FileEncoding } from '../../utils/fileEncoding.js';
 import { fileHistoryEnabled, fileHistoryTrackEdit } from '../../utils/fileHistory.js';
+import { detectLineEndingsForString } from '../../utils/fileRead.js';
 import { truncate } from '../../utils/format.js';
 import { getFsImplementation } from '../../utils/fsOperations.js';
 import { lazySchema } from '../../utils/lazySchema.js';
@@ -512,12 +514,12 @@ async function applySedEdit(simulatedEdit: {
   const fs = getFsImplementation();
 
   // Read original content for VS Code notification
-  const encoding = detectFileEncoding(absoluteFilePath);
+  let encoding: FileEncoding;
   let originalContent: string;
   try {
-    originalContent = await fs.readFile(absoluteFilePath, {
-      encoding
-    });
+    const decoded = decodeFileBytes(await fs.readFileBytes(absoluteFilePath));
+    encoding = decoded.encoding;
+    originalContent = decoded.text;
   } catch (e) {
     if (isENOENT(e)) {
       return {
@@ -537,7 +539,7 @@ async function applySedEdit(simulatedEdit: {
   }
 
   // Detect line endings and write new content
-  const endings = detectLineEndings(absoluteFilePath);
+  const endings = detectLineEndingsForString(originalContent.slice(0, 4096));
   writeTextContent(absoluteFilePath, newContent, encoding, endings);
 
   // Notify VS Code about the file change

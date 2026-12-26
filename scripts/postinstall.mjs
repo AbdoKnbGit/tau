@@ -24,20 +24,20 @@ import {
   resolveWindowsSystemExecutable,
 } from './platform-support.mjs';
 
-// Pinned to the latest stable upstream release reviewed on 2026-09-12.
+// Pinned to the latest stable upstream release reviewed on 2026-12-26.
 // Digests below are the release asset SHA-256 values published by GitHub:
-// https://github.com/BurntSushi/ripgrep/releases/tag/15.2.0
-export const RG_VERSION = '15.2.0';
+// https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0
+export const RG_VERSION = '16.0.0';
 
 // Map Node's (platform-arch) pair to the ripgrep release info
 const PLATFORM_MAP = {
-  'win32-x64':   { target: 'x86_64-pc-windows-msvc',   ext: 'zip',    binary: 'rg.exe', dir: 'x64-win32',   sha256: '71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5' },
-  'win32-arm64': { target: 'aarch64-pc-windows-msvc',  ext: 'zip',    binary: 'rg.exe', dir: 'arm64-win32', sha256: 'e4abca10c3a64ebea742667dd7009449d49403db5460dd6873e389fa2945360f' },
-  'darwin-x64':  { target: 'x86_64-apple-darwin',       ext: 'tar.gz', binary: 'rg',     dir: 'x64-darwin',  sha256: 'af7825fcc69a2afc7a7aea55fc9af90e26421d8f20fe59df32e233c0b8a231c1' },
-  'darwin-arm64':{ target: 'aarch64-apple-darwin',      ext: 'tar.gz', binary: 'rg',     dir: 'arm64-darwin',sha256: '3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4' },
-  'linux-x64':   { target: 'x86_64-unknown-linux-musl', ext: 'tar.gz', binary: 'rg',     dir: 'x64-linux',   sha256: '33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c' },
-  'linux-arm64': { target: 'aarch64-unknown-linux-gnu', ext: 'tar.gz', binary: 'rg',     dir: 'arm64-linux', sha256: 'a740b91c82eaf9914cfedd353572f2791cbe0162c84101ee0951058f4dcbc90d' },
-  'linux-arm64-musl': { target: 'aarch64-unknown-linux-musl', ext: 'tar.gz', binary: 'rg', dir: 'arm64-linux', sha256: '800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915' },
+  'win32-x64':   { target: 'x86_64-pc-windows-msvc',   ext: 'zip',    binary: 'rg.exe', dir: 'x64-win32',   sha256: 'f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931' },
+  'win32-arm64': { target: 'aarch64-pc-windows-msvc',  ext: 'zip',    binary: 'rg.exe', dir: 'arm64-win32', sha256: '3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a' },
+  'darwin-x64':  { target: 'x86_64-apple-darwin',       ext: 'tar.gz', binary: 'rg',     dir: 'x64-darwin',  sha256: 'aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa' },
+  'darwin-arm64':{ target: 'aarch64-apple-darwin',      ext: 'tar.gz', binary: 'rg',     dir: 'arm64-darwin',sha256: '5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1' },
+  'linux-x64':   { target: 'x86_64-unknown-linux-musl', ext: 'tar.gz', binary: 'rg',     dir: 'x64-linux',   sha256: '54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0' },
+  'linux-arm64': { target: 'aarch64-unknown-linux-gnu', ext: 'tar.gz', binary: 'rg',     dir: 'arm64-linux', sha256: '0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740' },
+  'linux-arm64-musl': { target: 'aarch64-unknown-linux-musl', ext: 'tar.gz', binary: 'rg', dir: 'arm64-linux', sha256: '374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110' },
 };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
