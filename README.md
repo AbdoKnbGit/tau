@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Logo.png" alt="Tau logo" width="120">
+  <img src="docs/tau-logo.png" alt="Tau logo" width="120">
 </p>
 
 # Tau - Your Adaptive Coding Agent
@@ -79,7 +79,10 @@ Everything a full agent loop needs is built in: tools, skills, subagents, MCP se
 See every tool, grouped by what it does, in **[TOOLS.md](TOOLS.md)**.
 
 <p align="center">
-  <img src="docs/agent%20loop.png" alt="Tau's agent loop: plan, gather context, run tools on files, shell and browser, verify, then fix or report" width="560">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-in-60-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-in-60-seconds.webp" alt="Tau in 60 seconds: it plans, builds, tests and reviews an app in the terminal" width="100%">
+  </picture>
 </p>
 
 ### Orchestrate other sessions
@@ -89,7 +92,10 @@ Start a session with `tau --peer`, or run `/peers on` in one, to let it take tas
 The orchestrator only reads and delegates, a worker follows the orchestrator's bypass for that task only, and no prompt cache is broken. [How it works](docs/orchestrator.md).
 
 <p align="center">
-  <img src="docs/Orchestor-worker.png" alt="One orchestrator session and three worker sessions, each on a different provider and model" width="720">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-orchestrates-in-34-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-orchestrates-in-34-seconds.webp" alt="One Tau session hands out the work to three others, each on its own model; together they build a live globe of 17,004 satellites" width="100%">
+  </picture>
 </p>
 
 ### Tau renders every terminal output (LaTeX, inline images, Mermaid)
@@ -104,23 +110,12 @@ Replies are drawn in the terminal instead of left as raw text, with every provid
 
 When something cannot be drawn, Tau says why and keeps the source. When a reply runs past the screen, **Jump to bottom** or **Ctrl+End** brings you back to the latest output.
 
-<table>
-  <tr>
-    <td align="center" width="33%"><img src="docs/code.png" alt="A Python code block with line numbers and a Copy code button"><br><sub>Code</sub></td>
-    <td align="center" width="33%"><img src="docs/gant.png" alt="A Gantt schedule drawn in the terminal"><br><sub>Gantt</sub></td>
-    <td align="center" width="33%"><img src="docs/micro-flow.png" alt="A flowchart drawn in the terminal"><br><sub>Flowchart</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/Sequence.png" alt="A sequence diagram drawn in the terminal"><br><sub>Sequence</sub></td>
-    <td align="center"><img src="docs/state.png" alt="A state diagram drawn in the terminal"><br><sub>State</sub></td>
-    <td align="center"><img src="docs/tables.png" alt="A bordered table with Copy table Markdown and Copy safe TSV buttons"><br><sub>Tables</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/uml.png" alt="A UML class diagram with Show source and copy buttons"><br><sub>UML class</sub></td>
-    <td align="center"><img src="docs/Latex.png" alt="LaTeX math rendered as Unicode"><br><sub>LaTeX</sub></td>
-    <td align="center"><img src="docs/inline.png" alt="An image Tau read, shown inline in the terminal"><br><sub>Inline image</sub></td>
-  </tr>
-</table>
+<p align="center">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-draws-in-42-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-draws-in-42-seconds.webp" alt="Tau explains a picture of a black hole in the terminal: the picture itself, a page of LaTeX, nine kinds of diagrams and charts, code and a table; then the code, the table and a diagram are copied out with their format intact" width="100%">
+  </picture>
+</p>
 
 ### Optimized tools
 
@@ -128,26 +123,15 @@ We put work into every tool so it does its job as well as possible. Search is a 
 
 Reading files got the same treatment. Tau reads by signal and starts from a skeleton of the file, so when it needs one function in an 800-line file, it reads those 50 lines instead of the whole file. The Bash tool follows best practices by default, and commands go through a security classifier built on a Go shell parser. All of this keeps noise out of the context window and cuts down on turns wasted by commands that fail.
 
-### Optional background language diagnostics
-
-Language servers are **off by default** to keep startup memory low. File search, reading, tree-sitter file outlines, editing, and project test/type-check commands work without an LSP process or a persistent language-server index.
-
-For automatic background diagnostics, enable **Background language diagnostics (LSP)** in `/config`, or set `"lspEnabled": true` in `.claude/settings.local.json`. This starts the enabled language-server plugins and can use substantial RAM on large projects. Turning it off stops their processes and clears pending diagnostic state. The tool catalog and system prompt do not change when LSP starts or stops.
-
-<p align="center">
-  <img src="docs/LSP.PNG" alt="Tau reporting new diagnostics from the language server" width="560">
-</p>
-
 ### Snapshots and time travel
 
 Tau keeps snapshots of your working tree in a shadow git repo, separate from your project `.git`, so your branches and history are never touched. The agent can save, list, diff and restore them, which gives you real time travel: go back to how your files looked an hour ago, then return to where you were. You can also try two approaches to the same problem, snapshot each one, and keep the one you like better. And if the agent breaks something or a session crashes halfway through a task, your last good state is still there, one restore away. Files over 2 MB are skipped so the store stays small, and old snapshots are cleaned up every week.
 
 <p align="center">
-  <img src="docs/snapchot.PNG" alt="Listing snapshots, saving a new one and diffing it against the previous one">
-</p>
-
-<p align="center">
-  <img src="docs/snapchot%202.PNG" alt="Restoring an older snapshot, then restoring back">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-time-travels-in-63-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-time-travels-in-63-seconds.webp" alt="Tau takes a paper world through the four seasons and saves each one as a snapshot, runs the whole year back to spring, tries two ideas and keeps one, brings everything back after a crash with one restore, and takes back a single message with /rewind" width="100%">
+  </picture>
 </p>
 
 **`/rewind`** goes back within the session itself, one message at a time. Type `/rewind` (or `/checkpoint`), or press Esc twice on an empty prompt while Tau is idle, then pick the message to go back to:
@@ -177,60 +161,46 @@ Start Tau with `tau --remote-local` to have it on from launch. When a phone firs
 
 The global link is also how you work together. Share that one link and your teammates can join the session and work in it with you.
 
-<p align="center">
-  <img src="docs/remote.PNG" alt="A Tau session on the computer" width="70%">
-  <img src="docs/remote-phone.jpeg" alt="The same session on a phone" width="20%">
-</p>
-
 ### Python kernel in the loop
 
 This is one of the biggest reasons Tau costs less than other agents. Tau has a persistent Python kernel, so anything Python can do, Tau can do too. Say you want insights from 20 CSV files. A typical agent works through them one at a time, which easily adds up to 30 turns. Every file it reads stays in the context window, so each turn costs more than the one before, and you pay again for the turns spent fixing mistakes on the way. Tau writes the whole workflow as one Python cell, runs it in a single turn and gets back only the result. The context stays clean, the logic sits in one place so problems are easy to spot, the answer is better, and the bill is much smaller.
 
-CSV files are only one example. The same goes for counting and ranking things across a codebase, auditing many files at once, cross-checking data, or making the same change everywhere. The kernel keeps its state between cells, can call your other Tau tools from inside the code, and draws charts right in the terminal, like this one:
+CSV files are only one example. The same goes for counting and ranking things across a codebase, auditing many files at once, cross-checking data, or making the same change everywhere. The kernel keeps its state between cells, can call your other Tau tools from inside the code, and draws charts right in the terminal. Here it reads the GPS files of 72 storks in one cell and draws their journeys:
 
 <p align="center">
-  <img src="docs/kernel.PNG" alt="Tau running one Python cell that charts the most modified files in git history" width="640">
-</p>
-
-<p align="center">
-  <img src="docs/kernel.gif" alt="Tau counting lines of code with its persistent Python kernel" width="640">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-runs-python-in-54-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-runs-python-in-54-seconds.webp" alt="72 storks left 72 GPS files. Reading them one after the other fills the context window after 11 files. Tau reads all 72 in one Python cell, draws the map of their journeys in the terminal, and answers the next question with one more cell" width="100%">
+  </picture>
 </p>
 
 ### Browser automation
 
 Tau can do in a browser what you can do: inspect your frontend design, check your email, compare prices, book you a flight. It uses a real Chrome window with real clicks and typing, and it reads the page console and network too, so errors in the app you are building come straight back to it.
 
+**The browser is optional.** To turn it on, type `/tools`, go to **Browser** and press `→` (`←` turns it off). In cheap mode, switch with `/mode normal` first.
+
 The Browser tool can also enter cross-origin iframes and replay saved flows with runtime parameters. Sensitive input is excluded from recordings. See [browser frames and flows](docs/browser-frames-and-flows.md) for usage and limits.
 
 <p align="center">
-  <img src="docs/Browser-frontend.PNG" alt="Tau testing the filters and sorting of a local shop page" width="640">
-</p>
-
-<p align="center">
-  <img src="docs/work.gif" alt="Tau finding the cheapest PC for GTA 6 on Amazon and saving a screenshot of the listing">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-browser-in-70-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-browser-in-70-seconds.webp" alt="Tau plans a trip in a real browser: it finds a hostel on Booking.com, picks the bed, stops before the personal details, saves photos of the sights and builds the walking route in Google Maps" width="100%">
+  </picture>
 </p>
 
 ### Subagents that stay alive
 
 In most harnesses a subagent lives a short life: it gets spawned, does its job and dies. Tau treats a subagent like a real worker. You can name it, talk to it while it works and send it new instructions. When agents run in parallel and need to edit the same file, Tau makes them take turns, so their changes never overlap. And a finished agent doesn't die. It stays alive with all the context it gathered, so you can hand it the next task instead of paying for a fresh agent to read everything again. Each agent can also run on its own provider and model. You get better orchestration, no overlapping edits and a smaller bill.
 
-Here a named agent looks for bugs, gets a follow-up task after it has finished, and reports back with the fixes:
+**Open any subagent's conversation.** Every subagent has its own conversation, and you can open it while the agent works or after it is done. Click the agent in the chat, or open `/children` (every subagent of the session, running and finished) and press `o`, to see the task it was given, each tool it ran with its input and result, and its answer. `/children`, `/tasks` and `/diff` open even while Tau is working, and when only finished agents are left, the `agents done` pill under the prompt leads to them (↓, then Enter). Type to send an agent a follow-up: a running agent gets it at its next step, and a finished one picks up where it left off. `/stop` stops it, `/diff` shows the files it edited turn by turn in a diff you can scroll, and Esc takes you back to the main chat. Agents started in parallel each open on their own. Opening an agent sends nothing to the model, so it costs no tokens and the prompt cache keeps working.
 
 <p align="center">
-  <img src="docs/Agent1.PNG" alt="Spawning a named subagent that looks for bugs">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-keeps-agents-alive-in-68-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-keeps-agents-alive-in-68-seconds.webp" alt="Three named subagents with their own models build a run of 14,015 dominoes. You open one of them while it works and tell it to make five turns, all three write to one file one after another, the run falls into the Great Wave, and a finished agent gets its next task: The Starry Night" width="100%">
+  </picture>
 </p>
-
-<p align="center">
-  <img src="docs/Agent2.PNG" alt="Sending the finished agent a follow-up task">
-</p>
-
-<p align="center">
-  <img src="docs/Agent33.PNG" alt="The agent reporting back with the verified fixes">
-</p>
-
-### Open any subagent's conversation
-
-Every subagent has its own conversation, and you can open it while the agent works or after it is done. Click the agent in the chat, or open `/children` (every subagent of the session, running and finished) and press `o`, to see the task it was given, each tool it ran with its input and result, and its answer. `/children`, `/tasks` and `/diff` open even while Tau is working, and when only finished agents are left, the `agents done` pill under the prompt leads to them (↓, then Enter). Type to send an agent a follow-up: a running agent gets it at its next step, and a finished one picks up where it left off. `/stop` stops it, `/diff` shows the files it edited turn by turn in a diff you can scroll, and Esc takes you back to the main chat. Agents started in parallel each open on their own. Opening an agent sends nothing to the model, so it costs no tokens and the prompt cache keeps working.
 
 ### Configurable sub-agent model
 
@@ -250,7 +220,10 @@ It applies to the built-in agents and to agent files that don't name their own m
 Tau thinks about your money and your preferences before anything else. A normal workflow doesn't need skills, agents or MCP servers, so you can leave them off and stay in cheap mode. When you need them, one command turns them on: `/mode normal`. You don't need an MCP server for things like diagrams or browser automation either, because those tools are built into Tau. Switch each of them on or off with `/tools`, so you pay less, or nothing, for what you don't use.
 
 <p align="center">
-  <img src="docs/cheap.PNG" alt="Tau start screen in cheap mode" width="720">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-saves-tokens-in-28-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-saves-tokens-in-28-seconds.webp" alt="A cut-open house. Tau with nothing added is the ground floor: one “hi” costs 21,555 tokens. The project grows, and memory, optional tools, MCP servers, plugins, agents and skills come down as new rooms, each as big as the tokens it costs, up to 45,146. /mode cheap switches their lights off, and the same “hi” costs 16,409. /mode normal switches everything on again" width="100%">
+  </picture>
 </p>
 
 ### GitHub automation and repo management
@@ -283,6 +256,13 @@ Commands run by Tau's Bash and PowerShell tools, including the ones you type wit
 ### High-visibility monitoring and reporting
 
 Tau separates live usage, session statistics, and final reports, so you can monitor consumption while still producing readable end-of-session summaries.
+
+<p align="center">
+  <picture>
+    <source srcset="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-shows-everything-in-66-seconds.avif" type="image/avif">
+    <img src="https://raw.githubusercontent.com/AbdoKnbGit/tau/master/docs/tau-shows-everything-in-66-seconds.webp" alt="A pocket watch whose missing parts are built by three agents. /children lists the agents that are at work, a click opens each one, and the wheels get the teeth from their files. Ctrl+O shows every step and every changed line, /history every message with the files it changed, /diff every changed file, /context how full the window is, /statistics 99% of the input from the cache, /usage what is left of every plan, and /stats the whole year as tiles around the watch" width="100%">
+  </picture>
+</p>
 
 ### Reads the rules and skills your team already wrote
 
