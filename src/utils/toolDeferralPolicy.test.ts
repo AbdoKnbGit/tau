@@ -37,7 +37,7 @@ console.log('tool deferral cache policy:')
 
 // Automatic prefix cache, or a session-pinned prompt_cache_key.
 const EXCLUDED: APIProvider[] = [
-  'deepseek', 'mimo', 'fireworks', 'moonshot', 'cloudflare', 'mistral', 'lxd',
+  'deepseek', 'mimo', 'fireworks', 'together', 'moonshot', 'cloudflare', 'mistral', 'lxd',
   'glm', 'minimax',
 ] as APIProvider[]
 

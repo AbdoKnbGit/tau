@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +9,8 @@ import { loadBuiltRuntime } from './helpers/ink-built-runtime.mjs'
 // An agent's experimental.cacheTtl ("5m" or "1h") on every lane that has a
 // cache-lifetime control: Anthropic cache markers (Anthropic, Bedrock, Vertex,
 // Foundry), OpenRouter's Claude rows and Gemini's explicit cache. Every other
-// lane ignores it, and a session without it sends what it always sent.
+// lane ignores it, and a session without it sends what it always sent. With an
+// Anthropic API key the chat keeps its cache for an hour, unless told otherwise.
 const cwd = process.cwd()
 const root = mkdtempSync(join(tmpdir(), 'tau-agent-cache-ttl-'))
 mkdirSync(join(root, 'config'))
@@ -20,7 +21,7 @@ Object.assign(process.env, {
   DISABLE_AUTOUPDATER: '1',
   TAU_OPENROUTER_REASONING_CATALOG: '0',
 })
-delete process.env.ENABLE_PROMPT_CACHING_1H_OPENROUTER
+for (const name of ['ENABLE_PROMPT_CACHING_1H_OPENROUTER', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'ANTHROPIC_BASE_URL']) delete process.env[name]
 process.chdir(root)
 after(async () => {
   process.chdir(cwd)
@@ -29,8 +30,8 @@ after(async () => {
 
 const r = await loadBuiltRuntime({
   paths: ['src/services/api/claude.ts', 'src/lanes/openai-compat/transformers/openrouter.ts',
-    'src/services/api/providers/gemini_cache.ts'],
-  exports: ['getCacheControl', 'buildSystemPromptBlocks', 'addCacheBreakpoints', 'resolveMarkerCacheTtl',
+    'src/services/api/providers/gemini_cache.ts', 'src/utils/forcedProvider.ts', 'src/utils/settings/settingsCache.ts'],
+  exports: ['getChosenCacheTtl', 'runWithForcedProvider', 'resetSettingsCache', 'getCacheControl', 'buildSystemPromptBlocks', 'addCacheBreakpoints', 'resolveMarkerCacheTtl',
     'openrouterTransformer', 'getOrCreateCacheWithUsage'],
 })
 
@@ -53,6 +54,51 @@ test('Anthropic markers carry the agent lifetime on every breakpoint, both ways'
   assert.ok(stamped.every(marker => marker.includes('"ttl":"1h"')), stamped.join(' '))
   const session = r.addCacheBreakpoints([user, assistant, { ...user, uuid: 'u2' }], true, 'agent:custom')
   assert.ok(markers(session).every(marker => !marker.includes('ttl')))
+})
+
+test('with an Anthropic key the chat keeps its cache an hour, every other request five minutes', () => {
+  const on = (provider, querySource) =>
+    r.runWithForcedProvider({ provider }, () => r.getCacheControl({ querySource }).ttl ?? '5m')
+  const chat = ['repl_main_thread', 'repl_main_thread:outputStyle:custom']
+  const rest = ['agent:custom', 'compact', 'hook_prompt', 'auto_mode', undefined]
+  const start = (env, setting) => {
+    delete process.env.CLAUDE_CODE_PROMPT_CACHE_TTL
+    if (env) process.env.CLAUDE_CODE_PROMPT_CACHE_TTL = env
+    writeFileSync(join(root, 'config', 'settings.json'), JSON.stringify(setting ? { promptCacheTtl: setting } : {}))
+    r.resetSettingsCache()
+    r.getChosenCacheTtl.cache.clear()
+  }
+  try {
+    for (const [env, setting, forChat, forPrint] of [
+      [undefined, undefined, '1h', '5m'],
+      [undefined, '5m', '5m', '5m'],
+      [undefined, '1h', '1h', '1h'],
+      ['5m', '1h', '5m', '5m'],
+      ['1h', '5m', '1h', '1h'],
+      ['2h', undefined, '1h', '5m'],
+    ]) {
+      start(env, setting)
+      const label = `env ${env}, setting ${setting}`
+      for (const source of chat) assert.equal(on('firstParty', source), forChat, label)
+      assert.equal(on('firstParty', 'sdk'), forPrint, label)
+      for (const source of rest) assert.equal(on('firstParty', source), '5m', `${label}, ${source}`)
+      for (const provider of ['bedrock', 'vertex', 'foundry', 'agentrouter', 'openrouter', 'antigravity', 'together']) {
+        for (const source of [...chat, 'sdk']) assert.equal(on(provider, source), '5m', `${label}, ${provider}`)
+      }
+    }
+    // A gateway may not know the hour: there it takes a choice.
+    process.env.ANTHROPIC_BASE_URL = 'https://gateway.example'
+    start()
+    assert.equal(on('firstParty', chat[0]), '5m')
+    start('1h')
+    assert.equal(on('firstParty', chat[0]), '1h')
+    // A change under way waits for the next start; it would write the whole prompt again.
+    process.env.CLAUDE_CODE_PROMPT_CACHE_TTL = '5m'
+    assert.equal(on('firstParty', chat[0]), '1h')
+  } finally {
+    delete process.env.ANTHROPIC_BASE_URL
+    start()
+  }
 })
 
 test('only native Anthropic providers carry the lifetime inside markers', () => {

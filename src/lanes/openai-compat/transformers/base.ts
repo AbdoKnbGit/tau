@@ -38,6 +38,7 @@ export type ProviderId =
   | 'lxd'
   | 'mimo'
   | 'fireworks'
+  | 'together'
   | 'cloudflare'
   | 'cline'
   | 'iflow'

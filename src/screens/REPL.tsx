@@ -94,7 +94,7 @@ import { SpinnerWithVerb, BriefIdleStatus, type SpinnerMode } from '../component
 import { TauMascot } from '../components/TauMascot/TauMascot.js';
 import { getSystemPrompt } from '../constants/prompts.js';
 import { buildEffectiveSystemPrompt } from '../utils/systemPrompt.js';
-import { getSystemContext, getUserContext } from '../context.js';
+import { getSystemContext, getUserContext, restoreOpening } from '../context.js';
 import { getMemoryFiles } from '../utils/claudemd.js';
 import { startBackgroundHousekeeping } from '../utils/backgroundHousekeeping.js';
 import { getTotalCost, saveCurrentSessionCosts, resetCostState, getStoredSessionCosts } from '../cost-tracker.js';
@@ -212,7 +212,7 @@ import type { ProcessUserInputContext } from '../utils/processUserInput/processU
 import type { PastedContent } from '../utils/config.js';
 import { capturePlanFileOwner, copyPlanForFork, copyPlanForResume, isPlanFileOwnerCurrent, onPlanFileRenameNotice, setPlanSlug, showPlanFileRenameNotices } from '../utils/plans.js';
 import { cancelPlanApprovalNaming, cancelStalePlanApprovalNaming, startPlanApprovalNaming, startPlanApprovalNamingAfterClear } from '../utils/planApprovalNaming.js';
-import { clearSessionMetadata, resetSessionFilePointer, adoptResumedSessionFile, removeTranscriptMessage, restoreSessionMetadata, getCurrentSessionTitle, isEphemeralToolProgress, isLoggableMessage, saveWorktreeState, getAgentTranscript } from '../utils/sessionStorage.js';
+import { clearSessionMetadata, resetSessionFilePointer, adoptResumedSessionFile, removeTranscriptMessage, restoreSessionMetadata, getCurrentSessionTitle, isEphemeralToolProgress, isLoggableMessage, saveWorktreeState, getAgentTranscript, getTranscriptPath } from '../utils/sessionStorage.js';
 import { deserializeMessages } from '../utils/conversationRecovery.js';
 import { extractReadFilesFromMessages, extractBashToolsFromMessages } from '../utils/queryHelpers.js';
 import { resetMicrocompactState } from '../services/compact/microCompact.js';
@@ -309,7 +309,6 @@ import { useRateLimitWarningNotification } from 'src/hooks/notifs/useRateLimitWa
 import { useDeprecationWarningNotification } from 'src/hooks/notifs/useDeprecationWarningNotification.js';
 import { useIDEStatusIndicator } from 'src/hooks/notifs/useIDEStatusIndicator.js';
 import { useModelMigrationNotifications } from 'src/hooks/notifs/useModelMigrationNotifications.js';
-import { useCanSwitchToExistingSubscription } from 'src/hooks/notifs/useCanSwitchToExistingSubscription.js';
 import { useTeammateLifecycleNotification } from 'src/hooks/notifs/useTeammateShutdownNotification.js';
 import { useFastModeNotification } from 'src/hooks/notifs/useFastModeNotification.js';
 import { AutoRunIssueNotification, shouldAutoRunIssue, getAutoRunIssueReasonText, getAutoRunCommand, type AutoRunIssueReason } from '../utils/autoRunIssue.js';
@@ -854,7 +853,6 @@ export function REPL({
   const [showDesktopUpsellStartup, setShowDesktopUpsellStartup] = useState(() => shouldShowDesktopUpsellStartup());
   // notifications
   useModelMigrationNotifications();
-  useCanSwitchToExistingSubscription();
   useIDEStatusIndicator({
     ideSelection,
     mcpClients,
@@ -2093,6 +2091,7 @@ export function REPL({
       if (entrypoint !== 'fork') {
         exitRestoredWorktree();
         restoreWorktreeForResume(log.worktreeSession);
+        restoreOpening(log.fullPath);
         adoptResumedSessionFile();
         void restoreRemoteAgentTasks({
           abortController: new AbortController(),
@@ -5856,11 +5855,13 @@ export function REPL({
               return;
             }
             const newAbortController = createAbortController();
+            // The summary needs the tools the conversation was cached with.
+            if (shouldWaitForMcpAtLaunch(true)) await waitForMcpLaunchBarrier(newAbortController.signal);
             const context = getToolUseContext(compactMessages, [], newAbortController, mainLoopModel);
             const appState = context.getAppState();
             const defaultSysPrompt = await getSystemPrompt(context.options.tools, context.options.mainLoopModel, Array.from(appState.toolPermissionContext.additionalWorkingDirectories.keys()), context.options.mcpClients);
             const systemPrompt = buildEffectiveSystemPrompt({
-              mainThreadAgentDefinition: undefined,
+              mainThreadAgentDefinition,
               toolUseContext: context,
               customSystemPrompt: context.options.customSystemPrompt,
               defaultSystemPrompt: defaultSysPrompt,
@@ -5898,6 +5899,9 @@ export function REPL({
             setConversationId(randomUUID());
             runPostCompactCleanup(context.options.querySource, context.agentId);
             if (direction === 'from') {
+              // The messages kept in front of the summary stay cached only
+              // behind the opening they were sent with.
+              restoreOpening(getTranscriptPath());
               const r = textForResubmit(message);
               if (r) {
                 setInputValue(r.text);

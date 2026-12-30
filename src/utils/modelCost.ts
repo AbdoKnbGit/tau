@@ -14,11 +14,19 @@ import {
   CLAUDE_OPUS_4_7_CONFIG,
   CLAUDE_OPUS_4_8_CONFIG,
   CLAUDE_OPUS_4_CONFIG,
+  CLAUDE_FABLE_5_1_CONFIG,
+  CLAUDE_FABLE_5_2_CONFIG,
+  CLAUDE_FABLE_5_CONFIG,
+  CLAUDE_HAIKU_5_5_CONFIG,
   CLAUDE_OPUS_5_CONFIG,
   CLAUDE_OPUS_5_5_CONFIG,
+  CLAUDE_OPUS_5_6_CONFIG,
   CLAUDE_SONNET_4_5_CONFIG,
   CLAUDE_SONNET_4_6_CONFIG,
   CLAUDE_SONNET_4_CONFIG,
+  CLAUDE_SONNET_5_5_CONFIG,
+  CLAUDE_SONNET_5_6_CONFIG,
+  CLAUDE_SONNET_5_CONFIG,
 } from './model/configs.js'
 import {
   firstPartyNameToCanonical,
@@ -38,6 +46,7 @@ import { commandCodeRegistryPrice } from './model/commandCodeRegistry.js'
 import { FIREWORKS_AUTO_MODEL, FIREWORKS_MODEL_PREFIX } from './model/fireworksCatalog.js'
 import { getXaiCatalogPrice } from './model/xaiCatalog.js'
 import { getMetaCatalogPrice } from './model/metaCatalog.js'
+import { getTogetherModelMeta } from './model/togetherCatalog.js'
 import { lookupGatewayListPrice } from './model/gatewayListPrices.js'
 import { isOllamaCloudModel } from './model/localModelContext.js'
 import { ollamaCloudCosts } from './model/ollamaCloudCatalog.js'
@@ -78,7 +87,7 @@ export const COST_TIER_5_25 = {
   webSearchRequests: 0.01,
 } as const satisfies ModelCosts
 
-// Pricing tier for Opus 5.5: $4 input / $20 output per Mtok
+// Pricing tier for Opus 5.5 and 5.6: $4 input / $20 output per Mtok
 export const COST_TIER_4_20 = {
   inputTokens: 4,
   outputTokens: 20,
@@ -87,12 +96,68 @@ export const COST_TIER_4_20 = {
   webSearchRequests: 0.01,
 } as const satisfies ModelCosts
 
-// Pricing tier for Sonnet 5.5: $2 input / $10 output per Mtok
+// Pricing tier for Sonnet 5, also used for Antigravity's Sonnet 5.5: $2 input
+// / $10 output per Mtok
 export const COST_TIER_2_10 = {
   inputTokens: 2,
   outputTokens: 10,
   promptCacheWriteTokens: 2.5,
   promptCacheReadTokens: 0.2,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Sonnet 5.5 and 5.6: Sonnet 5's rates with cache reads at half the price
+export const COST_SONNET_55 = {
+  ...COST_TIER_2_10,
+  promptCacheReadTokens: 0.1,
+} as const satisfies ModelCosts
+
+// Haiku 5.5: $0.10 input / $0.50 output per Mtok, five times that for a
+// request whose whole prompt, cached tokens included, is over 100K tokens
+export const COST_HAIKU_55 = {
+  inputTokens: 0.1,
+  outputTokens: 0.5,
+  promptCacheWriteTokens: 0.125,
+  promptCacheReadTokens: 0.01,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+const HAIKU_55_LONG_PROMPT_TOKENS = 100_000
+const COST_HAIKU_55_LONG_PROMPT = {
+  inputTokens: 0.5,
+  outputTokens: 2.5,
+  promptCacheWriteTokens: 0.625,
+  promptCacheReadTokens: 0.05,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Fable 5.2: $8 input / $40 output per Mtok
+const COST_FABLE_52 = {
+  inputTokens: 8,
+  outputTokens: 40,
+  promptCacheWriteTokens: 10,
+  promptCacheReadTokens: 0.2,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+
+// Fable 5 and 5.1: $10 input / $50 output per Mtok, at different cache reads
+const COST_FABLE_5 = {
+  inputTokens: 10,
+  outputTokens: 50,
+  promptCacheWriteTokens: 12.5,
+  promptCacheReadTokens: 1,
+  webSearchRequests: 0.01,
+} as const satisfies ModelCosts
+const COST_FABLE_51 = {
+  ...COST_FABLE_5,
+  promptCacheReadTokens: 0.25,
+} as const satisfies ModelCosts
+
+// Opus 5.5 in fast mode: twice its standard rates
+export const COST_OPUS_55_FAST = {
+  inputTokens: 8,
+  outputTokens: 40,
+  promptCacheWriteTokens: 10,
+  promptCacheReadTokens: 0.4,
   webSearchRequests: 0.01,
 } as const satisfies ModelCosts
 
@@ -371,6 +436,25 @@ function getMetaModelCosts(model: string, usage: Usage): ModelCosts | null {
 }
 
 /**
+ * Together's own list price, for a model the models.dev catalogue has not
+ * priced: before its first download, or where it does not list the model.
+ * Together does not charge for cache writes.
+ */
+function getTogetherListedCosts(model: string): ModelCosts | null {
+  if (getAPIProvider() !== 'together') return null
+  const price = getTogetherModelMeta(model)?.price
+  if (!price) return null
+  const [inputTokens, promptCacheReadTokens, outputTokens] = price
+  return {
+    inputTokens,
+    outputTokens,
+    promptCacheReadTokens,
+    promptCacheWriteTokens: inputTokens,
+    webSearchRequests: 0,
+  }
+}
+
+/**
  * Get the cost tier for Opus 4.6 based on fast mode.
  */
 export function getOpus46CostTier(fastMode: boolean): ModelCosts {
@@ -378,6 +462,13 @@ export function getOpus46CostTier(fastMode: boolean): ModelCosts {
     return COST_TIER_30_150
   }
   return COST_TIER_5_25
+}
+
+/** What a model costs in fast mode, or undefined when Tau has none for it. */
+export function getFastModeCosts(model: string): ModelCosts | undefined {
+  return getCanonicalName(model) === 'claude-opus-5-5'
+    ? COST_OPUS_55_FAST
+    : undefined
 }
 
 // @[MODEL LAUNCH]: Add a pricing entry for the new model below.
@@ -411,10 +502,49 @@ export const MODEL_COSTS: Record<ModelShortName, ModelCosts> = {
     COST_TIER_5_25,
   [firstPartyNameToCanonical(CLAUDE_OPUS_5_CONFIG.firstParty)]: COST_TIER_5_25,
   [firstPartyNameToCanonical(CLAUDE_OPUS_5_5_CONFIG.firstParty)]: COST_TIER_4_20,
+  [firstPartyNameToCanonical(CLAUDE_OPUS_5_6_CONFIG.firstParty)]: COST_TIER_4_20,
+  [firstPartyNameToCanonical(CLAUDE_SONNET_5_CONFIG.firstParty)]:
+    COST_TIER_2_10,
+  [firstPartyNameToCanonical(CLAUDE_SONNET_5_5_CONFIG.firstParty)]:
+    COST_SONNET_55,
+  [firstPartyNameToCanonical(CLAUDE_SONNET_5_6_CONFIG.firstParty)]:
+    COST_SONNET_55,
+  [firstPartyNameToCanonical(CLAUDE_HAIKU_5_5_CONFIG.firstParty)]:
+    COST_HAIKU_55,
+  [firstPartyNameToCanonical(CLAUDE_FABLE_5_CONFIG.firstParty)]: COST_FABLE_5,
+  [firstPartyNameToCanonical(CLAUDE_FABLE_5_1_CONFIG.firstParty)]:
+    COST_FABLE_51,
+  [firstPartyNameToCanonical(CLAUDE_FABLE_5_2_CONFIG.firstParty)]:
+    COST_FABLE_52,
   // Off the Anthropic providers Claude 5 ids keep their earlier reading,
   // 'claude-opus' (see getCanonicalName), and the price it had before.
   [firstPartyNameToCanonical(CLAUDE_OPUS_5_CONFIG.firstParty, false)]:
     COST_TIER_5_25,
+}
+
+/** The table's price for a model at a prompt of this many tokens. */
+export function getTableModelCosts(
+  model: string,
+  promptTokens: number,
+): ModelCosts | undefined {
+  const costs = MODEL_COSTS[getCanonicalName(model)]
+  return costs === COST_HAIKU_55 && promptTokens > HAIKU_55_LONG_PROMPT_TOKENS
+    ? COST_HAIKU_55_LONG_PROMPT
+    : costs
+}
+
+/**
+ * What cache writes kept for an hour cost on top of the five-minute rate the
+ * tables hold: Anthropic bills them at twice the input price. Counted for the
+ * Claude API only, where Tau asks for the hour (see getCacheControl).
+ */
+function hourCacheWriteSurcharge(modelCosts: ModelCosts, usage: Usage): number {
+  if (getAPIProvider() !== 'firstParty') return 0
+  const tokens = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0
+  return (
+    (tokens / 1_000_000) *
+    (modelCosts.inputTokens * 2 - modelCosts.promptCacheWriteTokens)
+  )
 }
 
 /**
@@ -428,6 +558,7 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
       modelCosts.promptCacheReadTokens +
     ((usage.cache_creation_input_tokens ?? 0) / 1_000_000) *
       modelCosts.promptCacheWriteTokens +
+    hourCacheWriteSurcharge(modelCosts, usage) +
     (usage.server_tool_use?.web_search_requests ?? 0) *
       modelCosts.webSearchRequests
   )
@@ -479,7 +610,8 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts | null {
     return getOpus46CostTier(isFastMode)
   }
 
-  const costs = MODEL_COSTS[shortName]
+  const fastCosts = usage.speed === 'fast' ? getFastModeCosts(model) : undefined
+  const costs = fastCosts ?? getTableModelCosts(model, promptTokensOf(usage))
   if (costs) return costs
 
   // Not a model this build ships prices for. The models.dev catalogue keys
@@ -496,6 +628,12 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts | null {
     provider === 'alibaba' ? alibabaCatalogProviderId() : provider
   const published = lookupCatalogPrice(catalogProvider, model, contextTokens)
   if (published) return published
+
+  const togetherCosts = getTogetherListedCosts(model)
+  if (togetherCosts) {
+    ensureModelPricesFresh()
+    return togetherCosts
+  }
 
   trackUnknownModelCost(model, shortName, usage)
   return null

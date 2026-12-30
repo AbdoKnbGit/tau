@@ -4,8 +4,8 @@ import { getAgentModelOptions } from '../../utils/model/agent.js'
 import {
   getAPIProvider,
   type APIProvider,
+  LISTED_PROVIDERS,
   PROVIDER_DISPLAY_NAMES,
-  SELECTABLE_PROVIDERS,
 } from '../../utils/model/providers.js'
 import { resolveProviderModelSelection } from '../../utils/model/providerCatalog.js'
 import { Select, type OptionWithDescription } from '../CustomSelect/select.js'
@@ -74,7 +74,7 @@ export function ModelSelector({
 
   if (step === 'provider') {
     const providerOptions: OptionWithDescription<APIProvider>[] =
-      SELECTABLE_PROVIDERS.map(provider => ({
+      LISTED_PROVIDERS.map(provider => ({
         value: provider,
         label: PROVIDER_DISPLAY_NAMES[provider],
         description: provider,

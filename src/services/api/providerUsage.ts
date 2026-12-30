@@ -32,7 +32,6 @@ import {
   sumFireworksSpendSince,
   type FireworksSpend,
 } from './fireworksBillingParser.js'
-import { fetchUtilization, type Utilization } from './usage.js'
 import {
   filterLxdModelCatalog,
   listLxdModelMeta,
@@ -50,10 +49,9 @@ import {
   type AntigravityAccount,
 } from '../../lanes/shared/antigravity_auth.js'
 import {
-  getClaudeAIOAuthTokens,
   getProviderBaseUrl,
   getProviderApiKey,
-  getSubscriptionType,
+  hasAnthropicApiKeyAuth,
 } from '../../utils/auth.js'
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -67,6 +65,7 @@ import {
   recordAlibabaLiveModels,
 } from '../../utils/model/alibabaCatalog.js'
 import type { ProviderWithUsageReporter } from './providerUsageCoverage.js'
+import { parseTogetherSpend, togetherUsageUrl } from './togetherBillingParser.js'
 import {
   checkXaiApiKey,
   fetchXaiBilling,
@@ -88,6 +87,7 @@ const DOCS = {
   modelrouter: 'https://api.lxg2it.com/docs/api',
   vercel: 'https://vercel.com/docs/ai-gateway/capabilities/usage',
   requesty: 'https://docs.requesty.ai/api-reference/endpoint/manage-org-get',
+  together: 'https://docs.together.ai/reference/billing-usage',
   deepseek: 'https://api-docs.deepseek.com/api/get-user-balance/',
   mistral: 'https://docs.mistral.ai/api/endpoint/beta/observability/chat_completion_events',
   glm: 'https://bigmodel.cn/finance/expensebill/list',
@@ -214,6 +214,7 @@ const REPORTERS_BY_PROVIDER: Record<ProviderWithUsageReporter, Reporter> = {
   vercel: reportVercel,
   requesty: reportRequesty,
   fireworks: reportFireworks,
+  together: reportTogether,
   deepseek: reportDeepSeek,
   mistral: reportMistral,
   glm: reportGLM,
@@ -294,6 +295,7 @@ function nameToProvider(name: string): ProviderUsageId {
     case 'vercel': return 'vercel'
     case 'requesty': return 'requesty'
     case 'fireworks': return 'fireworks'
+    case 'together': return 'together'
     case 'nim': return 'nim'
     case 'deepseek': return 'deepseek'
     case 'mistral': return 'mistral'
@@ -320,54 +322,35 @@ function nameToProvider(name: string): ProviderUsageId {
 }
 
 async function reportAnthropic(): Promise<ProviderUsageReport> {
-  const metrics: UsageMetric[] = []
-  const details: string[] = []
-  const tokens = getClaudeAIOAuthTokens()
-  const subscriptionType = getSubscriptionType()
-
-  if (tokens) {
-    const utilization = await fetchUtilization().catch((error) => {
-      details.push(`Claude subscription usage unavailable: ${messageFromError(error)}`)
-      return null
-    })
-    metrics.push(...metricsFromAnthropicUtilization(utilization, subscriptionType))
-  }
-
   const adminKey = getEnv('ANTHROPIC_ADMIN_API_KEY', 'ANTHROPIC_ADMIN_KEY')
-  if (adminKey) {
-    const apiCost = await fetchAnthropicAdminCost(adminKey)
-    metrics.push(apiCost.metric)
-    details.push(apiCost.summary)
-  }
-
-  if (metrics.length === 0) {
+  if (!adminKey) {
+    const hasKey = hasAnthropicApiKeyAuth()
     return {
       ...baseReport(
         'firstParty',
-        tokens ? 'connected' : 'not_configured',
-        tokens ? 'oauth' : 'none',
-        'Claude OAuth / Admin API',
-        tokens
-          ? 'Claude OAuth is connected, but no subscription usage bars were returned.'
-          : 'Sign in with Anthropic for Claude subscription usage.',
+        hasKey ? 'connected' : 'not_configured',
+        hasKey ? 'api_key' : 'none',
+        'Anthropic Admin API',
+        hasKey
+          ? 'Connected, but an API key cannot read its own usage.'
+          : 'No Anthropic API key is configured. Run `/login` to add one.',
       ),
-      detail: adminKey
-        ? details.join(' ')
-        : 'For Anthropic Console API costs, set ANTHROPIC_ADMIN_API_KEY.',
+      detail: 'For Anthropic Console API costs, set ANTHROPIC_ADMIN_API_KEY.',
       docsUrl: DOCS.anthropic,
     }
   }
 
+  const apiCost = await fetchAnthropicAdminCost(adminKey)
   return {
     ...baseReport(
       'firstParty',
       'ok',
-      adminKey ? 'admin_api_key' : 'oauth',
-      adminKey ? 'Claude OAuth + Admin API' : 'Claude OAuth',
-      'Fetched Anthropic subscription and/or Console API usage.',
+      'admin_api_key',
+      'Anthropic Admin API',
+      'Fetched Anthropic Console API usage.',
     ),
-    detail: details.join(' ') || undefined,
-    metrics,
+    detail: apiCost.summary,
+    metrics: [apiCost.metric],
     docsUrl: DOCS.anthropic,
   }
 }
@@ -1290,6 +1273,55 @@ async function reportFireworks(): Promise<ProviderUsageReport> {
         label: range.lifetimeIsComplete ? 'All time' : 'Last 12 months',
         summary: `${formatCurrency(lifetime, 'USD')} spent`,
       },
+    ],
+    links,
+  }
+}
+
+/** Together reports what the key's project spent, never the credit balance. */
+async function reportTogether(): Promise<ProviderUsageReport> {
+  const apiKey = getProviderApiKey('together')
+  const source = 'Together billing'
+  const links: UsageLink[] = [{
+    label: 'Together billing',
+    url: 'https://api.together.ai/settings/organization/~current/billing',
+    note: 'credit balance',
+  }]
+  if (!apiKey) {
+    return {
+      ...baseReport('together', 'not_configured', 'none', source, 'No Together API key is configured.'),
+      links,
+    }
+  }
+
+  let data: unknown
+  try {
+    data = await fetchJson(togetherUsageUrl(getProviderBaseUrl('together')), {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    })
+  } catch (error) {
+    // 403: the key may not read billing. 404: not enabled for the organization.
+    if (!/^40[34]:/.test(messageFromError(error))) throw error
+    return {
+      ...baseReport('together', 'connected', 'api_key', source, 'Connected, but this key cannot read what its project spent.'),
+      docsUrl: DOCS.together,
+      links,
+    }
+  }
+  const spend = parseTogetherSpend(data, new Date())
+  if (!spend) {
+    return {
+      ...baseReport('together', 'error', 'api_key', source, 'Together returned an unrecognized billing response.'),
+      docsUrl: DOCS.together,
+      links,
+    }
+  }
+  return {
+    ...baseReport('together', 'ok', 'api_key', source, `${formatCurrency(spend.month, 'USD')} spent this month.`),
+    detail: "Together publishes the spend of this key's project, up to an hour late, not the credit balance.",
+    metrics: [
+      { label: 'This month', summary: `${formatCurrency(spend.month, 'USD')} spent` },
+      { label: 'Today', summary: `${formatCurrency(spend.today, 'USD')} spent`, detail: 'UTC day, up to the last full hour.' },
     ],
     links,
   }
@@ -2444,63 +2476,6 @@ function baseReport(
 function displayName(provider: ProviderUsageId): string {
   if (provider === 'codex') return 'Codex'
   return PROVIDER_DISPLAY_NAMES[provider]
-}
-
-function metricsFromAnthropicUtilization(
-  utilization: Utilization | null,
-  subscriptionType: ReturnType<typeof getSubscriptionType>,
-): UsageMetric[] {
-  if (!utilization) return []
-  const showSonnetBar = subscriptionType === 'max' || subscriptionType === 'team' || subscriptionType === null
-  return [
-    utilization.five_hour ? rateLimitMetric('Current session', utilization.five_hour) : null,
-    utilization.seven_day ? rateLimitMetric('Current week (all models)', utilization.seven_day) : null,
-    showSonnetBar && utilization.seven_day_sonnet
-      ? rateLimitMetric('Current week (Sonnet only)', utilization.seven_day_sonnet)
-      : null,
-    utilization.seven_day_opus
-      ? rateLimitMetric('Current week (Opus only)', utilization.seven_day_opus)
-      : null,
-    utilization.extra_usage ? extraUsageMetric(utilization.extra_usage) : null,
-  ].filter((metric): metric is UsageMetric => metric !== null)
-}
-
-function rateLimitMetric(
-  label: string,
-  limit: { utilization: number | null; resets_at: string | null },
-): UsageMetric | null {
-  if (limit.utilization === null) return null
-  return {
-    label,
-    usedPercent: clampPercent(limit.utilization),
-    resetsAt: limit.resets_at,
-  }
-}
-
-function extraUsageMetric(extraUsage: NonNullable<Utilization['extra_usage']>): UsageMetric | null {
-  if (!extraUsage.is_enabled) {
-    return {
-      label: 'Extra usage',
-      summary: 'Not enabled',
-    }
-  }
-  if (extraUsage.monthly_limit === null) {
-    return {
-      label: 'Extra usage',
-      summary: 'Unlimited',
-    }
-  }
-  if (typeof extraUsage.used_credits !== 'number' || typeof extraUsage.utilization !== 'number') {
-    return null
-  }
-  const used = extraUsage.used_credits / 100
-  const limit = extraUsage.monthly_limit / 100
-  return {
-    label: 'Extra usage',
-    usedPercent: clampPercent(extraUsage.utilization),
-    summary: `${formatCurrency(used, 'USD')} / ${formatCurrency(limit, 'USD')} spent`,
-    resetsAt: nextMonthIso(),
-  }
 }
 
 async function fetchAnthropicAdminCost(adminKey: string): Promise<{ summary: string; metric: UsageMetric }> {

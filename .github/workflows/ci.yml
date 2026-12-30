@@ -23,7 +23,8 @@ jobs:
     name: ${{ matrix.os }} - Node ${{ matrix.node }}
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Windows with Node 20 takes about 47 minutes.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

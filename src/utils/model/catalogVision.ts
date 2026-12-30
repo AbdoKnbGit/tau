@@ -22,6 +22,7 @@ import { isOllamaCloudModel } from './localModelContext.js'
 import { ollamaCloudImageInput } from './ollamaCloudCatalog.js'
 import { getOpencodeModelMeta } from './opencodeModelsDevCatalog.js'
 import { openAICatalogImageInput } from './openaiGptModels.js'
+import { getTogetherModelMeta } from './togetherCatalog.js'
 import { getXaiModelMeta } from './xaiCatalog.js'
 
 /**
@@ -71,6 +72,10 @@ function providerCatalogImageInput(provider: string, model: string): boolean | u
     case 'opencode':
     case 'opencodego':
       return getOpencodeModelMeta(provider, model)?.imageInput
+    case 'together': {
+      const row = getTogetherModelMeta(model)
+      return row && row.images.length > 0
+    }
     case 'xai':
       return getXaiModelMeta(model)?.imageInput
     default:

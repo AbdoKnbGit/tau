@@ -158,6 +158,8 @@ function _ensureLanesInitialized(): void {
       mimoBaseUrl: getProviderBaseUrl('mimo'),
       fireworksApiKey: getProviderApiKey('fireworks') ?? undefined,
       fireworksBaseUrl: getProviderBaseUrl('fireworks'),
+      togetherApiKey: getProviderApiKey('together') ?? undefined,
+      togetherBaseUrl: getProviderBaseUrl('together'),
       cloudflareApiKey: getProviderApiKey('cloudflare') ?? undefined,
       cloudflareBaseUrl: getProviderBaseUrl('cloudflare'),
       xaiApiKey: getProviderApiKey('xai') ?? undefined,
@@ -215,6 +217,7 @@ function _laneNameForProvider(provider: APIProvider): string {
     case 'lxd':
     case 'mimo':
     case 'fireworks':
+    case 'together':
     case 'cloudflare':
     // xAI rides the compat lane's provider registry; its requests go out on
     // the Responses API (lanes/openai-compat/xai_responses.ts).
@@ -384,6 +387,7 @@ function createProvider(provider: APIProvider): BaseProvider {
     case 'opencode':
     case 'opencodego':
     case 'fireworks':
+    case 'together':
     case 'cloudflare':
       return new CompatChatProvider(provider, { apiKey, baseUrl })
     case 'lxd':
@@ -878,6 +882,7 @@ export async function reloadOpenAICompatProviderAuth(provider: APIProvider): Pro
     case 'mimo':
     case 'alibaba':
     case 'fireworks':
+    case 'together':
     case 'cloudflare':
     case 'xai':
     case 'meta':

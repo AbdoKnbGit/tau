@@ -12,6 +12,17 @@ import type { Transformer, TransformContext } from './base.js'
 import type { OpenAIChatRequest } from './shared_types.js'
 import { filterMiniMaxModelCatalog } from '../../../utils/model/minimaxCatalog.js'
 
+/**
+ * M3 and the M2 series write their thinking into the answer text as
+ * <think>…</think> and read it back from there. Every newer model returns it
+ * in `reasoning_content` and needs that field back unchanged. Decided by id
+ * rather than by catalog data, which can load mid-session: a replay that
+ * changed shape between two turns would lose the cached prefix.
+ */
+function replaysThinkingInline(model: string): boolean {
+  return /^minimax-m(?:2(?:\.\d+)?|3)(?:-|$)/i.test(model.trim())
+}
+
 export const minimaxTransformer: Transformer = {
   id: 'minimax',
   displayName: 'MiniMax AI',
@@ -43,13 +54,16 @@ export const minimaxTransformer: Transformer = {
     delete bag.reasoning
     delete bag.thinking
     Object.assign(body, directThinkingFields('minimax', ctx.model, ctx.effortValue))
-    // Keep MiniMax's native <think> content intact on every replay. Explicit
-    // split output would require retaining its full reasoning_details objects.
-    body.messages = body.messages.map(message => {
-      if (message.reasoning_content === undefined) return message
-      const { reasoning_content, ...rest } = message
-      return { ...rest, content: `<think>${reasoning_content}</think>${typeof rest.content === 'string' ? rest.content : ''}` }
-    })
+    // Keep the older models' native <think> content intact on every replay.
+    // Explicit split output would require retaining their full
+    // reasoning_details objects.
+    if (replaysThinkingInline(ctx.model)) {
+      body.messages = body.messages.map(message => {
+        if (message.reasoning_content === undefined) return message
+        const { reasoning_content, ...rest } = message
+        return { ...rest, content: `<think>${reasoning_content}</think>${typeof rest.content === 'string' ? rest.content : ''}` }
+      })
+    }
     if (body.stream) body.stream_options = { include_usage: true }
     delete bag.store
     delete bag.prompt_cache_key
@@ -88,7 +102,7 @@ export const minimaxTransformer: Transformer = {
   },
 
   smallFastModel(_model: string): string | null {
-    return 'MiniMax-M2.7-highspeed'
+    return 'MiniMax-M3.1-Flash'
   },
 
   cacheControlMode(): 'none' | 'passthrough' | 'last-only' {

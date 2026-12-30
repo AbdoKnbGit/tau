@@ -1000,8 +1000,10 @@ export async function measureContextBaseline(
   try {
     // Keyed by the model the session actually runs, which is what the status
     // line looks the value up by; the two must agree or every lookup misses.
+    const { mode, additionalWorkingDirectories } =
+      await getToolPermissionContext()
     const runtimeModel = getRuntimeMainLoopModel({
-      permissionMode: (await getToolPermissionContext()).mode,
+      permissionMode: mode,
       mainLoopModel: model,
     })
     if (!shouldRefreshContextBaseline(runtimeModel)) return
@@ -1009,7 +1011,12 @@ export async function measureContextBaseline(
     // getUserContext only reads memory files, and startup has already begun
     // it: this awaits the same memoized result the first request will use.
     const [systemPrompt, userContext] = await Promise.all([
-      getSystemPrompt(tools, runtimeModel),
+      // The session keeps what is composed here, so with all its folders.
+      getSystemPrompt(
+        tools,
+        runtimeModel,
+        Array.from(additionalWorkingDirectories.keys()),
+      ),
       getUserContext(),
     ])
     const toolSchemas = await Promise.all(
@@ -1179,15 +1186,21 @@ export async function analyzeContextUsage(
   /** Original messages before microcompact, used to extract API usage */
   originalMessages?: Message[],
 ): Promise<ContextData> {
+  const { mode, additionalWorkingDirectories } =
+    await getToolPermissionContext()
   const runtimeModel = getRuntimeMainLoopModel({
-    permissionMode: (await getToolPermissionContext()).mode,
+    permissionMode: mode,
     mainLoopModel: model,
   })
   // Get context window size
   const contextWindow = getContextWindowForModel(runtimeModel, getSdkBetas())
 
   // Build the effective system prompt using the shared utility
-  const defaultSystemPrompt = await getSystemPrompt(tools, runtimeModel)
+  const defaultSystemPrompt = await getSystemPrompt(
+    tools,
+    runtimeModel,
+    Array.from(additionalWorkingDirectories.keys()),
+  )
   const effectiveSystemPrompt = buildEffectiveSystemPrompt({
     mainThreadAgentDefinition,
     toolUseContext: toolUseContext ?? {

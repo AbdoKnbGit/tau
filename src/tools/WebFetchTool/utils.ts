@@ -572,14 +572,11 @@ export async function applyPromptToMarkdown(
     throw new AbortError()
   }
 
-  const { content } = assistantMessage.message
-  if (content.length > 0) {
-    const contentBlock = content[0]
-    if ('text' in contentBlock!) {
-      return contentBlock.text
-    }
-  }
-  return 'No response from model'
+  // A model that thinks first answers in a later block.
+  const textBlock = assistantMessage.message.content.find(
+    (block: { type: string }) => block.type === 'text',
+  )
+  return textBlock ? textBlock.text : 'No response from model'
 }
 
 async function withSingleRetry<T>(

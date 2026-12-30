@@ -1,9 +1,11 @@
 import { feature } from 'bun:bundle'
 import { prependBullets } from '../../constants/prompts.js'
 import { getAttributionTexts } from '../../utils/attribution.js'
+import { keepCommitModel } from '../../utils/conversationOpening.js'
 import { hasEmbeddedSearchTools } from '../../utils/embeddedTools.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { shouldIncludeGitInstructions } from '../../utils/gitSettings.js'
+import { getMainLoopModel } from '../../utils/model/model.js'
 import { getClaudeTempDir } from '../../utils/permissions/filesystem.js'
 import { getPlatform } from '../../utils/platform.js'
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js'
@@ -79,7 +81,9 @@ Use \`gh\` for GitHub issues, pull requests, checks, and releases.`
   // Keep the model-visible contract compact. Permission checks, destructive
   // command checks, hook failures, and command diagnostics are enforced by the
   // execution path and return actionable errors at the point of use.
-  const { commit: commitAttribution, pr: prAttribution } = getAttributionTexts()
+  const { commit: commitAttribution, pr: prAttribution } = getAttributionTexts(
+    keepCommitModel(getMainLoopModel()),
+  )
 
   return `# Git/GitHub
 

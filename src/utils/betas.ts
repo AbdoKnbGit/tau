@@ -11,6 +11,8 @@ import {
   CLI_INTERNAL_BETA_HEADER,
   CONTEXT_1M_BETA_HEADER,
   CONTEXT_MANAGEMENT_BETA_HEADER,
+  EFFORT_BETA_HEADER,
+  FAST_MODE_BETA_HEADER,
   INTERLEAVED_THINKING_BETA_HEADER,
   PROMPT_CACHING_SCOPE_BETA_HEADER,
   REDACT_THINKING_BETA_HEADER,
@@ -27,7 +29,10 @@ import { has1mContext } from './context.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
-import { getAPIProvider } from './model/providers.js'
+import {
+  getAPIProvider,
+  isFirstPartyAnthropicBaseUrl,
+} from './model/providers.js'
 import { providerSplitsSystemBoundary } from './systemBoundaryProviders.js'
 import { getInitialSettings } from './settings/settings.js'
 
@@ -223,15 +228,53 @@ export function shouldIncludeFirstPartyOnlyBetas(): boolean {
 }
 
 /**
- * Global-scope prompt caching is firstParty only. Foundry is excluded because
- * GrowthBook never bucketed Foundry users into the rollout experiment — the
- * treatment data is firstParty-only.
+ * Betas Anthropic keeps for Claude Code. The Claude API answers an API key that
+ * has no access to a beta with a 400, so there Tau sends documented betas only.
+ */
+function mayUseClaudeCodeBetas(): boolean {
+  return getAPIProvider() !== 'firstParty'
+}
+
+/** Betas the Claude API has released: it takes the features without a header. */
+const RELEASED_BETAS = new Set<string>([
+  EFFORT_BETA_HEADER,
+  FAST_MODE_BETA_HEADER,
+  TOOL_SEARCH_BETA_HEADER_1P,
+])
+
+/** A gateway keeps getting them: the cloud behind it may still ask for them. */
+export function withoutReleasedBetas(betas: string[]): string[] {
+  return getAPIProvider() === 'firstParty' && isFirstPartyAnthropicBaseUrl()
+    ? betas.filter(beta => !RELEASED_BETAS.has(beta))
+    : betas
+}
+
+/**
+ * Global-scope prompt caching existed on firstParty only, behind one of those
+ * betas. The Claude API caches each organization's prompt without it.
  */
 export function shouldUseGlobalCacheScope(): boolean {
-  return (
-    getAPIProvider() === 'firstParty' &&
-    !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS)
-  )
+  return false
+}
+
+/** The Claude API takes `output_config.format` without a beta header. */
+export function needsStructuredOutputsBeta(model: string): boolean {
+  return mayUseClaudeCodeBetas() && modelSupportsStructuredOutputs(model)
+}
+
+/**
+ * How much of its thinking the Claude API sends back. The text only shows in
+ * the transcript view, so interactive sessions leave it out unless the user
+ * set showThinkingSummaries; print mode keeps the model's own default. Foundry
+ * gets the same through REDACT_THINKING_BETA_HEADER.
+ */
+export function getThinkingDisplay(): 'summarized' | 'omitted' | undefined {
+  if (getAPIProvider() !== 'firstParty' || getIsNonInteractiveSession()) {
+    return undefined
+  }
+  return getInitialSettings().showThinkingSummaries === true
+    ? 'summarized'
+    : 'omitted'
 }
 
 /**
@@ -259,7 +302,9 @@ export const getAllModelBetas = memoize((model: string): string[] => {
   const includeFirstPartyOnlyBetas = shouldIncludeFirstPartyOnlyBetas()
 
   if (!isHaiku) {
-    betaHeaders.push(CLAUDE_CODE_20250219_BETA_HEADER)
+    if (mayUseClaudeCodeBetas()) {
+      betaHeaders.push(CLAUDE_CODE_20250219_BETA_HEADER)
+    }
     if (
       process.env.USER_TYPE === 'ant' &&
       process.env.CLAUDE_CODE_ENTRYPOINT === 'cli'
@@ -290,6 +335,7 @@ export const getAllModelBetas = memoize((model: string): string[] => {
   // showThinkingSummaries.
   if (
     includeFirstPartyOnlyBetas &&
+    mayUseClaudeCodeBetas() &&
     modelSupportsISP(model) &&
     !getIsNonInteractiveSession() &&
     getInitialSettings().showThinkingSummaries !== true
@@ -346,7 +392,7 @@ export const getAllModelBetas = memoize((model: string): string[] => {
     getFeatureValue_CACHED_MAY_BE_STALE('tengu_amber_json_tools', false)
   if (
     includeFirstPartyOnlyBetas &&
-    modelSupportsStructuredOutputs(model) &&
+    needsStructuredOutputsBeta(model) &&
     strictToolsEnabled
   ) {
     betaHeaders.push(STRUCTURED_OUTPUTS_BETA_HEADER)
@@ -372,8 +418,8 @@ export const getAllModelBetas = memoize((model: string): string[] => {
     betaHeaders.push(WEB_SEARCH_BETA_HEADER)
   }
 
-  // Always send the beta header for 1P. The header is a no-op without a scope field.
-  if (includeFirstPartyOnlyBetas) {
+  // The header is a no-op without a scope field.
+  if (includeFirstPartyOnlyBetas && mayUseClaudeCodeBetas()) {
     betaHeaders.push(PROMPT_CACHING_SCOPE_BETA_HEADER)
   }
 
@@ -425,7 +471,10 @@ export function getMergedBetas(
   // For non-Haiku models these are already in baseBetas; for Haiku they're
   // excluded by getAllModelBetas() since non-agentic Haiku calls don't need them.
   if (options?.isAgenticQuery) {
-    if (!baseBetas.includes(CLAUDE_CODE_20250219_BETA_HEADER)) {
+    if (
+      mayUseClaudeCodeBetas() &&
+      !baseBetas.includes(CLAUDE_CODE_20250219_BETA_HEADER)
+    ) {
       baseBetas.push(CLAUDE_CODE_20250219_BETA_HEADER)
     }
     if (

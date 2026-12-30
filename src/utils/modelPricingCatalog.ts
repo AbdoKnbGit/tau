@@ -233,6 +233,7 @@ const PROVIDER_ALIASES: Readonly<Record<string, string>> = {
   glm: 'zhipuai',
   moonshot: 'moonshotai',
   fireworks: 'fireworks-ai',
+  together: 'togetherai',
   // Xiaomi ships MiMo. Token Plan deployments live under
   // xiaomi-token-plan-{sgp,cn,ams}; the default endpoint is plain 'xiaomi'.
   mimo: 'xiaomi',
@@ -255,12 +256,13 @@ const NEVER_PRICED: ReadonlySet<string> = new Set(['ollama', 'lmstudio'])
 
 /**
  * Hosts whose thinking options the table keeps, for providers that draw their
- * effort picker from it: Fireworks, Command Code, Kilo, Requesty and
+ * effort picker from it: Fireworks, Together, Command Code, Kilo, Requesty and
  * AgentRouter. Other providers either have a catalog of their own (Cline,
  * Alibaba, OpenCode, the direct providers, xAI, Meta) or no effort control.
  */
 const EFFORT_HOSTS: ReadonlySet<string> = new Set([
   'fireworks-ai',
+  'togetherai',
   'commandcode',
   'kilo',
   'requesty',

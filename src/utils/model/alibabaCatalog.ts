@@ -165,6 +165,17 @@ const FALLBACK_CONTEXT_WINDOW = 131_072
  * catalogue.
  */
 const SEED: Readonly<Record<string, StoredRow>> = {
+  'qwen4-max': {
+    n: 'Qwen4 Max',
+    c: 1_000_000,
+    o: 262_144,
+    r: true,
+    t: false,
+    e: ['none', 'low', 'high', 'xhigh'],
+    tl: true,
+    v: true,
+    d: '2026-11-16',
+  },
   'qwen3.8-max': {
     n: 'Qwen3.8 Max',
     c: 1_000_000,
@@ -190,7 +201,7 @@ const SEED: Readonly<Record<string, StoredRow>> = {
   'qwen3.7-max': {
     n: 'Qwen3.7 Max',
     c: 1_000_000,
-    o: 65_536,
+    o: 131_072,
     r: true,
     t: true,
     e: [],
@@ -201,35 +212,13 @@ const SEED: Readonly<Record<string, StoredRow>> = {
   'qwen3.7-plus': {
     n: 'Qwen3.7 Plus',
     c: 1_000_000,
-    o: 65_536,
+    o: 131_072,
     r: true,
     t: true,
     e: [],
     tl: true,
     v: true,
     d: '2026-06-04',
-  },
-  'qwen3-coder-plus': {
-    n: 'Qwen3 Coder Plus',
-    c: 1_048_576,
-    o: 65_536,
-    r: false,
-    t: false,
-    e: [],
-    tl: true,
-    v: false,
-    d: '2025-07-23',
-  },
-  'qwen-flash': {
-    n: 'Qwen Flash',
-    c: 1_000_000,
-    o: 32_768,
-    r: true,
-    t: true,
-    e: [],
-    tl: true,
-    v: false,
-    d: '2025-07-28',
   },
 }
 

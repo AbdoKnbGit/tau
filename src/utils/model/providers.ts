@@ -10,7 +10,7 @@ import {
 } from './providerRegistry.js'
 
 export type { APIProvider } from './providerRegistry.js'
-export { API_PROVIDERS, SELECTABLE_PROVIDERS } from './providerRegistry.js'
+export { API_PROVIDERS, LISTED_PROVIDERS, SELECTABLE_PROVIDERS } from './providerRegistry.js'
 
 const VALID_PROVIDERS: readonly APIProvider[] = API_PROVIDERS
 
@@ -72,6 +72,7 @@ function _resolveAPIProvider(): APIProvider {
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_LXD) || isEnvTruthy(process.env.CLAUDE_CODE_USE_LXDS)) return 'lxd'
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_MIMO) || isEnvTruthy(process.env.CLAUDE_CODE_USE_XIAOMI_MIMO)) return 'mimo'
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_FIREWORKS)) return 'fireworks'
+  if (isEnvTruthy(process.env.CLAUDE_CODE_USE_TOGETHER)) return 'together'
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_CLOUDFLARE) || isEnvTruthy(process.env.CLAUDE_CODE_USE_CLOUDFLARE_WORKERS_AI)) return 'cloudflare'
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_GROQ))       return 'groq'
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_MISTRAL))    return 'mistral'
@@ -124,6 +125,24 @@ export function getSessionAPIProvider(): APIProvider {
   if (_sessionActiveProvider !== null) return _sessionActiveProvider
   _sessionActiveProvider = _resolveAPIProvider()
   return _sessionActiveProvider
+}
+
+/**
+ * The provider as far as it is known now. Unlike getAPIProvider(), it does not
+ * settle the session on it: a project's settings can still name another one.
+ */
+export function peekAPIProvider(): APIProvider {
+  return _sessionActiveProvider ?? _resolveAPIProvider()
+}
+
+/**
+ * Whether the session is on Anthropic itself. What Tau sends to Anthropic
+ * unasked (usage events and metrics, the feature switches, the fast mode
+ * status, the MCP registry) is only for such a session, with or without a
+ * saved Anthropic key.
+ */
+export function isAnthropicChosen(): boolean {
+  return peekAPIProvider() === 'firstParty'
 }
 
 // Emitted by setActiveProvider when this session moves to a different
@@ -184,6 +203,7 @@ export const PROVIDER_DISPLAY_NAMES: Record<APIProvider, string> = {
   lxd: 'LXD API',
   mimo: 'Xiaomi MiMo',
   fireworks: 'Fireworks AI',
+  together: 'Together AI',
   cloudflare: 'Cloudflare Workers AI',
   groq: 'Groq',
   mistral: 'Mistral',
@@ -265,13 +285,13 @@ export function listAPIProviderNames(): readonly APIProvider[] {
 
 /** Providers that use OpenAI-compatible chat completions API */
 export function isOpenAICompatibleProvider(p: APIProvider): boolean {
-  return ['openai', 'openrouter', 'agentrouter', 'modelrouter', 'vercel', 'requesty', 'opencode', 'opencodego', 'lxd', 'mimo', 'fireworks', 'cloudflare', 'groq', 'mistral', 'nim', 'deepseek', 'glm', 'moonshot', 'minimax', 'alibaba', 'ollama', 'lmstudio',
+  return ['openai', 'openrouter', 'agentrouter', 'modelrouter', 'vercel', 'requesty', 'opencode', 'opencodego', 'lxd', 'mimo', 'fireworks', 'together', 'cloudflare', 'groq', 'mistral', 'nim', 'deepseek', 'glm', 'moonshot', 'minimax', 'alibaba', 'ollama', 'lmstudio',
           'cline', 'clinepass', 'copilot', 'iflow', 'kilocode'].includes(p)
 }
 
 /** All non-Anthropic third-party LLM providers */
 export function isThirdPartyProvider(p: APIProvider): boolean {
-  return ['openai', 'gemini', 'antigravity', 'openrouter', 'agentrouter', 'modelrouter', 'vercel', 'requesty', 'opencode', 'opencodego', 'commandcode', 'lxd', 'mimo', 'fireworks', 'cloudflare', 'groq', 'mistral', 'nim', 'deepseek', 'glm', 'moonshot', 'minimax', 'alibaba', 'xai', 'meta', 'ollama', 'lmstudio',
+  return ['openai', 'gemini', 'antigravity', 'openrouter', 'agentrouter', 'modelrouter', 'vercel', 'requesty', 'opencode', 'opencodego', 'commandcode', 'lxd', 'mimo', 'fireworks', 'together', 'cloudflare', 'groq', 'mistral', 'nim', 'deepseek', 'glm', 'moonshot', 'minimax', 'alibaba', 'xai', 'meta', 'ollama', 'lmstudio',
           'cline', 'clinepass', 'copilot', 'cursor', 'iflow', 'kilocode', 'kiro'].includes(p)
 }
 

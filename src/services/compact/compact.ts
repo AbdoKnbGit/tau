@@ -457,7 +457,8 @@ export async function compactConversation(
     // 3P default: true — forked-agent path reuses main conversation's prompt cache.
     // Experiment (Jan 2026) confirmed: false path is 98% cache miss, costs ~0.76% of
     // fleet cache_creation (~38B tok/day), concentrated in ephemeral envs (CCR/GHA/SDK)
-    // with cold GB cache and 3P providers where GB is disabled. GB gate kept as kill-switch.
+    // with cold GB cache and 3P providers where GB is disabled. Tau always takes the
+    // cached path, whatever the gate says (OWN_DEFAULT_FEATURES in growthbook.ts).
     const promptCacheSharingEnabled = getFeatureValue_CACHED_MAY_BE_STALE(
       'tengu_compact_cache_prefix',
       true,
@@ -1475,6 +1476,8 @@ async function streamCompactSummary({
             getMaxOutputTokensForModel(context.options.mainLoopModel),
           ),
           querySource: 'compact',
+          // Unlike the fork above, this path brings its own system prompt.
+          isHelperCall: true,
           agents: context.options.agentDefinitions.activeAgents,
           mcpTools: [],
           effortValue: appState.effortValue,

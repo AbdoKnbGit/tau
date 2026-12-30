@@ -1,7 +1,7 @@
 /**
- * A session's saved /goal (<project>/<session>/goal.json) ages out with the
- * session: an old one is removed together with its emptied directory, a
- * recent one stays.
+ * What a session saves next to its transcript (<project>/<session>/goal.json
+ * and opening.json) ages out with the session: an old file is removed together
+ * with its emptied directory, a recent one stays.
  *
  * Run via: bun run src/utils/cleanup.goal.test.ts
  */
@@ -38,15 +38,19 @@ const newSession = join(project, '22222222-2222-4222-8222-222222222222')
 for (const dir of [oldSession, newSession]) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'goal.json'), '{}')
+  writeFileSync(join(dir, 'opening.json'), '{}')
 }
 const longAgo = new Date(Date.now() - 400 * 24 * 60 * 60 * 1000)
 utimesSync(join(oldSession, 'goal.json'), longAgo, longAgo)
+utimesSync(join(oldSession, 'opening.json'), longAgo, longAgo)
 
 const result = await cleanupOldSessionFiles()
 
 check(!existsSync(join(oldSession, 'goal.json')), 'an old saved goal is removed')
-check(!existsSync(oldSession), 'and its emptied session directory with it')
+check(!existsSync(join(oldSession, 'opening.json')), 'an old saved opening is removed')
+check(!existsSync(oldSession), 'and the emptied session directory with them')
 check(existsSync(join(newSession, 'goal.json')), 'a recent saved goal stays')
+check(existsSync(join(newSession, 'opening.json')), 'a recent saved opening stays')
 check(result.errors === 0, `no cleanup errors (got ${result.errors})`)
 
 rmSync(configDir, { recursive: true, force: true })

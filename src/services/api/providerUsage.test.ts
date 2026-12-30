@@ -14,6 +14,7 @@ import {
   parseFireworksBillingSummary,
   sumFireworksSpendSince,
 } from './fireworksBillingParser.js'
+import { parseTogetherSpend, togetherUsageUrl } from './togetherBillingParser.js'
 
 let passed = 0
 let failed = 0
@@ -328,6 +329,47 @@ function main(): void {
       !unknown.lifetimeIsComplete,
       'an account id from the environment carries no create time to trust',
     )
+  })
+
+  // Together: the shape of its billing reference, one window per hour.
+  const hour = (start: string, ...costs: unknown[]) => ({
+    date: start.slice(0, 10),
+    start_time: `${start}:00:00Z`,
+    line_items: costs.map(cost => ({ type: 'usage', product_name: 'Serverless Inference', cost })),
+  })
+
+  test('sums a Together billing month, and today by its UTC date', () => {
+    const spend = parseTogetherSpend({
+      object: 'list',
+      currency: 'USD',
+      data: [
+        hour('2026-12-01T09', '1.25', '0.75'),
+        hour('2026-12-28T23', '0.5'),
+        hour('2026-12-29T00', '0.125'),
+        hour('2026-12-29T14', '0.25', '0.0625'),
+      ],
+      next_cursor: null,
+    }, new Date('2026-12-29T15:20:00Z'))
+    assert(spend?.month === 2.9375, `month should be 2.9375, got ${spend?.month}`)
+    assert(spend?.today === 0.4375, `today should be 0.4375, got ${spend?.today}`)
+  })
+
+  test('reads an unused Together month as zero and anything else as no report', () => {
+    const now = new Date('2026-12-29T15:20:00Z')
+    const unused = parseTogetherSpend({ object: 'list', data: [], next_cursor: null }, now)
+    assert(unused?.month === 0 && unused.today === 0, 'an unused month costs nothing')
+    const odd = parseTogetherSpend({ data: [null, {}, hour('2026-12-29T01', 'n/a', undefined, '2')] }, now)
+    assert(odd?.month === 2 && odd.today === 2, 'a line without a price must not turn the sum into NaN')
+    for (const payload of [null, undefined, 'x', {}, { data: 'x' }]) {
+      assert(parseTogetherSpend(payload, now) === null, `${JSON.stringify(payload)} is no report`)
+    }
+  })
+
+  test('asks Together for a whole month of hours in one page', () => {
+    const url = new URL(togetherUsageUrl('https://api.together.ai/v1/'))
+    assert(url.origin + url.pathname === 'https://api.together.ai/v1/billing/usage', url.href)
+    assert(url.searchParams.get('granularity') === 'hour', url.href)
+    assert(Number(url.searchParams.get('limit')) >= 31 * 24, url.href)
   })
 
   console.log(`\n${passed} passed, ${failed} failed`)

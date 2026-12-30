@@ -27,6 +27,10 @@ const STABLE_REQUEST_SESSION_PROVIDERS = new Set<string>([
   'minimax',
   'mistral',
   'fireworks',
+  // Together sends a conversation to the servers holding its prefix by this
+  // id (`prompt_cache_key`), which also keys the lane's frozen environment
+  // block.
+  'together',
   'cloudflare',
   // Cline's own clients tag every request of a task with X-Task-ID; the
   // Cline lane sends this id there so the gateway sees one task per session.
@@ -60,8 +64,9 @@ export function providerUsesStableRequestSession(provider: string): boolean {
 /**
  * Lanes that key per-conversation client state by the request session, so an
  * ordinary agent needs a session of its own (resolveProviderRequestSessionId).
- * Mistral freezes system/tools by it. DeepSeek, GLM, Moonshot and MiniMax
- * freeze the environment block (working directory, git status, memory) by it.
+ * Mistral freezes system/tools by it. DeepSeek, GLM, Moonshot, MiniMax and
+ * Together freeze the environment block (working directory, git status, memory)
+ * by it.
  * Copilot uses it for cache/gateway affinity and sticky ToolSearch loads.
  * xAI freezes the environment block and its tool order by it, and routes the
  * cache with it. Meta freezes the same two by it.
@@ -73,24 +78,26 @@ const PER_AGENT_SESSION_PROVIDERS = new Set<string>([
   'glm',
   'moonshot',
   'minimax',
+  'together',
   'xai',
   'meta',
 ])
 
 /**
  * Providers where the request session pins a request to the one server (or
- * replica) that holds its prompt cache: Mistral's prompt_cache_key, xAI's
- * conversation id, the session affinity of Fireworks, Cloudflare and LXD, and
- * OpenRouter's session. Hook requests there get a session per hook kind
- * (resolveProviderRequestSessionId). Not here: Codex (OpenAI routes by the
- * prompt's start as well, and hooks have a connection of their own), Copilot
- * and Cline (the id also groups requests at the gateway), Antigravity (dedup
- * and quota routing), and providers that send no such key.
+ * replica) that holds its prompt cache: Mistral's and Together's
+ * prompt_cache_key, xAI's conversation id, the session affinity of Fireworks,
+ * Cloudflare and LXD, and OpenRouter's session. Hook requests there get a
+ * session per hook kind (resolveProviderRequestSessionId). Not here: Codex
+ * (OpenAI routes by the prompt's start as well, and hooks have a connection of
+ * their own), Copilot and Cline (the id also groups requests at the gateway),
+ * Antigravity (dedup and quota routing), and providers that send no such key.
  */
 const HOOK_SESSION_PROVIDERS = new Set<string>([
   'mistral',
   'xai',
   'fireworks',
+  'together',
   'cloudflare',
   'lxd',
   'openrouter',

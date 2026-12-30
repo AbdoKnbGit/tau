@@ -2,7 +2,8 @@
 import type { Theme } from './theme.js'
 import { feature } from 'bun:bundle'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
-import { getCanonicalName } from './model/model.js'
+import { getModelMaxOutputTokens } from './context.js'
+import { getCanonicalName, isClaude5Model } from './model/model.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
 import { getAPIProvider } from './model/providers.js'
 import { getSettingsWithErrors } from './settings/settings.js'
@@ -121,6 +122,8 @@ export function modelSupportsAdaptiveThinking(model: string): boolean {
   if (
     canonical.includes('opus-5') ||
     canonical.includes('sonnet-5') ||
+    canonical.includes('haiku-5') ||
+    canonical.includes('fable-5') ||
     canonical.includes('opus-4-8') ||
     canonical.includes('opus-4-7') ||
     canonical.includes('opus-4-6') ||
@@ -149,6 +152,65 @@ export function modelSupportsAdaptiveThinking(model: string): boolean {
   // for their model strings.
   const provider = getAPIProvider()
   return provider === 'firstParty' || provider === 'foundry'
+}
+
+/**
+ * Claude 4.7 and later models take no thinking budget and no temperature but
+ * the default: either one is a 400. Decided for the Claude API only, like
+ * isClaude5Model().
+ */
+export function refusesBudgetAndSampling(model: string): boolean {
+  return (
+    isClaude5Model(model) ||
+    (getAPIProvider() === 'firstParty' &&
+      /opus-4-[78]/.test(getCanonicalName(model)))
+  )
+}
+
+/** Claude 5 models that always think: `disabled` is a 400 at every effort. */
+export function modelAlwaysThinks(model: string): boolean {
+  return (
+    isClaude5Model(model) &&
+    /^claude-(?:(?:opus|sonnet)-5-[56]|fable-5)/.test(getCanonicalName(model))
+  )
+}
+
+/**
+ * `thinking` for a helper call, which wants none. Leaving the field out means
+ * that on every model before Claude 5; those think unless told not to, and
+ * what they think counts against the call's small max_tokens. Undefined where
+ * the field stays out: older models, and the ones that cannot stop thinking.
+ */
+export function getHelperCallThinking(
+  model: string,
+  effort?: string | null,
+): { type: 'disabled' } | undefined {
+  if (!isClaude5Model(model) || modelAlwaysThinks(model)) return undefined
+  // Opus 5 and Haiku 5.5 refuse `disabled` above high effort.
+  if (effort === 'xhigh' || effort === 'max') return undefined
+  return { type: 'disabled' }
+}
+
+/** Room for the thinking a helper call cannot turn off, besides its answer. */
+const HELPER_THINKING_TOKENS = 8_000
+
+export function getHelperCallMaxTokens(
+  model: string,
+  maxTokens: number,
+  effort?: string | null,
+): number {
+  // A call capped at 1 only asks whether the request is accepted.
+  if (
+    maxTokens <= 1 ||
+    !isClaude5Model(model) ||
+    getHelperCallThinking(model, effort)
+  ) {
+    return maxTokens
+  }
+  return Math.min(
+    maxTokens + HELPER_THINKING_TOKENS,
+    getModelMaxOutputTokens(model).upperLimit,
+  )
 }
 
 export function shouldEnableThinkingByDefault(): boolean {

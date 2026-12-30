@@ -64,6 +64,8 @@ See the full command list and usage notes in **[COMMANDS.md](COMMANDS.md)**.
 
 30 providers with native adapters. See the full list and per-provider notes in **[PROVIDERS.md](PROVIDERS.md)**.
 
+**Anthropic** runs on an API key, with Claude Opus 5.6 and Sonnet 5.6 in the list. **Together AI** is the newest addition: 21 models that call tools, from Kimi K3.1 Pro to DeepSeek V4.1 Flash, on one key.
+
 ---
 
 ## Features
@@ -218,6 +220,8 @@ It applies to the built-in agents and to agent files that don't name their own m
 ### Pay only for what you use
 
 Tau thinks about your money and your preferences before anything else. A normal workflow doesn't need skills, agents or MCP servers, so you can leave them off and stay in cheap mode. When you need them, one command turns them on: `/mode normal`. You don't need an MCP server for things like diagrams or browser automation either, because those tools are built into Tau. Switch each of them on or off with `/tools`, so you pay less, or nothing, for what you don't use.
+
+With an Anthropic key, the chat keeps its prompt cache for an hour instead of five minutes, so you can take a break without paying for the whole conversation again. [How it works](PROVIDERS.md#anthropic).
 
 <p align="center">
   <picture>

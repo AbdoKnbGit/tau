@@ -54,6 +54,7 @@ export function modelSupportsEffort(model: string): boolean {
     || m.includes('opus-4-6')
     || m.includes('sonnet-5')
     || m.includes('sonnet-4-6')
+    || isClaude5HaikuOrFable(m)
   ) {
     return true
   }
@@ -70,6 +71,11 @@ export function modelSupportsEffort(model: string): boolean {
   // Do not default to true for 3P as they have different formats for their
   // model strings (ex. anthropics/claude-code#30795)
   return getAPIProvider() === 'firstParty'
+}
+
+/** Haiku 5.5 and Fable 5 take every effort level on the Claude API. */
+function isClaude5HaikuOrFable(model: string): boolean {
+  return /(?:haiku|fable)-5/.test(model) && getAPIProvider() === 'firstParty'
 }
 
 /**
@@ -96,6 +102,7 @@ export function modelSupportsMaxEffort(model: string): boolean {
     || normalized.includes('opus-4-6')
     || normalized.includes('sonnet-5')
     || normalized.includes('sonnet-4-6')
+    || isClaude5HaikuOrFable(normalized)
   ) {
     return true
   }
@@ -113,6 +120,7 @@ export function modelSupportsXHighEffort(model: string): boolean {
     || normalized.includes('opus-4-8')
     || normalized.includes('opus-4-7')
     || normalized.includes('sonnet-5')
+    || isClaude5HaikuOrFable(normalized)
   ) {
     return true
   }
@@ -388,10 +396,14 @@ export function getDefaultEffortForModel(
   // the model launch DRI and research. Default effort is a sensitive setting
   // that can greatly affect model quality and bashing.
 
-  // Claude Opus 5.5 runs at medium when a request names no effort (Opus 5
-  // runs at high). Naming it keeps the level Tau shows equal to the level
-  // the API applies, instead of the 'high' fallback the display assumes.
-  if (model.toLowerCase().includes('opus-5-5') && claude5SupportApplies()) {
+  // Claude Opus 5.5 and 5.6, Sonnet 5.6 and Haiku 5.5 run at medium when a
+  // request names no effort (the other Claude 5 models run at high). Naming it
+  // keeps the level Tau shows equal to the level the API applies, instead of
+  // the 'high' fallback the display assumes.
+  if (
+    /opus-5-[56]|sonnet-5-6|haiku-5-5/.test(model.toLowerCase()) &&
+    claude5SupportApplies()
+  ) {
     return 'medium'
   }
 

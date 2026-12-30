@@ -27,6 +27,7 @@ import { errorMessage, isFsInaccessible, toError } from '../../utils/errors.js'
 import { getAuthHeaders } from '../../utils/http.js'
 import { readJSONLFile } from '../../utils/json.js'
 import { logError } from '../../utils/log.js'
+import { isAnthropicChosen } from '../../utils/model/providers.js'
 import { sleep } from '../../utils/sleep.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import { getClaudeCodeUserAgent } from '../../utils/userAgent.js'
@@ -379,6 +380,12 @@ export class FirstPartyEventLoggingExporter implements LogRecordExporter {
   private async sendEventsInBatches(
     events: FirstPartyEventLoggingEvent[],
   ): Promise<FirstPartyEventLoggingEvent[]> {
+    // Events still waiting when the session moves to another provider are
+    // dropped: neither sent nor kept for later.
+    if (!isAnthropicChosen()) {
+      return []
+    }
+
     // Chunk events into batches
     const batches: FirstPartyEventLoggingEvent[][] = []
     for (let i = 0; i < events.length; i += this.maxBatchSize) {

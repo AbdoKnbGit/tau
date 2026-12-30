@@ -16,7 +16,7 @@ const root = mkdtempSync(join(tmpdir(), 'tau print requests é-'))
 after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
 
 const envKey = 'sk-ant-print-mode-fixture-key'
-const loginToken = 'print-mode-fixture-login-token'
+const savedKey = 'sk-ant-print-mode-saved-key'
 const sdkIdentity = "You are a Claude agent, built on Anthropic's Claude Agent SDK."
 const tauIdentity = 'You are Tau, a multi-provider AI coding CLI.'
 
@@ -24,6 +24,8 @@ const write = (path, data) => {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, typeof data === 'string' ? data : JSON.stringify(data))
 }
+
+const saveKeys = (home, keys) => write(join(home, '.config', 'claude-code', 'provider-keys.json'), { version: 1, keys, metadata: {} })
 
 let caseNumber = 0
 
@@ -66,16 +68,16 @@ async function runPrint(workspace, env, args) {
   }
 }
 
-async function anthropicRun({ decision, login, env = {}, args = [] }) {
+async function anthropicRun({ decision, saved, env = {}, args = [], model = 'claude-sonnet-4-6', answer = () => 'ANSWERED' }) {
   const place = freshCase({
     activeProvider: 'firstParty',
     customApiKeyResponses: { approved: decision === 'approved' ? [envKey.slice(-20)] : [], rejected: decision === 'rejected' ? [envKey.slice(-20)] : [] },
   })
-  if (login) {
-    write(join(place.configDir, '.credentials.json'), {
-      claudeAiOauth: { accessToken: loginToken, refreshToken: 'print-mode-fixture-refresh', expiresAt: Date.now() + 86_400_000, scopes: ['user:inference'], subscriptionType: 'max', rateLimitTier: null },
-    })
-  }
+  if (saved) saveKeys(place.home, { firstParty: savedKey })
+  // Claude Code's plan login, in the folder both share. No case may use it.
+  write(join(place.configDir, '.credentials.json'), {
+    claudeAiOauth: { accessToken: 'print-mode-fixture-plan-token', refreshToken: 'print-mode-fixture-refresh', expiresAt: Date.now() + 86_400_000, scopes: ['user:inference'], subscriptionType: 'max', rateLimitTier: null },
+  })
   const seen = []
   const server = createServer(async (request, response) => {
     let raw = ''
@@ -86,9 +88,16 @@ async function anthropicRun({ decision, login, env = {}, args = [] }) {
       return
     }
     const body = JSON.parse(raw)
-    seen.push({ authorization: request.headers.authorization, apiKey: request.headers['x-api-key'], system: body.system })
+    const { authorization, 'x-api-key': apiKey, 'user-agent': userAgent, 'anthropic-beta': betas = '' } = request.headers
+    const reply = answer(seen.length, place.workspace)
+    seen.push({ authorization, apiKey, userAgent, betas, system: body.system, messages: body.messages })
+    if (reply.error) {
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: reply.error } }))
+      return
+    }
     response.writeHead(200, { 'content-type': 'text/event-stream' })
-    response.end(anthropicReply('ANSWERED', body.model))
+    response.end(anthropicReply(reply, body.model))
   })
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   try {
@@ -97,61 +106,115 @@ async function anthropicRun({ decision, login, env = {}, args = [] }) {
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`,
       ENABLE_TOOL_SEARCH: 'false',
       ...env,
-    }), ['--model', 'claude-sonnet-4-6', ...args])
+    }), ['--model', model, ...args])
     assert.equal(result.code, 0, `stdout: ${result.stdout.slice(-400)}\nstderr: ${result.stderr.slice(-800)}`)
     assert.match(result.stdout, /ANSWERED/)
     assert.ok(seen.length > 0, 'no model request reached the server')
-    return { ...seen.at(-1), stdout: result.stdout, stderr: result.stderr }
+    return { ...seen.at(-1), requests: seen, stdout: result.stdout, stderr: result.stderr }
   } finally {
     server.close()
     server.closeAllConnections()
   }
 }
 
-test('a key refused at the prompt gives way to the subscription login', { timeout: 90_000 }, async () => {
-  const sent = await anthropicRun({ decision: 'rejected', login: true })
-  assert.equal(sent.authorization, `Bearer ${loginToken}`)
-  assert.equal(sent.apiKey, undefined)
+test('a key refused at the prompt gives way to the key saved with /login', { timeout: 90_000 }, async () => {
+  const sent = await anthropicRun({ decision: 'rejected', saved: true })
+  assert.equal(sent.apiKey, savedKey)
+  assert.equal(sent.authorization, undefined)
 })
 
 test('a key never answered at the prompt is still used, which is what CI relies on', { timeout: 90_000 }, async () => {
-  const sent = await anthropicRun({ decision: 'none', login: true })
+  const sent = await anthropicRun({ decision: 'none', saved: true })
   assert.equal(sent.apiKey, envKey)
   assert.equal(sent.authorization, undefined)
 })
 
-test('an approved key is still used over the login', { timeout: 90_000 }, async () => {
-  const sent = await anthropicRun({ decision: 'approved', login: true })
+test('an approved key is still used over the saved one', { timeout: 90_000 }, async () => {
+  const sent = await anthropicRun({ decision: 'approved', saved: true })
   assert.equal(sent.apiKey, envKey)
   assert.equal(sent.authorization, undefined)
 })
 
-test('a refused key is still used when there is no login to fall back on', { timeout: 90_000 }, async () => {
-  const sent = await anthropicRun({ decision: 'rejected', login: false })
+test('a refused key is still used when there is no saved one to fall back on', { timeout: 90_000 }, async () => {
+  const sent = await anthropicRun({ decision: 'rejected', saved: false })
   assert.equal(sent.apiKey, envKey)
   assert.equal(sent.authorization, undefined)
 })
 
-test('print mode on Anthropic keeps its identity', { timeout: 90_000 }, async () => {
-  const sent = await anthropicRun({ decision: 'none', login: false })
-  assert.ok(sent.system.some(block => block.text === sdkIdentity), 'the SDK identity line was not sent')
+test('print mode on Anthropic is Tau, not Claude Code', { timeout: 90_000 }, async () => {
+  // The API holds whatever calls itself Claude Code to that app's version, and an API key cannot use its private betas.
+  const sent = await anthropicRun({ decision: 'none', model: 'claude-opus-5-6' })
+  assert.ok(sent.system.some(block => block.text === tauIdentity), 'Tau did not name itself')
+  assert.ok(!sent.system.some(block => block.text === sdkIdentity), 'the Agent SDK identity was sent')
+  assert.match(sent.userAgent, /^tau\//)
+  assert.doesNotMatch(sent.betas, /claude-code-|oauth-|redact-thinking|prompt-caching-scope/)
+})
+
+test('Claude 5 thinking goes back as it came, and stays out once the API ties it to another conversation', { timeout: 90_000 }, async () => {
+  const read = (workspace, name) => {
+    write(join(workspace, name), 'A line.\n')
+    return { name: 'Read', input: { file_path: join(workspace, name) } }
+  }
+  const { requests } = await anthropicRun({
+    decision: 'none',
+    model: 'claude-sonnet-5-6',
+    answer: (call, workspace) => [
+      () => [{ signature: 'before-the-change' }, read(workspace, 'one.txt')],
+      () => ({ error: 'messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.' }),
+      () => [{ signature: 'after-the-change' }, read(workspace, 'two.txt')],
+      () => 'ANSWERED',
+    ][call](),
+  })
+  const thinking = requests.map(({ messages }) => messages.flatMap(({ content }) => Array.isArray(content) ? content : []).filter(block => block.type === 'thinking'))
+  const block = signature => ({ type: 'thinking', thinking: '', signature })
+  assert.deepEqual(thinking, [[], [block('before-the-change')], [], [block('after-the-change')]])
 })
 
 test('piped output stays clean in a Windows terminal session', { timeout: 90_000 }, async () => {
   // Windows sets these in every terminal, and JSON piped into another program has to stay parseable.
   const terminal = { SESSIONNAME: 'Console', WT_SESSION: '11111111-1111-4111-8111-111111111111' }
-  const { stdout, stderr } = await anthropicRun({ decision: 'none', login: false, env: terminal, args: ['--output-format', 'json'] })
+  const { stdout, stderr } = await anthropicRun({ decision: 'none', env: terminal, args: ['--output-format', 'json'] })
   assert.equal(JSON.parse(stdout).result, 'ANSWERED')
   assert.doesNotMatch(stderr, /\u001b/)
 })
 
+test('another provider runs on its own key alone, in CI too, and nothing of it reaches Anthropic', { timeout: 120_000 }, async () => {
+  const seen = []
+  const server = createServer(async (request, response) => {
+    let raw = ''
+    for await (const part of request) raw += part
+    seen.push({ address: `${request.method} ${request.url}`, sent: JSON.stringify(request.headers) + raw })
+    response.writeHead(200, { 'content-type': request.method === 'POST' ? 'text/event-stream' : 'application/json' })
+    response.end(request.method === 'POST'
+      ? `data: ${JSON.stringify({ id: 'answer', model: 'deepseek-chat', choices: [{ index: 0, delta: { content: 'ANSWERED' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
+      : '{"data":[]}')
+  })
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  const address = `http://127.0.0.1:${server.address().port}`
+  try {
+    for (const [keys, extra] of [[{}, {}], [{}, { CI: 'true' }], [{ firstParty: savedKey }, { CI: 'true', ANTHROPIC_API_KEY: envKey }]]) {
+      const place = freshCase({ activeProvider: 'deepseek' })
+      saveKeys(place.home, { ...keys, deepseek: 'print-mode-fixture-deepseek-key' })
+      const { code, stdout, stderr } = await runPrint(place.workspace, cleanEnv(place, {
+        DEEPSEEK_BASE_URL: `${address}/deepseek`, ANTHROPIC_BASE_URL: `${address}/anthropic`, ...extra,
+      }), ['--model', 'deepseek-chat'])
+      assert.equal(code, 0, `stdout: ${stdout.slice(-400)}\nstderr: ${stderr.slice(-800)}`)
+      assert.match(stdout, /ANSWERED/)
+    }
+  } finally {
+    server.close()
+    server.closeAllConnections()
+  }
+  assert.ok(seen.length >= 3, 'no model request reached the server')
+  for (const { address, sent } of seen) {
+    assert.match(address, /^\w+ \/deepseek\//)
+    assert.doesNotMatch(sent, /sk-ant-/)
+  }
+})
+
 async function antigravityRun(args = []) {
   const place = freshCase({ activeProvider: 'antigravity' })
-  write(join(place.home, '.config', 'claude-code', 'provider-keys.json'), {
-    version: 1,
-    keys: { gemini_oauth_antigravity: JSON.stringify({ accessToken: 'print-mode-fixture-google-token', refreshToken: 'print-mode-fixture-google-refresh', expiresAt: Date.now() + 86_400_000 }) },
-    metadata: {},
-  })
+  saveKeys(place.home, { gemini_oauth_antigravity: JSON.stringify({ accessToken: 'print-mode-fixture-google-token', refreshToken: 'print-mode-fixture-google-refresh', expiresAt: Date.now() + 86_400_000 }) })
   const record = join(place.home, 'system-prompts.txt')
   writeFileSync(record, '')
   const fake = pathToFileURL(resolve('test/helpers/fake-antigravity-fetch.mjs')).href

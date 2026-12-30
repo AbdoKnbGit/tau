@@ -42,7 +42,8 @@ export function getCLISyspromptPrefix(options?: {
     return ''
   }
   const apiProvider = getAPIProvider()
-  if (apiProvider === 'vertex') {
+  // Tau calls the Claude API under its own name, in print mode too.
+  if (apiProvider === 'vertex' || options?.requestProvider === 'firstParty') {
     return DEFAULT_PREFIX
   }
 

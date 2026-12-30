@@ -547,7 +547,7 @@ test('cheap mode is eager and normal keeps discovery on eligible transports', ()
 })
 
 test('prefix-cache providers keep schemas eager in every power mode', () => {
-  for (const provider of ['deepseek', 'mimo', 'alibaba', 'fireworks', 'moonshot', 'cloudflare', 'mistral', 'lxd', 'glm', 'minimax'] as const) {
+  for (const provider of ['deepseek', 'mimo', 'alibaba', 'fireworks', 'together', 'moonshot', 'cloudflare', 'mistral', 'lxd', 'glm', 'minimax'] as const) {
     assert(!providerModelSupportsClientSideToolDiscovery(provider), `${provider} unexpectedly deferred tools`)
     for (const mode of ['cheap', 'normal', 'full'] as const) {
       assert(shouldDisableToolDeferralForProvider(provider, mode), `${provider}/${mode} rewrites cached tool schemas`)

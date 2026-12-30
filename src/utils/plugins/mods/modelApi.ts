@@ -82,6 +82,7 @@ export async function modelComplete(request: unknown, signal: AbortSignal): Prom
       options: {
         model,
         querySource: 'plugin_model_complete',
+        isHelperCall: true,
         agents: [],
         isNonInteractiveSession: getIsNonInteractiveSession(),
         hasAppendSystemPrompt: false,

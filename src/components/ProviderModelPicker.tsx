@@ -3,14 +3,15 @@ import { useEffect, useMemo, useState } from 'react'
 import { Box, Text, useInput } from '../ink.js'
 import { useAppStateMaybeOutsideOfProvider } from '../state/AppState.js'
 import {
-  getClaudeAIOAuthTokens,
+  getAuthTokenSource,
   hasAnthropicApiKeyAuth,
+  isUsing3PServices,
   validateProviderAuth,
 } from '../utils/auth.js'
 import {
-  BROWSABLE_MODEL_PROVIDERS,
   getProviderBrowseLabel,
   isVoiceConversationProvider,
+  LISTED_MODEL_PROVIDERS,
   loadProviderModelSections,
   type BrowsableModelProvider,
   type ModelVariantInfo,
@@ -82,26 +83,15 @@ const SECTION_ACCENT: Record<NonNullable<ProviderModelSection['accent']>, string
   toolless: 'yellow',
 }
 
-// With CI set and no key variable, the key lookup throws (it serves `-p` in
-// CI). A label only reports what is set up, so that is "no key" here, not a
-// crash of the whole provider list.
-function hasAnthropicKeyForLabel(): boolean {
-  try {
-    return hasAnthropicApiKeyAuth()
-  } catch {
-    return false
-  }
-}
-
 export function getProviderStatusLabel(provider: BrowsableModelProvider): string {
   if (isVoiceConversationProvider(provider)) {
     return hasStoredKey('openai_oauth') ? 'OpenAI connected' : 'OpenAI OAuth required'
   }
 
   if (provider === 'firstParty') {
-    return getClaudeAIOAuthTokens()?.accessToken || hasAnthropicKeyForLabel()
-      ? 'configured'
-      : 'optional login'
+    if (hasAnthropicApiKeyAuth() || getAuthTokenSource().hasToken) return 'configured'
+    // Bedrock, Vertex and Foundry sessions bring credentials of their own.
+    return isUsing3PServices() ? 'optional login' : 'login required'
   }
 
   const authStatus = validateProviderAuth(provider)
@@ -231,7 +221,7 @@ export function ProviderModelPicker({
   const [selectedProviderIndex, setSelectedProviderIndex] = useState(() =>
     Math.max(
       0,
-      BROWSABLE_MODEL_PROVIDERS.indexOf(lockedProvider ?? initialProvider),
+      LISTED_MODEL_PROVIDERS.indexOf(lockedProvider ?? initialProvider),
     ),
   )
   const [selectedRowIndex, setSelectedRowIndex] = useState(0)
@@ -253,7 +243,7 @@ export function ProviderModelPicker({
 
   const selectedProvider =
     lockedProvider
-    ?? BROWSABLE_MODEL_PROVIDERS[selectedProviderIndex]
+    ?? LISTED_MODEL_PROVIDERS[selectedProviderIndex]
     ?? initialProvider
 
   useEffect(() => {
@@ -362,14 +352,14 @@ export function ProviderModelPicker({
     if (step === 'provider') {
       if (key.upArrow) {
         setSelectedProviderIndex(index =>
-          index > 0 ? index - 1 : BROWSABLE_MODEL_PROVIDERS.length - 1,
+          index > 0 ? index - 1 : LISTED_MODEL_PROVIDERS.length - 1,
         )
         return
       }
 
       if (key.downArrow) {
         setSelectedProviderIndex(index =>
-          index < BROWSABLE_MODEL_PROVIDERS.length - 1 ? index + 1 : 0,
+          index < LISTED_MODEL_PROVIDERS.length - 1 ? index + 1 : 0,
         )
         return
       }
@@ -558,7 +548,7 @@ export function ProviderModelPicker({
         </Text>
 
         <Box marginTop={1} flexDirection="column">
-          {BROWSABLE_MODEL_PROVIDERS.map((provider, index) => {
+          {LISTED_MODEL_PROVIDERS.map((provider, index) => {
             const isSelected = index === selectedProviderIndex
             const status = getProviderStatusLabel(provider)
 

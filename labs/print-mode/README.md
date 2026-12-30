@@ -22,9 +22,7 @@ account, and every model request is captured byte for byte. `--provider` takes a
 **Real** runs happen in a throwaway folder. The real model chooses what to do, so they check what happened on
 disk. Each run stops after 6 model turns or 150 seconds, and the permission-skipping flags are never used. With
 `--provider`, they use your normal sign-in for that provider and throwaway settings, so your active provider is
-neither read nor changed. Anthropic is the exception: your login lives in your own settings, so switch to it
-with `/provider` and run `--real` without `--provider`. Plain `--real` follows whichever provider is active, so
-check the first line it prints.
+neither read nor changed. Plain `--real` follows whichever provider is active, so check the first line it prints.
 
 ## Useful options
 
@@ -104,7 +102,7 @@ Add one line to `scenarios` in `scenarios.mjs`:
 | `sentOnce`, `notSent` | Text that must appear exactly once, or not at all, in the first request |
 | `stable` | Tools, system and settings identical across turns, and history only grows |
 | `usage` | Exact numbers in the reported `usage` |
-| `credential` | `'login'` or `'key'` |
+| `credential` | `'key'` (`ANTHROPIC_API_KEY`) or `'saved'` (stored with `/login`) |
 | `systemHas`, `systemLacks` | Text in the system prompt |
 | `subtype`, `isError` | Fields of the JSON result |
 | `stderr`, `notStderr` | Pattern for stderr, where retry notices go |
@@ -116,7 +114,7 @@ On a scenario itself: `runs` runs the CLI several times in the same folder, `com
 compares the start of the first and last run's requests, `continues: true` checks that history survives,
 `survives: true` checks that a refused request's run leaves the request before it intact, `reject` makes the fake
 model refuse with a status, body and headers (`after` and `times` pick which requests), `only: ['agy']` or
-`except: ['agy']` limits it to some routes, `setup` adds project files, a sign-in or environment variables, `mcp: true`
+`except: ['agy']` limits it to some routes, `setup` adds project files, a git repository, a sign-in or environment variables, `mcp: true`
 adds a small MCP server, and `soft: true` turns a failure into a warning. Paths can use `{workspace}` and
 `{outside}`. Offline runs remove terminal variables like `WT_SESSION`, so a scenario about terminals has to set
 them with `setup: { env }`, as `output-clean-json` does.

@@ -142,15 +142,15 @@ export function isPermissionExplainerEnabled(): boolean {
 }
 
 /**
- * Claude Opus 5.5 and Fable 5.1 answer a forced tool choice (`any` / `tool`)
- * with a 400. On those the tool is offered under `auto` and the prompt asks
- * for it; a reply without the call is handled like any other miss (null).
- * Scoped to the Anthropic providers, like the rest of Claude 5 support.
+ * Claude Opus and Sonnet 5.5 and 5.6, and Fable 5.1 and 5.2, answer a forced
+ * tool choice (`any` / `tool`) with a 400. On those the tool is offered under
+ * `auto` and the prompt asks for it; a reply without the call is handled like
+ * any other miss (null). Scoped to the Anthropic providers, like the rest of
+ * Claude 5 support.
  */
 function modelAcceptsForcedToolChoice(model: string): boolean {
   if (!claude5SupportApplies()) return true
-  const m = model.toLowerCase()
-  return !(m.includes('opus-5-5') || m.includes('fable-5-1') || m.includes('mythos-5-1'))
+  return !/(?:opus|sonnet)-5-[56]|(?:fable|mythos)-5-[12]/i.test(model)
 }
 
 /**

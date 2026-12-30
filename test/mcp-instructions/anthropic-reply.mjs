@@ -1,10 +1,12 @@
 // Anthropic Messages SSE reply, for providers whose gateway speaks the
-// Anthropic wire format (e.g. AgentRouter's /v1/messages).
+// Anthropic wire format (e.g. AgentRouter's /v1/messages). A { signature }
+// entry is a thinking block with its text left out, as Claude 5 sends it.
 let seq = 0
 
 export function anthropicReply(action, model) {
   const blocks = typeof action === 'string' ? [{ type: 'text', text: action }]
     : action.map((c, i) => typeof c === 'string' ? { type: 'text', text: c }
+      : c.signature ? { type: 'thinking', signature: c.signature }
       : { type: 'tool_use', id: `toolu_c28a_${++seq}_${i}`, name: c.name, input: c.input })
   const stop = blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn'
   const usage = { input_tokens: 100, output_tokens: 10 }
@@ -15,6 +17,9 @@ export function anthropicReply(action, model) {
     if (b.type === 'text') {
       ev('content_block_start', { index, content_block: { type: 'text', text: '' } })
       ev('content_block_delta', { index, delta: { type: 'text_delta', text: b.text } })
+    } else if (b.type === 'thinking') {
+      ev('content_block_start', { index, content_block: { type: 'thinking', thinking: '', signature: '' } })
+      ev('content_block_delta', { index, delta: { type: 'signature_delta', signature: b.signature } })
     } else {
       ev('content_block_start', { index, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } })
       ev('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } })

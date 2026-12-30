@@ -103,7 +103,9 @@ To check, run a task twice with `--output-format json` and compare `cache_read_i
 
 ## Anthropic sign-in
 
-If `ANTHROPIC_API_KEY` is set, `-p` uses that key rather than your subscription, unless you already answered No for that key in normal Tau. To use your subscription, remove the variable or answer No.
+`-p` uses the API key you saved with `/login`. If `ANTHROPIC_API_KEY` is set, it uses that key instead, unless you already answered No for it in normal Tau. Claude plans (Pro, Max) are not supported.
+
+Claude's cache lasts five minutes after its last use here. If your runs are further apart than that, set `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`; see [Anthropic](PROVIDERS.md#anthropic).
 
 ## Other useful flags
 

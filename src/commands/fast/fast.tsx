@@ -11,7 +11,7 @@ import { type AppState, useAppState, useAppStateStore, useSetAppState } from '..
 import type { LocalJSXCommandOnDone } from '../../types/command.js';
 import { clearFastModeCooldown, FAST_MODE_MODEL_DISPLAY, getFastModeModel, getFastModeRuntimeState, getFastModeUnavailableReason, isFastModeEnabled, isFastModeSupportedByModel, prefetchFastModeStatus } from '../../utils/fastMode.js';
 import { formatDuration } from '../../utils/format.js';
-import { formatModelPricing, getOpus46CostTier } from '../../utils/modelCost.js';
+import { COST_OPUS_55_FAST, formatModelPricing } from '../../utils/modelCost.js';
 import { updateSettingsForSource } from '../../utils/settings/settings.js';
 import { commitModelSwitch } from '../../utils/hooks/commitModelSwitch.js';
 import type { ModelSwitchRequest } from '../../utils/hooks/lifecycleHooks.js';
@@ -82,7 +82,7 @@ export function FastModePicker(t0) {
   const isUnavailable = unavailableReason !== null;
   let t2;
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
-    t2 = formatModelPricing(getOpus46CostTier(true));
+    t2 = formatModelPricing(COST_OPUS_55_FAST);
     $[1] = t2;
   } else {
     t2 = $[1];
@@ -272,7 +272,7 @@ async function handleFastModeShortcut(enable: boolean, getAppState: () => AppSta
   if (enable) {
     const fastIcon = getFastIconString(true);
     const modelUpdated = !isFastModeSupportedByModel(mainLoopModel) ? ` · model set to ${FAST_MODE_MODEL_DISPLAY}` : '';
-    const pricing = formatModelPricing(getOpus46CostTier(true));
+    const pricing = formatModelPricing(COST_OPUS_55_FAST);
     return `${fastIcon} Fast mode ON${modelUpdated} · ${pricing}`;
   } else {
     return `Fast mode OFF`;

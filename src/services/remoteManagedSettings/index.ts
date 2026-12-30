@@ -25,6 +25,7 @@ import {
 import { registerCleanup } from '../../utils/cleanupRegistry.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { classifyAxiosError, getErrnoCode } from '../../utils/errors.js'
+import { isAnthropicChosen } from '../../utils/model/providers.js'
 import { settingsChangeDetector } from '../../utils/settings/changeDetector.js'
 import {
   type SettingsJson,
@@ -583,7 +584,8 @@ export async function refreshRemoteManagedSettings(): Promise<void> {
  * Background polling callback - fetches settings and triggers hot-reload if changed
  */
 async function pollRemoteSettings(): Promise<void> {
-  if (!isRemoteManagedSettingsEligible()) {
+  // Eligibility is settled at start, and the provider can have changed since.
+  if (!isAnthropicChosen() || !isRemoteManagedSettingsEligible()) {
     return
   }
 

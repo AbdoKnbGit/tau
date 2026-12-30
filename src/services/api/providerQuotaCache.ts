@@ -129,9 +129,11 @@ type CacheEntry = {
 
 /**
  * Providers whose quota lives on the machine or nowhere, so an account fetch
- * cannot tell us anything a local check has not already established.
+ * cannot tell us anything a local check has not already established. Together
+ * publishes only what a project spent, up to an hour late; the bar's own count
+ * for this session is fresher.
  */
-const NO_ACCOUNT_QUOTA: ReadonlySet<string> = new Set(['ollama', 'lmstudio'])
+const NO_ACCOUNT_QUOTA: ReadonlySet<string> = new Set(['ollama', 'lmstudio', 'together'])
 
 const entries = new Map<string, CacheEntry>()
 const inFlight = new Set<string>()

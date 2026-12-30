@@ -45,10 +45,7 @@ import {
 } from '../../services/api/auth/api_key_manager.js'
 import { OLLAMA_BASE_URL_KEY, ollamaServerRoot } from '../../utils/model/ollamaBaseUrl.js'
 import TextInput from '../../components/TextInput.js'
-import {
-  getClaudeAIOAuthTokens,
-  hasAnthropicApiKeyAuth,
-} from '../../utils/auth.js'
+import { hasAnthropicApiKeyAuth } from '../../utils/auth.js'
 import { performLogout } from '../logout/logout.js'
 import {
   E2BSecurityLogin,
@@ -68,8 +65,7 @@ import {
 /**
  * Providers the user can connect via /provider.
  *
- * Anthropic (firstParty) delegates to /login so the OAuth choices stay
- * Tau-compatible.
+ * Anthropic (firstParty) delegates to the /login key screen.
  *
  * Excluded on purpose:
  *   - bedrock/vertex/foundry  → env/IAM-based, no credentials to manage here
@@ -84,11 +80,10 @@ import {
 // `iflow` is hidden from user-facing provider management after the iFlow
 // CLI shutdown announcement on April 17, 2026. `modelrouter` is also hidden
 // from /provider while its auth/routing code stays wired for compatibility.
+// `kiro` is hidden too (see LISTED_PROVIDERS).
 const MANAGEABLE_PROVIDERS = [
   // Anthropic surfaces here alongside the third-party providers. The
-  // configure view hands Anthropic off to the shared /login OAuth flow
-  // (subscription / console / 3rd-party platform) instead of a deactivate
-  // prompt, so the credentials path stays Tau-compatible.
+  // configure view hands Anthropic off to the shared /login key screen.
   'firstParty',
   'openai',
   'commandcode',
@@ -102,6 +97,7 @@ const MANAGEABLE_PROVIDERS = [
   'lxd',
   'mimo',
   'fireworks',
+  'together',
   'cloudflare',
   'mistral',
   'nim',
@@ -119,7 +115,6 @@ const MANAGEABLE_PROVIDERS = [
   'cline',
   'clinepass',
   'copilot',
-  'kiro',
 ] as const satisfies readonly APIProvider[]
 
 const MANAGEABLE_PROVIDER_ROWS = [
@@ -153,7 +148,6 @@ function getManageableProviderName(provider: ManageableProvider): string {
 type AuthState = 'oauth' | 'api_key' | 'inactive'
 
 function getFirstPartyAuthState(): AuthState {
-  if (getClaudeAIOAuthTokens()?.accessToken) return 'oauth'
   if (hasAnthropicApiKeyAuth()) return 'api_key'
   return 'inactive'
 }
@@ -339,12 +333,12 @@ function usesEmbeddedProviderLogin(provider: ManageableProvider): provider is Ke
     provider === 'opencodego' ||
     provider === 'commandcode' ||
     provider === 'fireworks' ||
+    provider === 'together' ||
     provider === 'cloudflare' ||
     provider === 'cline' ||
     provider === 'clinepass' ||
     provider === 'copilot' ||
-    provider === 'kilocode' ||
-    provider === 'kiro'
+    provider === 'kilocode'
   )
 }
 
@@ -391,7 +385,7 @@ function buildConfigureOptions(
     return options
   }
 
-  // Anthropic (firstParty): hand off to the shared /login OAuth flow.
+  // Anthropic (firstParty): hand off to the shared /login key screen.
   if (provider === 'firstParty') {
     const options: ConfigureOption[] = []
     options.push({ kind: 'login' })
@@ -443,7 +437,7 @@ function labelConfigureOption(
         : `Activate ${getManageableProviderName(provider)}`
     case 'login':
       return provider === 'firstParty'
-        ? 'Log in with Anthropic (subscription / Console API / platform)'
+        ? 'Log in with an Anthropic API key'
         : provider === E2B_SECURITY_PROVIDER
         ? 'Log in with E2B API key or auth token'
         : 'Log in'

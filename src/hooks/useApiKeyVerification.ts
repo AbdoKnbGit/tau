@@ -7,6 +7,7 @@ import {
   isAnthropicAuthEnabled,
   isClaudeAISubscriber,
 } from '../utils/auth.js'
+import { getAPIProvider } from '../utils/model/providers.js'
 
 export type VerificationStatus =
   | 'loading'
@@ -57,6 +58,12 @@ export function useApiKeyVerification(): ApiKeyVerificationResult {
       }
       const newStatus = 'missing'
       setStatus(newStatus)
+      return
+    }
+    // The check is a message to the active provider. Another provider knows
+    // nothing about this key, and would answer, and bill, for its own.
+    if (getAPIProvider() !== 'firstParty') {
+      setStatus('valid')
       return
     }
 

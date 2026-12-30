@@ -167,9 +167,9 @@ export const alibabaTransformer: Transformer = {
   },
 
   smallFastModel(_model: string): string | null {
-    // The cheapest row Model Studio publishes ($0.05/$0.40 per 1M), and a
-    // 1M-context one, so titles and summaries never bounce off the window.
-    return 'qwen-flash'
+    // Alibaba's current Flash row ($0.113/$0.382 per 1M), and a 1M-context
+    // one, so titles and summaries never bounce off the window.
+    return 'qwen3.8-flash'
   },
 
   cacheControlMode(): 'none' | 'passthrough' | 'last-only' {

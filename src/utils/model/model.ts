@@ -20,7 +20,11 @@ import {
 } from '../context.js'
 import { isEnvTruthy } from '../envUtils.js'
 import { getModelStrings, resolveOverriddenModel } from './modelStrings.js'
-import { formatModelPricing, getOpus46CostTier } from '../modelCost.js'
+import {
+  formatModelPricing,
+  getFastModeCosts,
+  getModelPricingString,
+} from '../modelCost.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
 import type { PermissionMode } from '../permissions/PermissionMode.js'
 import { claude5SupportApplies, getAPIProvider, getSessionAPIProvider, isThirdPartyProvider } from './providers.js'
@@ -152,7 +156,7 @@ export function getDefaultOpusModel(): ModelName {
   if (provider !== 'firstParty') {
     return getModelStrings().opus46
   }
-  return getModelStrings().opus48
+  return getModelStrings().opus56
 }
 
 // @[MODEL LAUNCH]: Update the default Sonnet model (3P providers may lag so keep defaults unchanged).
@@ -169,7 +173,7 @@ export function getDefaultSonnetModel(): ModelName {
   if (provider !== 'firstParty') {
     return getModelStrings().sonnet45
   }
-  return getModelStrings().sonnet46
+  return getModelStrings().sonnet56
 }
 
 // @[MODEL LAUNCH]: Update the default Haiku model (3P providers may lag so keep defaults unchanged).
@@ -182,8 +186,29 @@ export function getDefaultHaikuModel(): ModelName {
   if (isThirdPartyProvider(provider)) {
     return getProviderModelSet(provider).haiku
   }
-  // Haiku 4.5 is available on all Anthropic platforms (first-party, Foundry, Bedrock, Vertex)
-  return getModelStrings().haiku45
+  // Haiku 4.5 is available on every cloud platform (Foundry, Bedrock, Vertex)
+  if (provider !== 'firstParty') {
+    return getModelStrings().haiku45
+  }
+  return getModelStrings().haiku55
+}
+
+/**
+ * The name of the model a family alias runs on the Claude API, for the texts
+ * that mention it. The other providers keep the wording they have, `elsewhere`.
+ */
+export function getDefaultModelName(
+  family: 'opus' | 'sonnet' | 'haiku',
+  elsewhere: string,
+): string {
+  if (getAPIProvider() !== 'firstParty') return elsewhere
+  const model =
+    family === 'opus'
+      ? getDefaultOpusModel()
+      : family === 'sonnet'
+        ? getDefaultSonnetModel()
+        : getDefaultHaikuModel()
+  return getMarketingNameForModel(model) ?? model
 }
 
 /**
@@ -230,7 +255,7 @@ export function getRuntimeMainLoopModel(params: {
  *
  * This handles the built-in default:
  * - Opus for Max and Team Premium users
- * - Sonnet 4.6 for all other users (including Team Standard, Pro, Enterprise)
+ * - Sonnet for all other users (including Team Standard, Pro, Enterprise)
  *
  * @returns The default model setting to use
  */
@@ -285,14 +310,11 @@ export function firstPartyNameToCanonical(
   // gave them one price and one set of capabilities. `claude5` false keeps
   // that generic reading (see getCanonicalName).
   if (claude5) {
-    if (name.includes('claude-opus-5-5')) {
-      return 'claude-opus-5-5'
-    }
-    if (name.includes('claude-opus-5')) {
-      return 'claude-opus-5'
-    }
-    if (name.includes('claude-sonnet-5')) {
-      return 'claude-sonnet-5'
+    const claude5Name = name.match(
+      /claude-(?:opus-5(?:-[56])?|sonnet-5(?:-[56])?|haiku-5-5|fable-5(?:-[12](?!\d))?)/,
+    )
+    if (claude5Name) {
+      return claude5Name[0]
     }
   }
   if (name.includes('claude-opus-4-8')) {
@@ -373,7 +395,19 @@ export function getCanonicalName(fullModelName: ModelName): ModelShortName {
 }
 
 function isClaude5CanonicalName(name: string): boolean {
-  return name === 'claude-opus-5-5' || name === 'claude-opus-5' || name === 'claude-sonnet-5'
+  return /^claude-(?:opus|sonnet|haiku|fable)-5/.test(name)
+}
+
+/**
+ * Whether this is a Claude 5 model on the Claude API, whose requests follow the
+ * rules Anthropic publishes for it. False for the same id anywhere else, the
+ * clouds included: their requests stay as they are.
+ */
+export function isClaude5Model(model: ModelName): boolean {
+  return (
+    getAPIProvider() === 'firstParty' &&
+    isClaude5CanonicalName(getCanonicalName(model))
+  )
 }
 
 // @[MODEL LAUNCH]: Update the default model description strings shown to users.
@@ -393,15 +427,21 @@ export function renderDefaultModelSetting(
   setting: ModelName | ModelAlias,
 ): string {
   if (setting === 'opusplan') {
-    return 'Opus 4.8 in plan mode, else Sonnet 4.6'
+    return `${getDefaultModelName('opus', 'Opus 4.8')} in plan mode, else ${getDefaultModelName('sonnet', 'Sonnet 4.6')}`
   }
   return renderModelName(parseUserSpecifiedModel(setting))
 }
 
+/** The default Opus's price: its fast one while fast mode is on, if it has one. */
 export function getOpus46PricingSuffix(fastMode: boolean): string {
   if (getAPIProvider() !== 'firstParty') return ''
-  const pricing = formatModelPricing(getOpus46CostTier(fastMode))
-  const fastModeIndicator = fastMode ? ` (${LIGHTNING_BOLT})` : ''
+  const opus = getDefaultOpusModel()
+  const fastCosts = fastMode ? getFastModeCosts(opus) : undefined
+  const pricing = fastCosts
+    ? formatModelPricing(fastCosts)
+    : getModelPricingString(opus)
+  if (!pricing) return ''
+  const fastModeIndicator = fastCosts ? ` (${LIGHTNING_BOLT})` : ''
   return ` ·${fastModeIndicator} ${pricing}`
 }
 
@@ -442,11 +482,36 @@ export function renderModelSetting(setting: ModelName | ModelAlias): string {
  */
 export function getPublicModelDisplayName(model: ModelName): string | null {
   // Claude 5 names show on the Anthropic providers only (claude5SupportApplies).
-  if (model === getModelStrings().opus55 && claude5SupportApplies()) {
-    return 'Opus 5.5'
+  // Newest first: a Bedrock profile lookup for 'claude-opus-5' can return the
+  // 5.6 profile, whose name must win.
+  if (claude5SupportApplies()) {
+    switch (model) {
+      case getModelStrings().opus56:
+        return 'Opus 5.6'
+      case getModelStrings().opus55:
+        return 'Opus 5.5'
+      case getModelStrings().opus5:
+        return 'Opus 5'
+    }
   }
-  if (model === getModelStrings().opus5 && claude5SupportApplies()) {
-    return 'Opus 5'
+  // The other families got names on the Claude API only.
+  if (getAPIProvider() === 'firstParty') {
+    switch (model) {
+      case getModelStrings().sonnet56:
+        return 'Sonnet 5.6'
+      case getModelStrings().sonnet55:
+        return 'Sonnet 5.5'
+      case getModelStrings().sonnet5:
+        return 'Sonnet 5'
+      case getModelStrings().haiku55:
+        return 'Haiku 5.5'
+      case getModelStrings().fable52:
+        return 'Fable 5.2'
+      case getModelStrings().fable51:
+        return 'Fable 5.1'
+      case getModelStrings().fable5:
+        return 'Fable 5'
+    }
   }
   switch (model) {
     case getModelStrings().opus48:
@@ -540,6 +605,17 @@ export function getPublicModelName(model: ModelName): string {
 }
 
 /**
+ * A resolved model with the user's `[1m]` tag, where the tag still means
+ * something. Every Claude 5 model has a 1M window on the Claude API, so there
+ * it would only add a beta header and a second name for the same model. The
+ * cloud platforms keep it: it is how their users ask for 1M.
+ */
+function with1mTag(model: ModelName, tagged: boolean): ModelName {
+  if (!tagged) return model
+  return isClaude5Model(model) ? model : model + '[1m]'
+}
+
+/**
  * Returns a full model name for use in this session, possibly after resolving
  * a model alias.
  *
@@ -565,13 +641,13 @@ export function parseUserSpecifiedModel(
   if (isModelAlias(modelString)) {
     switch (modelString) {
       case 'opusplan':
-        return getDefaultSonnetModel() + (has1mTag ? '[1m]' : '') // Sonnet is default, Opus in plan mode
+        return with1mTag(getDefaultSonnetModel(), has1mTag) // Sonnet is default, Opus in plan mode
       case 'sonnet':
-        return getDefaultSonnetModel() + (has1mTag ? '[1m]' : '')
+        return with1mTag(getDefaultSonnetModel(), has1mTag)
       case 'haiku':
-        return getDefaultHaikuModel() + (has1mTag ? '[1m]' : '')
+        return with1mTag(getDefaultHaikuModel(), has1mTag)
       case 'opus':
-        return getDefaultOpusModel() + (has1mTag ? '[1m]' : '')
+        return with1mTag(getDefaultOpusModel(), has1mTag)
       case 'best':
         return getBestModel()
       default:
@@ -588,7 +664,7 @@ export function parseUserSpecifiedModel(
     isLegacyOpusFirstParty(modelString) &&
     isLegacyModelRemapEnabled()
   ) {
-    return getDefaultOpusModel() + (has1mTag ? '[1m]' : '')
+    return with1mTag(getDefaultOpusModel(), has1mTag)
   }
 
   if (process.env.USER_TYPE === 'ant') {
@@ -609,7 +685,7 @@ export function parseUserSpecifiedModel(
   // Preserve original case for custom model names (e.g., Azure Foundry deployment IDs)
   // Only strip [1m] suffix if present, maintaining case of the base model
   if (has1mTag) {
-    return modelInputTrimmed.replace(/\[1m\]$/i, '').trim() + '[1m]'
+    return with1mTag(modelInputTrimmed.replace(/\[1m\]$/i, '').trim(), true)
   }
   return modelInputTrimmed
 }
@@ -694,11 +770,13 @@ export function getMarketingNameForModel(modelId: string): string | undefined {
   const has1m = modelId.toLowerCase().includes('[1m]')
   const canonical = getCanonicalName(modelId)
 
-  if (canonical.includes('claude-opus-5-5')) {
-    return 'Opus 5.5'
-  }
-  if (canonical.includes('claude-opus-5')) {
-    return 'Opus 5'
+  // 'claude-sonnet-5-6' -> 'Sonnet 5.6'. The clouds name the Opus models only.
+  if (
+    isClaude5CanonicalName(canonical) &&
+    (getAPIProvider() === 'firstParty' || canonical.includes('claude-opus-5'))
+  ) {
+    const [, family = '', ...version] = canonical.split('-')
+    return `${capitalize(family)} ${version.join('.')}`
   }
   if (canonical.includes('claude-opus-4-8')) {
     return has1m ? 'Opus 4.8 (with 1M context)' : 'Opus 4.8'

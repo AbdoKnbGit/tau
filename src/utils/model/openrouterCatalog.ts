@@ -153,6 +153,8 @@ export interface OpenRouterCatalogModel {
     output_modalities?: string[]
     modality?: string
   }
+  /** The API routes that serve the row, e.g. `/api/v1/chat/completions`. */
+  endpoints?: string[]
 }
 
 /** True when OpenRouter says the model takes image input. */
@@ -213,6 +215,11 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 export function toOpenRouterModelInfo(model: OpenRouterCatalogModel): ModelInfo | null {
   if (typeof model.id !== 'string' || model.id.length === 0) {
+    return null
+  }
+  // `:batch` rows are served only by the Batch API, which answers within 24
+  // hours; a chat request to one fails.
+  if (Array.isArray(model.endpoints) && !model.endpoints.includes('/api/v1/chat/completions')) {
     return null
   }
 

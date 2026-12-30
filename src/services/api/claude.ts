@@ -22,6 +22,7 @@ import type { Stream } from '@anthropic-ai/sdk/streaming.mjs'
 import { OpenRouterToolCallError } from '../../lanes/openai-compat/openrouter_tools.js'
 import { isProviderFailureBlock } from '../../lanes/shared/provider_failure.js'
 import { randomUUID } from 'crypto'
+import memoize from 'lodash-es/memoize.js'
 import {
   type APIProvider,
   getAPIProvider,
@@ -31,6 +32,7 @@ import {
   usesAnthropicMessagesWire,
 } from 'src/utils/model/providers.js'
 import type { AgentCacheTtl } from '../../tools/AgentTool/agentFrontmatterFields.js'
+import { getInitialSettings } from '../../utils/settings/settings.js'
 import {
   getAttributionHeader,
   getCLISyspromptPrefix,
@@ -99,6 +101,7 @@ import {
   getDefaultOpusModel,
   getDefaultSonnetModel,
   getSmallFastModel,
+  isClaude5Model,
   isNonCustomOpusModel,
 } from '../../utils/model/model.js'
 import {
@@ -178,10 +181,12 @@ import {
 import { getAgentContext } from 'src/utils/agentContext.js'
 import { isClaudeAISubscriber } from 'src/utils/auth.js'
 import {
+  getThinkingDisplay,
   getToolSearchBetaHeader,
-  modelSupportsStructuredOutputs,
+  needsStructuredOutputsBeta,
   shouldIncludeFirstPartyOnlyBetas,
   shouldUseGlobalCacheScope,
+  withoutReleasedBetas,
 } from 'src/utils/betas.js'
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME } from 'src/utils/claudeInChrome/common.js'
 import { CHROME_TOOL_SEARCH_INSTRUCTIONS } from 'src/utils/claudeInChrome/prompt.js'
@@ -201,8 +206,11 @@ import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js
 import { calculateUSDCost, pricedModel } from 'src/utils/modelCost.js'
 import { endQueryProfile, queryCheckpoint } from 'src/utils/queryProfiler.js'
 import {
+  getHelperCallMaxTokens,
+  getHelperCallThinking,
   modelSupportsAdaptiveThinking,
   modelSupportsThinking,
+  refusesBudgetAndSampling,
   type ThinkingConfig,
 } from 'src/utils/thinking.js'
 import {
@@ -255,6 +263,11 @@ import {
 } from '../compact/microCompact.js'
 import { isToolFromMcpServer } from '../mcp/utils.js'
 import { withStreamingVCR, withVCR } from '../vcr.js'
+import {
+  refuseThinkingIn,
+  withoutRefusedThinking,
+  withoutThinking,
+} from './boundThinking.js'
 import {
   CLIENT_REQUEST_ID_HEADER,
   getAnthropicClient,
@@ -543,6 +556,8 @@ function resolveMarkerCacheTtl(
  *
  * The allowlist is cached in STATE for session stability — prevents mixed
  * TTLs when GrowthBook's disk cache updates mid-request.
+ *
+ * Without a plan login, apiKeyKeepsCacheAnHour() decides.
  */
 function should1hCacheTTL(querySource?: QuerySource): boolean {
   if (getAPIProvider() === 'agentrouter') {
@@ -568,7 +583,7 @@ function should1hCacheTTL(querySource?: QuerySource): boolean {
       (isClaudeAISubscriber() && !currentLimits.isUsingOverage)
     setPromptCache1hEligible(userEligible)
   }
-  if (!userEligible) return false
+  if (!userEligible) return apiKeyKeepsCacheAnHour(querySource)
 
   // Cache allowlist in bootstrap state for session stability — prevents mixed
   // TTLs when GrowthBook's disk cache updates mid-request
@@ -590,6 +605,29 @@ function should1hCacheTTL(querySource?: QuerySource): boolean {
     )
   )
 }
+
+/**
+ * With an API key every lost cache is paid for, so the chat in the terminal
+ * keeps the hour a plan login had: after a pause of more than five minutes the
+ * whole conversation would otherwise be written again. `-p` and SDK runs
+ * rarely pause and keep the API's five minutes, which are cheaper to write.
+ * The `promptCacheTtl` setting or CLAUDE_CODE_PROMPT_CACHE_TTL, Claude Code's
+ * own names, decide for both. Without a choice only Anthropic's own address
+ * gets the hour, since a gateway may not know it.
+ */
+function apiKeyKeepsCacheAnHour(querySource: QuerySource | undefined): boolean {
+  if (getAPIProvider() !== 'firstParty') return false
+  const isChat = querySource?.startsWith('repl_main_thread') === true
+  if (!isChat && querySource !== 'sdk') return false
+  const chosen = getChosenCacheTtl()
+  return chosen ? chosen === '1h' : isChat && isFirstPartyAnthropicBaseUrl()
+}
+
+/** Read once: going from five minutes to an hour in mid-conversation writes the whole prompt again. */
+const getChosenCacheTtl = memoize((): AgentCacheTtl | undefined =>
+  ([process.env.CLAUDE_CODE_PROMPT_CACHE_TTL, getInitialSettings().promptCacheTtl] as const)
+    .find((value): value is AgentCacheTtl => value === '5m' || value === '1h'),
+)
 
 /**
  * Configure effort parameters for API request.
@@ -717,7 +755,6 @@ export async function verifyApiKey(
             model,
             max_tokens: 1,
             messages,
-            temperature: 1,
             ...(betas.length > 0 && { betas }),
             metadata: getAPIMetadata(),
             ...getExtraBodyParams(),
@@ -870,6 +907,10 @@ export type Options = {
   // so the model can pace itself. `remaining` is computed by the caller
   // (query.ts decrements across the agentic loop).
   taskBudget?: { total: number; remaining?: number }
+  /** A call of its own beside the conversation (a title, a page summary, a
+   * hook's check), under its own system prompt: it shares neither the
+   * conversation's cached prompt nor the prefix its thinking is tied to. */
+  isHelperCall?: boolean
 }
 
 export async function queryModelWithoutStreaming({
@@ -1861,6 +1902,11 @@ async function* queryModel(
     API_MAX_MEDIA_PER_REQUEST,
   )
 
+  // Under another system prompt the conversation's thinking is refused.
+  if (options.isHelperCall && isClaude5Model(options.model)) {
+    messagesForAPI = withoutThinking(messagesForAPI)
+  }
+
   // Instrumentation: Track message count after normalization
   logEvent('tengu_api_after_normalize', {
     postNormalizedMessageCount: messagesForAPI.length,
@@ -2098,6 +2144,7 @@ async function* queryModel(
   let lastRequestBetas: string[] | undefined
 
   const paramsFromContext = (retryContext: RetryContext) => {
+    if (retryContext.dropBoundThinking) refuseThinkingIn(messagesForAPI)
     const betasParams = [...betas]
 
     // Append 1M beta dynamically for the Sonnet 1M experiment.
@@ -2142,7 +2189,7 @@ async function* queryModel(
       outputConfig.format = options.outputFormat as BetaJSONOutputFormat
       // Add beta header if not already present and provider supports it
       if (
-        modelSupportsStructuredOutputs(options.model) &&
+        needsStructuredOutputsBeta(options.model) &&
         !betasParams.includes(STRUCTURED_OUTPUTS_BETA_HEADER)
       ) {
         betasParams.push(STRUCTURED_OUTPUTS_BETA_HEADER)
@@ -2150,28 +2197,39 @@ async function* queryModel(
     }
 
     // Retry context gets preference because it tries to course correct if we exceed the context window limit
+    const maxOutputTokensOverride =
+      options.isHelperCall && options.maxOutputTokensOverride
+        ? getHelperCallMaxTokens(
+            options.model,
+            options.maxOutputTokensOverride,
+            outputConfig.effort,
+          )
+        : options.maxOutputTokensOverride
     const maxOutputTokens =
       retryContext?.maxTokensOverride ||
-      options.maxOutputTokensOverride ||
+      maxOutputTokensOverride ||
       getMaxOutputTokensForModel(options.model)
 
     const hasThinking =
       requestThinkingConfig.type !== 'disabled' &&
       !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING)
     let thinking: BetaMessageStreamParams['thinking'] | undefined = undefined
+    const thinkingDisplay = getThinkingDisplay()
 
     // IMPORTANT: Do not change the adaptive-vs-budget thinking selection below
     // without notifying the model launch DRI and research. This is a sensitive
     // setting that can greatly affect model quality and bashing.
     if (hasThinking && modelSupportsThinking(options.model)) {
       if (
-        !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING) &&
+        (!isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING) ||
+          refusesBudgetAndSampling(options.model)) &&
         modelSupportsAdaptiveThinking(options.model)
       ) {
         // For models that support adaptive thinking, always use adaptive
         // thinking without a budget.
         thinking = {
           type: 'adaptive',
+          ...(thinkingDisplay && { display: thinkingDisplay }),
         } satisfies BetaMessageStreamParams['thinking']
       } else {
         // For models that do not support adaptive thinking, use the default
@@ -2187,8 +2245,11 @@ async function* queryModel(
         thinking = {
           budget_tokens: thinkingBudget,
           type: 'enabled',
+          ...(thinkingDisplay && { display: thinkingDisplay }),
         } satisfies BetaMessageStreamParams['thinking']
       }
+    } else if (!hasThinking && options.isHelperCall) {
+      thinking = getHelperCallThinking(options.model, outputConfig.effort)
     } else if (hasThinking && isThirdPartyProvider(getAPIProvider())) {
       // Third-party providers: always forward an `enabled` thinking param
       // when the user has /thinking on. Each provider adapter translates
@@ -2213,7 +2274,9 @@ async function* queryModel(
     // Get API context management strategies if enabled
     const contextManagement = getAPIContextManagement({
       hasThinking,
-      isRedactThinkingActive: betasParams.includes(REDACT_THINKING_BETA_HEADER),
+      isRedactThinkingActive:
+        thinkingDisplay === 'omitted' ||
+        betasParams.includes(REDACT_THINKING_BETA_HEADER),
       clearAllThinking: thinkingClearLatched,
     })
 
@@ -2271,11 +2334,14 @@ async function* queryModel(
 
     // Only send temperature when thinking is disabled — the API requires
     // temperature: 1 when thinking is enabled, which is already the default.
-    const temperature = !hasThinking
-      ? (options.temperatureOverride ?? 1)
-      : undefined
+    // Claude 4.7 and later take no other value at all.
+    const temperature =
+      hasThinking || refusesBudgetAndSampling(options.model)
+        ? undefined
+        : (options.temperatureOverride ?? 1)
 
-    lastRequestBetas = betasParams
+    const requestBetas = withoutReleasedBetas(betasParams)
+    lastRequestBetas = requestBetas
     const providerSessionId = resolveProviderRequestSessionId({
       provider: requestProvider,
       rootSessionId: getSessionId(),
@@ -2286,7 +2352,7 @@ async function* queryModel(
     return {
       model: normalizeModelStringForAPI(options.model),
       messages: addCacheBreakpoints(
-        messagesForAPI,
+        withoutRefusedThinking(messagesForAPI),
         enablePromptCaching,
         options.querySource,
         useCachedMC,
@@ -2298,7 +2364,9 @@ async function* queryModel(
       system,
       tools: allTools,
       tool_choice: options.toolChoice,
-      ...(useBetas && { betas: betasParams }),
+      ...((requestProvider === 'firstParty'
+        ? requestBetas.length > 0
+        : useBetas) && { betas: requestBetas }),
       metadata: getAPIMetadata(),
       max_tokens: maxOutputTokens,
       thinking,
@@ -4228,6 +4296,7 @@ export async function queryHaiku({
         options: {
           ...options,
           model: getSmallFastModel(),
+          isHelperCall: true,
           enablePromptCaching: options.enablePromptCaching ?? false,
           outputFormat,
           async getToolPermissionContext() {
@@ -4286,6 +4355,7 @@ export async function queryWithModel({
         signal,
         options: {
           ...options,
+          isHelperCall: true,
           enablePromptCaching: options.enablePromptCaching ?? false,
           outputFormat,
           async getToolPermissionContext() {

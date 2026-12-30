@@ -16,6 +16,7 @@ import { logForDebugging } from '../debug.js'
 import { errorMessage, toError } from '../errors.js'
 import { getAuthHeaders } from '../http.js'
 import { logError } from '../log.js'
+import { isAnthropicChosen } from '../model/providers.js'
 import { jsonStringify } from '../slowOperations.js'
 import { getClaudeCodeUserAgent } from '../userAgent.js'
 
@@ -89,6 +90,12 @@ export class BigQueryMetricsExporter implements PushMetricExporter {
     resultCallback: (result: ExportResult) => void,
   ): Promise<void> {
     try {
+      // These metrics are for sessions on Anthropic
+      if (!isAnthropicChosen()) {
+        resultCallback({ code: ExportResultCode.SUCCESS })
+        return
+      }
+
       // Skip if trust not established in interactive mode
       // This prevents triggering apiKeyHelper before trust dialog
       const hasTrust =

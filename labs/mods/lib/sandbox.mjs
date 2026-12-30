@@ -92,7 +92,7 @@ export function createLab({ root, offline = true, provider, model, fakeAudio = f
     // Your normal sign-in for the provider (it lives in your home folder),
     // with the lab's own settings: your active provider is neither read nor changed.
     env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-      !/^(CLAUDECODE$|CLAUDE_CODE_(?!OAUTH_TOKEN)|TAU_|NODE_OPTIONS$|NODE_PATH$|CI$|ANTHROPIC_API_KEY$)/i.test(name)))
+      !/^(CLAUDECODE$|CLAUDE_CODE_|TAU_|NODE_OPTIONS$|NODE_PATH$|CI$|ANTHROPIC_API_KEY$)/i.test(name)))
   }
   Object.assign(env, {
     CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_PLUGIN_CACHE_DIR: join(base, 'cache'),

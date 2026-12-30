@@ -53,6 +53,12 @@ interface ProviderMeta {
 }
 
 const PROVIDER_META: Partial<Record<APIProvider, ProviderMeta>> = {
+  firstParty: {
+    envVar: 'ANTHROPIC_API_KEY',
+    keyPrefix: 'sk-ant-',
+    getKeyUrl: 'https://platform.claude.com/keys/api-keys',
+    supportsOAuth: false,
+  },
   openai: {
     envVar: 'OPENAI_API_KEY',
     keyPrefix: 'sk-',
@@ -122,7 +128,7 @@ const PROVIDER_META: Partial<Record<APIProvider, ProviderMeta>> = {
   },
   mimo: {
     envVar: 'MIMO_API_KEY',
-    getKeyUrl: 'https://xiaomimimo.com',
+    getKeyUrl: 'https://mimo.mi.com/platform/console/api-keys',
     supportsOAuth: false,
   },
   alibaba: {
@@ -147,6 +153,11 @@ const PROVIDER_META: Partial<Record<APIProvider, ProviderMeta>> = {
     envVar: 'FIREWORKS_API_KEY',
     keyPrefix: 'fw_',
     getKeyUrl: 'https://fireworks.ai/account/api-keys',
+    supportsOAuth: false,
+  },
+  together: {
+    envVar: 'TOGETHER_API_KEY',
+    getKeyUrl: 'https://api.together.ai/settings/projects/~current/api-keys',
     supportsOAuth: false,
   },
   cloudflare: {
@@ -350,8 +361,8 @@ async function _testApiKey(
       case 'lxd':
         // LXD's /v1/models is public, so it answers 200 for any key and can't
         // tell a good one from a bad one. Probe with a 1-token completion on
-        // the cheapest row instead: the relay answers 401 for a missing key
-        // and 403 for an invalid one, and both land before it bills.
+        // a row every key can call instead: the relay answers 401 for a
+        // missing or invalid key before it looks at the model or bills.
         url = 'https://api.lxds.org/v1/chat/completions'
         headers = {
           Authorization: `Bearer ${key}`,
@@ -359,7 +370,7 @@ async function _testApiKey(
         }
         method = 'POST'
         body = JSON.stringify({
-          model: 'gpt-oss-120b',
+          model: 'glm-4.7-flash',
           messages: [{ role: 'user', content: 'hi' }],
           max_tokens: 1,
           stream: false,
@@ -384,6 +395,16 @@ async function _testApiKey(
       case 'fireworks':
         url = 'https://api.fireworks.ai/inference/v1/models'
         headers = { Authorization: `Bearer ${key}` }
+        break
+      case 'together':
+        url = 'https://api.together.ai/v1/models'
+        headers = { Authorization: `Bearer ${key}` }
+        break
+      case 'firstParty':
+        // Listing models is free. A gateway in ANTHROPIC_BASE_URL is asked in
+        // its place: that is where the key will be sent.
+        url = `${(process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/+$/, '')}/v1/models`
+        headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
         break
       case 'cloudflare': {
         const accountId = options.cloudflareAccountId?.trim()
@@ -469,6 +490,7 @@ function reloadSavedApiKeyInRuntime(provider: APIProvider): void {
     provider === 'alibaba' ||
     provider === 'commandcode' ||
     provider === 'fireworks' ||
+    provider === 'together' ||
     provider === 'cloudflare' ||
     provider === 'xai' ||
     provider === 'meta' ||
@@ -940,6 +962,17 @@ export function ProviderLoginFlow({ provider, onDone, onTextEntryChange }: Props
     const key = value.trim()
     if (!key) return
 
+    // From `claude setup-token`. The API refuses it as a key.
+    if (provider === 'firstParty' && key.startsWith('sk-ant-oat')) {
+      setApiKeyInput('')
+      setApiKeyCursorOffset(0)
+      setState({
+        step: 'api_key_input',
+        error: 'This is a Claude plan token, not an API key. Create an API key at the address above.',
+      })
+      return
+    }
+
     setState({ step: 'validating' })
 
     const persistAndFinish = (warnings: string[]) => {
@@ -952,7 +985,11 @@ export function ProviderLoginFlow({ provider, onDone, onTextEntryChange }: Props
         deleteProviderKey('gemini_oauth_cli')
       }
       const envVar = meta?.envVar
-      if (envVar) process.env[envVar] = key
+      // Programs Tau starts inherit its environment, and Claude Code bills an
+      // ANTHROPIC_API_KEY it finds there: replace one, but don't add one.
+      if (envVar && (provider !== 'firstParty' || process.env[envVar])) {
+        process.env[envVar] = key
+      }
       if (provider === 'agentrouter') process.env.AGENTROUTER_API_KEY = key
       if (provider === 'modelrouter') process.env.MODELROUTER_API_KEY = key
       if (provider === 'vercel') process.env.VERCEL_AI_GATEWAY_API_KEY = key
@@ -983,6 +1020,9 @@ export function ProviderLoginFlow({ provider, onDone, onTextEntryChange }: Props
     const warnings: string[] = []
     const formatCheck = validateKeyFormat(provider, key)
     if (!formatCheck.valid && formatCheck.error) warnings.push(formatCheck.error)
+    if (provider === 'firstParty' && process.env.ANTHROPIC_AUTH_TOKEN) {
+      warnings.push('ANTHROPIC_AUTH_TOKEN is set and is used instead of this key. Unset it to use the key.')
+    }
 
     _testApiKey(provider, key)
       .then((testResult) => {

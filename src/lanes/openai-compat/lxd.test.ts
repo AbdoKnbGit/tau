@@ -86,6 +86,25 @@ function shape(
   })
 }
 
+// Rows as the live list states them, one per ladder shape used below. LXD
+// renames its models often, so these tests do not lean on the shipped list.
+const row = (id: string, context: number, output: number, efforts: string[]): LxdCatalogRow => ({
+  id,
+  context_length: context,
+  max_tokens: output,
+  architecture: { modality: 'text->text' },
+  capabilities: { reasoning: efforts.length > 0, reasoning_efforts: efforts, tools: true },
+})
+const SHIPPED_IDS = listLxdModelMeta().map(m => m.id)
+recordLxdCatalog([
+  row('gpt-oss-120b', 131_072, 4_096, ['low', 'medium', 'high']),
+  row('minimax-m3', 1_048_576, 16_384, []),
+  row('nemotron-3-ultra', 1_048_576, 32_768, ['high']),
+  row('deepseek-v4-flash-0731', 1_048_576, 16_384, ['none', 'high', 'max']),
+  row('deepseek-v4-pro-0813', 1_000_000, 400_000, ['none', 'high', 'max']),
+  row('qwen-3.8-2.4t-a95b', 1_000_000, 64_000, ['high']),
+])
+
 console.log('LXD catalog:')
 
 test('drops the image and speech rows from a /v1/models payload', () => {
@@ -135,7 +154,8 @@ test('clamps every output ceiling to the documented 32k per-request cap', () => 
 
 test('static fallback covers only chat rows', () => {
   const ids = lxdTransformer.staticCatalog!().map(m => m.id)
-  assert(ids.includes('gpt-oss-120b'), 'includes gpt-oss-120b')
+  assert(ids.includes('glm-4.7-flash'), 'includes glm-4.7-flash, open to every key')
+  assert(!ids.includes('gpt-oss-120b'), 'leaves out rows LXD no longer serves')
   assert(!ids.some(id => id.includes('emaj') || id.includes('whisper')), 'no image/speech rows')
   assert(lxdTransformer.preferLiveModelCatalog!(), 'prefers the live catalog')
 })
@@ -147,6 +167,10 @@ test('each model gets the ladder its own capabilities declare', () => {
   eq(lxdEffortLevelsFor('deepseek-v4-flash-0731'), ['default', 'none', 'high', 'max'], 'deepseek v4')
   eq(lxdEffortLevelsFor('nemotron-3-ultra'), ['default', 'high'], 'nemotron')
   eq(lxdEffortLevelsFor('llama-4-scout'), ['default'], 'non-reasoning row')
+  eq(lxdEffortLevelsFor('deepseek-v4.1-flash-max'),
+    ['default', 'none', 'minimal', 'low', 'medium', 'high', 'max'], 'a row with a minimal stop')
+  setLxdEffort('deepseek-v4.1-flash-max', 'minimal')
+  eq(shape('deepseek-v4.1-flash-max').reasoning_effort, 'minimal', 'minimal rides the wire')
 })
 
 test('the chip hides on rows with no published ladder', () => {
@@ -270,7 +294,7 @@ test('keeps sampling params inside the documented ranges', () => {
 })
 
 test('every seeded model is a chat model with a usable context window', () => {
-  const metas = listLxdModelMeta()
+  const metas = listLxdModelMeta().filter(m => SHIPPED_IDS.includes(m.id))
   assert(metas.length >= 12, `expected the full seed, got ${metas.length}`)
   for (const m of metas) {
     assert(m.contextWindow > 0, `${m.id} has a context window`)

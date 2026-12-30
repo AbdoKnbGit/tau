@@ -7,10 +7,9 @@ import {
 } from '../auth.js'
 import { getModelStrings } from './modelStrings.js'
 import {
-  COST_TIER_3_15,
   COST_HAIKU_35,
-  COST_HAIKU_45,
   formatModelPricing,
+  getModelPricingString,
 } from '../modelCost.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
 import { checkOpus1mAccess, checkSonnet1mAccess } from './check1mAccess.js'
@@ -23,6 +22,7 @@ import {
   getDefaultOpusModel,
   getDefaultHaikuModel,
   getDefaultMainLoopModelSetting,
+  getDefaultModelName,
   getMarketingNameForModel,
   getUserSpecifiedModelSetting,
   isOpus1mMergeEnabled,
@@ -44,6 +44,13 @@ export type ModelOption = {
   label: string
   description: string
   descriptionForModel?: string
+}
+
+/** ' · $2/$10 per Mtok' for a model on the Claude API; nothing elsewhere. */
+function getFirstPartyPricing(model: string): string {
+  if (getAPIProvider() !== 'firstParty') return ''
+  const pricing = getModelPricingString(model)
+  return pricing ? ` · ${pricing}` : ''
 }
 
 export function getDefaultOptionForUser(fastMode = false): ModelOption {
@@ -69,11 +76,10 @@ export function getDefaultOptionForUser(fastMode = false): ModelOption {
   }
 
   // PAYG
-  const is3P = getAPIProvider() !== 'firstParty'
   return {
     value: null,
     label: 'Default (recommended)',
-    description: `Use the default model (currently ${renderDefaultModelSetting(getDefaultMainLoopModelSetting())})${is3P ? '' : ` · ${formatModelPricing(COST_TIER_3_15)}`}`,
+    description: `Use the default model (currently ${renderDefaultModelSetting(getDefaultMainLoopModelSetting())})${getFirstPartyPricing(getDefaultMainLoopModelSetting())}`,
   }
 }
 
@@ -98,17 +104,21 @@ function getCustomSonnetOption(): ModelOption | undefined {
 // @[MODEL LAUNCH]: Update or add model option functions (getSonnetXXOption, getOpusXXOption, etc.)
 // with the new model's label and description. These appear in the /model picker.
 function getOpusMarketingName(): string {
-  return getAPIProvider() === 'firstParty' ? 'Opus 4.8' : 'Opus 4.6'
+  return getDefaultModelName('opus', 'Opus 4.6')
+}
+
+function getSonnetMarketingName(): string {
+  return getDefaultModelName('sonnet', 'Sonnet 4.6')
 }
 
 function getSonnet46Option(): ModelOption {
   const is3P = getAPIProvider() !== 'firstParty'
+  const sonnetName = getSonnetMarketingName()
   return {
     value: is3P ? getModelStrings().sonnet46 : 'sonnet',
     label: 'Sonnet',
-    description: `Sonnet 4.6 · Best for everyday tasks${is3P ? '' : ` · ${formatModelPricing(COST_TIER_3_15)}`}`,
-    descriptionForModel:
-      'Sonnet 4.6 - best for everyday tasks. Generally recommended for most coding tasks',
+    description: `${sonnetName} · Best for everyday tasks${getFirstPartyPricing(getDefaultSonnetModel())}`,
+    descriptionForModel: `${sonnetName} - best for everyday tasks. Generally recommended for most coding tasks`,
   }
 }
 
@@ -151,12 +161,12 @@ function getOpus46Option(fastMode = false): ModelOption {
 
 export function getSonnet46_1MOption(): ModelOption {
   const is3P = getAPIProvider() !== 'firstParty'
+  const sonnetName = getSonnetMarketingName()
   return {
     value: is3P ? getModelStrings().sonnet46 + '[1m]' : 'sonnet[1m]',
     label: 'Sonnet (1M context)',
-    description: `Sonnet 4.6 for long sessions${is3P ? '' : ` · ${formatModelPricing(COST_TIER_3_15)}`}`,
-    descriptionForModel:
-      'Sonnet 4.6 with 1M context window - for long sessions with large codebases',
+    description: `${sonnetName} for long sessions${getFirstPartyPricing(getDefaultSonnetModel())}`,
+    descriptionForModel: `${sonnetName} with 1M context window - for long sessions with large codebases`,
   }
 }
 
@@ -165,7 +175,7 @@ export function getOpus46_1MOption(fastMode = false): ModelOption {
   const opusName = getOpusMarketingName()
   return {
     value: is3P ? getModelStrings().opus46 + '[1m]' : 'opus[1m]',
-    label: is3P ? 'Opus (1M context)' : 'Opus 4.8 (1M context)',
+    label: is3P ? 'Opus (1M context)' : `${opusName} (1M context)`,
     description: `${opusName} for long sessions${getOpus46PricingSuffix(fastMode)}`,
     descriptionForModel:
       `${opusName} with 1M context window - for long sessions with large codebases`,
@@ -189,13 +199,12 @@ function getCustomHaikuOption(): ModelOption | undefined {
 }
 
 function getHaiku45Option(): ModelOption {
-  const is3P = getAPIProvider() !== 'firstParty'
+  const haikuName = getDefaultModelName('haiku', 'Haiku 4.5')
   return {
     value: 'haiku',
     label: 'Haiku',
-    description: `Haiku 4.5 · Fastest for quick answers${is3P ? '' : ` · ${formatModelPricing(COST_HAIKU_45)}`}`,
-    descriptionForModel:
-      'Haiku 4.5 - fastest for quick answers. Lower cost but less capable than Sonnet 4.6.',
+    description: `${haikuName} · Fastest for quick answers${getFirstPartyPricing(getDefaultHaikuModel())}`,
+    descriptionForModel: `${haikuName} - fastest for quick answers. Lower cost but less capable than ${getSonnetMarketingName()}.`,
   }
 }
 
@@ -228,12 +237,11 @@ function getMaxOpusOption(fastMode = false): ModelOption {
 }
 
 export function getMaxSonnet46_1MOption(): ModelOption {
-  const is3P = getAPIProvider() !== 'firstParty'
   const billingInfo = isClaudeAISubscriber() ? ' · Billed as extra usage' : ''
   return {
     value: 'sonnet[1m]',
     label: 'Sonnet (1M context)',
-    description: `Sonnet 4.6 with 1M context${billingInfo}${is3P ? '' : ` · ${formatModelPricing(COST_TIER_3_15)}`}`,
+    description: `${getSonnetMarketingName()} with 1M context${billingInfo}${getFirstPartyPricing(getDefaultSonnetModel())}`,
   }
 }
 
@@ -243,7 +251,7 @@ export function getMaxOpus46_1MOption(fastMode = false): ModelOption {
   return {
     value: 'opus[1m]',
     label: getAPIProvider() === 'firstParty'
-      ? 'Opus 4.8 (1M context)'
+      ? `${opusName} (1M context)`
       : 'Opus (1M context)',
     description: `${opusName} with 1M context${billingInfo}${getOpus46PricingSuffix(fastMode)}`,
   }
@@ -254,8 +262,8 @@ function getMergedOpus1MOption(fastMode = false): ModelOption {
   const opusName = getOpusMarketingName()
   return {
     value: is3P ? getModelStrings().opus46 + '[1m]' : 'opus[1m]',
-    label: is3P ? 'Opus (1M context)' : 'Opus 4.8 (1M context)',
-    description: `${opusName} with 1M context · Most capable for complex work${!is3P && fastMode ? getOpus46PricingSuffix(fastMode) : ''}`,
+    label: is3P ? 'Opus (1M context)' : `${opusName} (1M context)`,
+    description: `${opusName} with 1M context · Most capable for complex work${getOpus46PricingSuffix(fastMode)}`,
     descriptionForModel:
       `${opusName} with 1M context - most capable for complex work`,
   }
@@ -277,7 +285,7 @@ function getOpusPlanOption(): ModelOption {
   return {
     value: 'opusplan',
     label: 'Opus Plan Mode',
-    description: `Use ${getOpusMarketingName()} in plan mode, Sonnet 4.6 otherwise`,
+    description: `Use ${getOpusMarketingName()} in plan mode, ${getSonnetMarketingName()} otherwise`,
   }
 }
 
@@ -427,9 +435,13 @@ function getModelFamilyInfo(
   model: string,
 ): { alias: string; currentVersionName: string } | null {
   const canonical = getCanonicalName(model)
+  // The aliases run Claude 5 on the Claude API only. Elsewhere they run older
+  // models, which are no upgrade for a Claude 5 one.
+  const aliasesRunClaude5 = getAPIProvider() === 'firstParty'
 
   // Sonnet family
   if (
+    (aliasesRunClaude5 && canonical.includes('claude-sonnet-5')) ||
     canonical.includes('claude-sonnet-4-6') ||
     canonical.includes('claude-sonnet-4-5') ||
     canonical.includes('claude-sonnet-4-') ||
@@ -443,7 +455,10 @@ function getModelFamilyInfo(
   }
 
   // Opus family
-  if (canonical.includes('claude-opus-4')) {
+  if (
+    (aliasesRunClaude5 && canonical.includes('claude-opus-5')) ||
+    canonical.includes('claude-opus-4')
+  ) {
     const currentName = getMarketingNameForModel(getDefaultOpusModel())
     if (currentName) {
       return { alias: 'Opus', currentVersionName: currentName }

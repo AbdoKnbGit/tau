@@ -131,10 +131,9 @@ export function hasStoredKey(provider: string): boolean {
  * (API key or OAuth token). Used by the first-run wizard to decide
  * whether to prompt for provider setup.
  *
- * Note: Anthropic-native auth lives in a separate config file and
- * should be checked separately via hasAnthropicApiKeyAuth() or
- * getClaudeAIOAuthTokens() — this helper covers only third-party
- * providers stored in provider-keys.json.
+ * Note: an Anthropic key saved with /login counts too. One from the
+ * environment is not in provider-keys.json and should be checked
+ * separately via hasAnthropicApiKeyAuth().
  */
 export function hasAnyThirdPartyProviderConfigured(): boolean {
   const store = readStore()
@@ -151,6 +150,7 @@ function detectKeyFormat(provider: string, key: string): string {
   }
 
   const prefixes: Record<string, string> = {
+    firstParty: 'sk-ant-',
     openai: 'sk-',
     openrouter: 'sk-or-',
     agentrouter: 'sk-',
@@ -161,6 +161,7 @@ function detectKeyFormat(provider: string, key: string): string {
     opencodego: '',
     commandcode: '',
     fireworks: '',
+    together: '',
     cloudflare: '',
     groq: 'gsk_',
     mistral: '',
@@ -187,6 +188,7 @@ interface KeyValidation {
 }
 
 const KEY_VALIDATIONS: Record<string, KeyValidation> = {
+  firstParty: { prefix: 'sk-ant-', minLength: 20, displayName: 'Anthropic' },
   openai: { prefix: 'sk-', minLength: 20, displayName: 'OpenAI' },
   openrouter: { prefix: 'sk-or-', minLength: 20, displayName: 'OpenRouter' },
   agentrouter: { prefix: 'sk-', minLength: 16, displayName: 'AgentRouter' },
@@ -199,6 +201,7 @@ const KEY_VALIDATIONS: Record<string, KeyValidation> = {
   lxd: { prefix: '', minLength: 10, displayName: 'LXD API' },
   mimo: { prefix: '', minLength: 10, displayName: 'Xiaomi MiMo' },
   fireworks: { prefix: '', minLength: 10, displayName: 'Fireworks AI' },
+  together: { prefix: '', minLength: 10, displayName: 'Together AI' },
   cloudflare: { prefix: '', minLength: 10, displayName: 'Cloudflare Workers AI' },
   groq: { prefix: 'gsk_', minLength: 20, displayName: 'Groq' },
   mistral: { prefix: '', minLength: 20, displayName: 'Mistral' },
@@ -369,6 +372,7 @@ export function deleteAllProviderCredentials(provider: string): void {
     provider === 'mimo' ||
     provider === 'alibaba' ||
     provider === 'fireworks' ||
+    provider === 'together' ||
     provider === 'cloudflare' ||
     provider === 'xai' ||
     provider === 'meta' ||
@@ -376,7 +380,7 @@ export function deleteAllProviderCredentials(provider: string): void {
   ) {
     void import('../providers/providerShim.js')
       .then(({ reloadOpenAICompatProviderAuth }) =>
-        reloadOpenAICompatProviderAuth(provider as 'modelrouter' | 'vercel' | 'requesty' | 'opencode' | 'opencodego' | 'commandcode' | 'fireworks' | 'cloudflare' | 'xai' | 'meta' | 'groq' | 'alibaba'),
+        reloadOpenAICompatProviderAuth(provider as 'modelrouter' | 'vercel' | 'requesty' | 'opencode' | 'opencodego' | 'commandcode' | 'fireworks' | 'together' | 'cloudflare' | 'xai' | 'meta' | 'groq' | 'alibaba'),
       )
       .catch(() => {})
   }

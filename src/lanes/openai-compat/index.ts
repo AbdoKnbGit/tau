@@ -42,6 +42,7 @@ export function initOpenAICompatLane(providers?: {
   lxd?: { apiKey: string; baseUrl?: string }
   mimo?: { apiKey: string; baseUrl?: string }
   fireworks?: { apiKey: string; baseUrl?: string }
+  together?: { apiKey: string; baseUrl?: string }
   cloudflare?: { apiKey: string; baseUrl?: string }
   xai?: { apiKey: string; baseUrl?: string }
   meta?: { apiKey: string; baseUrl?: string }
@@ -275,6 +276,16 @@ export function initOpenAICompatLane(providers?: {
       p.fireworks?.baseUrl
         ?? process.env.FIREWORKS_BASE_URL
         ?? 'https://api.fireworks.ai/inference/v1',
+    )
+  }
+
+  const togetherKey = p.together?.apiKey ?? process.env.TOGETHER_API_KEY
+  if (togetherKey) {
+    openaiCompatLane.registerProvider(
+      'together', togetherKey,
+      p.together?.baseUrl
+        ?? process.env.TOGETHER_BASE_URL
+        ?? 'https://api.together.ai/v1',
     )
   }
 

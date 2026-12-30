@@ -61,6 +61,14 @@ const DEPRECATED_MODELS: Record<string, DeprecationEntry> = {
       clinepass: null,
     },
   },
+  'claude-sonnet-4-5': {
+    modelName: 'Claude Sonnet 4.5',
+    retirementDates: { firstParty: 'November 30, 2026' },
+  },
+  'claude-opus-4-5': {
+    modelName: 'Claude Opus 4.5',
+    retirementDates: { firstParty: 'January 22, 2027' },
+  },
 }
 
 /**

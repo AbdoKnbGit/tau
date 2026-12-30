@@ -4378,6 +4378,11 @@ You have exited auto mode. The user may now want to interact more directly. You 
         }),
       ])
     }
+    case 'opening_change': {
+      return wrapMessagesInSystemReminder([
+        createUserMessage({ content: attachment.content, isMeta: true }),
+      ])
+    }
     case 'ultrathink_effort': {
       return wrapMessagesInSystemReminder([
         createUserMessage({
@@ -5460,7 +5465,7 @@ export function withoutRepeatedRows<T extends { uuid: string }>(messages: T[]): 
 
 // These models bind a thinking block to the conversation prefix that produced it.
 const THINKING_BOUND_TO_CONVERSATION =
-  /(?:fable|mythos)[-.]5[-.]1|(?:opus|sonnet|haiku)[-.]5[-.]5/i
+  /(?:fable|mythos)[-.]5[-.][12]|(?:opus|sonnet|haiku)[-.]5[-.][56]/i
 
 /**
  * A summary changes the prefix that produced retained thinking. These models

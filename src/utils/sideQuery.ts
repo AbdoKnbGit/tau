@@ -16,10 +16,16 @@ import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from 
 import { getAPIMetadata } from '../services/api/claude.js'
 import { resolveProviderRequestSessionId } from '../services/api/cacheAffinity.js'
 import { getAnthropicClient } from '../services/api/client.js'
-import { getModelBetas, modelSupportsStructuredOutputs } from './betas.js'
+import { getModelBetas, needsStructuredOutputsBeta } from './betas.js'
 import { computeFingerprint } from './fingerprint.js'
-import { normalizeModelStringForAPI } from './model/model.js'
+import { isClaude5Model, normalizeModelStringForAPI } from './model/model.js'
 import { getAPIProvider } from './model/providers.js'
+import {
+  getHelperCallMaxTokens,
+  getHelperCallThinking,
+  modelAlwaysThinks,
+  refusesBudgetAndSampling,
+} from './thinking.js'
 
 type MessageParam = Anthropic.MessageParam
 type TextBlockParam = Anthropic.TextBlockParam
@@ -133,7 +139,7 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
   // Add structured-outputs beta if using output_format and provider supports it
   if (
     output_format &&
-    modelSupportsStructuredOutputs(model) &&
+    needsStructuredOutputsBeta(model) &&
     !betas.includes(STRUCTURED_OUTPUTS_BETA_HEADER)
   ) {
     betas.push(STRUCTURED_OUTPUTS_BETA_HEADER)
@@ -170,13 +176,25 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
   ].filter((block): block is TextBlockParam => block !== null)
 
   let thinkingConfig: BetaThinkingConfigParam | undefined
-  if (thinking === false) {
+  if (isClaude5Model(model)) {
+    thinkingConfig =
+      typeof thinking === 'number'
+        ? { type: 'adaptive' }
+        : getHelperCallThinking(model)
+  } else if (thinking === false) {
     thinkingConfig = { type: 'disabled' }
   } else if (thinking !== undefined) {
     thinkingConfig = {
       type: 'enabled',
       budget_tokens: Math.min(thinking, max_tokens - 1),
     }
+  }
+
+  const outputConfig = {
+    ...(output_format && { format: output_format }),
+    // A side query is a quick judgement: where thinking cannot be turned off,
+    // keep it short.
+    ...(modelAlwaysThinks(model) && { effort: 'low' as const }),
   }
 
   const normalizedModel = normalizeModelStringForAPI(model)
@@ -190,13 +208,16 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
   const response = await client.beta.messages.create(
     {
       model: normalizedModel,
-      max_tokens,
+      max_tokens: getHelperCallMaxTokens(model, max_tokens),
       system: systemBlocks,
       messages,
       ...(tools && { tools }),
       ...(tool_choice && { tool_choice }),
-      ...(output_format && { output_config: { format: output_format } }),
-      ...(temperature !== undefined && { temperature }),
+      ...(Object.keys(outputConfig).length > 0 && {
+        output_config: outputConfig,
+      }),
+      ...(temperature !== undefined &&
+        !refusesBudgetAndSampling(model) && { temperature }),
       ...(stop_sequences && { stop_sequences }),
       ...(thinkingConfig && { thinking: thinkingConfig }),
       ...(betas.length > 0 && { betas }),

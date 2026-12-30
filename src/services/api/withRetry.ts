@@ -61,6 +61,7 @@ import {
   checkMockRateLimitError,
   isMockRateLimitError,
 } from '../rateLimitMocking.js'
+import { isBoundThinkingError } from './boundThinking.js'
 import { REPEATED_529_ERROR_MESSAGE } from './errors.js'
 import { extractConnectionErrorDetails, isCertificateError } from './errorUtils.js'
 import {
@@ -222,6 +223,8 @@ export interface RetryContext {
   model: string
   thinkingConfig: ThinkingConfig
   fastMode?: boolean
+  /** Send the request without the thinking it holds now (boundThinking.ts). */
+  dropBoundThinking?: boolean
 }
 
 interface RetryOptions {
@@ -437,6 +440,13 @@ export async function* withRetry<T>(
       if (wasFastModeActive && isFastModeNotEnabledError(error)) {
         handleFastModeRejectedByAPI()
         retryContext.fastMode = false
+        continue
+      }
+
+      // The conversation changed under its earlier thinking: send it once more
+      // without that thinking. A second refusal is reported like any other.
+      if (!retryContext.dropBoundThinking && isBoundThinkingError(error)) {
+        retryContext.dropBoundThinking = true
         continue
       }
 

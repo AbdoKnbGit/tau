@@ -4,8 +4,8 @@
  * Primary routing uses the shared openai-compat lane. This legacy shim
  * exists for CLAUDEX_NATIVE_LANES=off and other fallback paths, and mirrors
  * the lane transformer's three MiMo-specific quirks: the `api-key` auth
- * header, the `max_completion_tokens` output field, and the low/medium/high
- * `reasoning_effort` ladder.
+ * header, the `max_completion_tokens` output field, and the on/off
+ * `thinking` switch.
  */
 
 import { OpenAIProvider } from './openai_provider.js'
@@ -26,7 +26,7 @@ import {
   type MimoCatalogRow,
 } from '../../../utils/model/mimoCatalog.js'
 import {
-  resolveMimoRequestEffort,
+  mimoThinkingField,
   supportsMimoEffortSelection,
 } from '../../../utils/model/mimoThinking.js'
 
@@ -65,8 +65,9 @@ export class MimoProvider extends OpenAIProvider {
       delete body.max_tokens
     }
     if (supportsMimoEffortSelection(model)) {
-      body.reasoning_effort = resolveMimoRequestEffort(model, params.effortValue)
+      body.thinking = mimoThinkingField(model, params.effortValue)
     }
+    delete body.reasoning_effort
     delete body.store
     delete body.stream_options
   }

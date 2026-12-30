@@ -164,6 +164,11 @@ export function shouldSkipVersion(targetVersion: string): boolean {
   if (!minimumVersion) {
     return false
   }
+  // Claude Code keeps its own minimum in the settings it shares with Tau. Tau's
+  // is never above the version that runs, so a higher one is not Tau's.
+  if (!gte(MACRO.VERSION, minimumVersion)) {
+    return false
+  }
   // Skip if target version is less than minimum
   const shouldSkip = !gte(targetVersion, minimumVersion)
   if (shouldSkip) {

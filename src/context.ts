@@ -2,7 +2,9 @@ import { feature } from 'bun:bundle'
 import memoize from 'lodash-es/memoize.js'
 import {
   getAdditionalDirectoriesForClaudeMd,
+  getIsNonInteractiveSession,
   setCachedClaudeMdContent,
+  setLastEmittedDate,
 } from './bootstrap/state.js'
 import { getLocalISODate } from './constants/common.js'
 import {
@@ -10,6 +12,12 @@ import {
   getClaudeMds,
   getMemoryFiles,
 } from './utils/claudemd.js'
+import {
+  holdOpening,
+  keepSystemContext,
+  keepUserContext,
+  takeOpening,
+} from './utils/conversationOpening.js'
 import { logForDiagnosticsNoPII } from './utils/diagLogs.js'
 import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
 import { execFileNoThrow } from './utils/execFileNoThrow.js'
@@ -117,6 +125,7 @@ export const getSystemContext = memoize(
   async (): Promise<{
     [k: string]: string
   }> => {
+    const opening = takeOpening('system')
     const startTime = Date.now()
     logForDiagnosticsNoPII('info', 'system_context_started')
 
@@ -138,16 +147,30 @@ export const getSystemContext = memoize(
       has_injection: injection !== null,
     })
 
-    return {
+    return keepSystemContext(opening, {
       ...(gitStatus && { gitStatus }),
       ...(feature('BREAK_CACHE_COMMAND') && injection
         ? {
             cacheBreaker: `[CACHE_BREAKER: ${injection}]`,
           }
         : {}),
-    }
+    })
   },
 )
+
+/**
+ * The system context as a conversation sends it: print mode sends none with a
+ * system prompt of the user's own (see fetchSystemPromptParts).
+ */
+export async function getSystemContextFor(options: {
+  customSystemPrompt?: string
+  isNonInteractiveSession: boolean
+}): Promise<{ [k: string]: string }> {
+  return options.isNonInteractiveSession &&
+    options.customSystemPrompt !== undefined
+    ? {}
+    : getSystemContext()
+}
 
 /**
  * This context is prepended to each conversation, and cached for the duration of the conversation.
@@ -156,6 +179,7 @@ export const getUserContext = memoize(
   async (): Promise<{
     [k: string]: string
   }> => {
+    const opening = takeOpening('user')
     const startTime = Date.now()
     logForDiagnosticsNoPII('info', 'user_context_started')
 
@@ -181,9 +205,33 @@ export const getUserContext = memoize(
       claudemd_disabled: Boolean(shouldDisableClaudeMd),
     })
 
-    return {
+    const current = {
       ...(claudeMd && { claudeMd }),
       currentDate: `Today's date is ${getLocalISODate()}.`,
     }
+    return shouldDisableClaudeMd ? current : keepUserContext(opening, current)
   },
 )
+
+/** The same context, with the instructions and date as they are now. */
+export async function refreshUserContext(context: {
+  [k: string]: string
+}): Promise<{ [k: string]: string }> {
+  const { claudeMd: _claudeMd, currentDate: _currentDate, ...added } = context
+  return { ...(await getUserContext()), ...added }
+}
+
+/**
+ * Called when a saved conversation is opened again: its next requests open
+ * with what its last ones did (see utils/conversationOpening.ts).
+ */
+export function restoreOpening(transcriptPath: string | undefined): void {
+  holdOpening(transcriptPath)
+  getUserContext.cache.clear?.()
+  getSystemContext.cache.clear?.()
+  // Print mode has just read the git status for this start. In a window it can
+  // be as old as the conversation the window showed before.
+  if (!getIsNonInteractiveSession()) getGitStatus.cache.clear?.()
+  // The date to compare with is again the one in the prompt.
+  setLastEmittedDate(null)
+}

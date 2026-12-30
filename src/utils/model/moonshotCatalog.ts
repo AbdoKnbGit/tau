@@ -68,9 +68,11 @@ export function isMoonshotThinkingModel(model: string): boolean {
   return getDirectModelMeta('moonshot', normalized)?.reasoning ?? looksLikeMoonshotThinkingModel(normalized)
 }
 
+/** For a model no catalog describes yet. The whole K3 series always thinks. */
 function looksLikeMoonshotThinkingModel(id: string): boolean {
   const normalized = id.trim().toLowerCase()
-  return normalized.includes('kimi-k2-thinking')
+  return normalized.startsWith('kimi-k3')
+    || normalized.includes('kimi-k2-thinking')
     || normalized === 'kimi-k2.5'
     || normalized === 'kimi-k2.6'
 }

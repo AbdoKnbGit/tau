@@ -191,7 +191,6 @@ function setup(target, scenario, servers, scenarioEnv = {}, settings = {}) {
       }))
     }
   }
-  if (NET === 'live' && target.provider === 'firstParty') Object.assign(env, anthropicLoginEnv())
   Object.assign(env, EXTRA_ENV, scenarioEnv)
   writeFileSync(join(root, 'config', '.claude.json'), JSON.stringify(config))
   writeFileSync(join(root, 'config', 'settings.json'), JSON.stringify({
@@ -222,18 +221,6 @@ function setup(target, scenario, servers, scenarioEnv = {}, settings = {}) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const preload = pathToFileURL(join(HERE, 'net.mjs')).href
-
-/**
- * Live first-party: tau's Anthropic login lives in the config dir, which is
- * sealed here, so the subscription token goes to the child through the env
- * var tau already reads. Straight into the child's environment, never printed.
- */
-function anthropicLoginEnv() {
-  const file = join(process.env.USERPROFILE ?? process.env.HOME ?? '', '.claude', '.credentials.json')
-  if (!existsSync(file)) return {}
-  const value = JSON.parse(readFileSync(file, 'utf8'))?.claudeAiOauth?.accessToken
-  return value ? { CLAUDE_CODE_OAUTH_TOKEN: value } : {}
-}
 
 // ── print mode over stream-json ────────────────────────────────────────────
 async function printSession(ctx, steps, extraArgs = []) {

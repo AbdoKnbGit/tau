@@ -9,9 +9,9 @@ import { createAttachmentMessage } from '../attachments.js'
 import { logError } from '../log.js'
 import { logForDebugging } from '../debug.js'
 import { createBaseHookInput, executeHooks, executeHooksOutsideREPL, type AggregatedHookResult } from '../hooks.js'
-import { getCanonicalName, getDefaultMainLoopModel, parseUserSpecifiedModel } from '../model/model.js'
+import { getDefaultMainLoopModel, parseUserSpecifiedModel } from '../model/model.js'
 import { getAPIProvider } from '../model/providers.js'
-import { COST_TIER_3_15, MODEL_COSTS } from '../modelCost.js'
+import { COST_TIER_3_15, getTableModelCosts } from '../modelCost.js'
 import { lookupCatalogPrice } from '../modelPricingCatalog.js'
 import { getTranscriptPath, saveCustomTitle, saveAgentName } from '../sessionStorage.js'
 import { defaultHookTimeoutMs } from './hookPolicy.js'
@@ -29,7 +29,7 @@ export function sessionStartResumeMetadata(messages: readonly Message[], model?:
   const contextTokens = tokenCountWithEstimation(messages)
   const ttl = getCacheControl({ querySource: 'repl_main_thread' }).ttl ?? '5m'
   const effectiveModel = model ?? last.message.model
-  const costs = MODEL_COSTS[getCanonicalName(effectiveModel)] ??
+  const costs = getTableModelCosts(effectiveModel, contextTokens) ??
     lookupCatalogPrice(getAPIProvider(), effectiveModel, contextTokens)
   // A provider with no cache-write price must not inherit a Claude price.
   const rate = costs ? (ttl === '1h' ? costs.inputTokens * 2 : costs.promptCacheWriteTokens) : 0
@@ -149,7 +149,7 @@ function modelSwitchInput(request: ModelSwitchRequest): PreModelSwitchHookInput 
   const cacheTtl = getCacheControl({ querySource: request.source === 'sdk' ? 'sdk' : 'repl_main_thread' }).ttl ?? '5m'
   const lastResponse = request.context.messages.findLast(message => message.type === 'assistant')
   const lastResponseTime = lastResponse ? Date.parse(lastResponse.timestamp) : NaN
-  const costs = MODEL_COSTS[getCanonicalName(request.toModel)] ?? lookupCatalogPrice(getAPIProvider(), request.toModel, contextTokens)
+  const costs = getTableModelCosts(request.toModel, contextTokens) ?? lookupCatalogPrice(getAPIProvider(), request.toModel, contextTokens)
   const writeRate = cacheTtl === '1h' ? (costs ?? COST_TIER_3_15).inputTokens * 2 : (costs ?? COST_TIER_3_15).promptCacheWriteTokens
   return {
     ...createBaseHookInput(request.context.getAppState().toolPermissionContext.mode),

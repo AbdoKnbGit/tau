@@ -13,6 +13,7 @@ mock.module('../../utils/auth.js', () => ({
   getProviderBaseUrl: () => null,
   getProviderApiKey: () => null,
   getSubscriptionType: () => null,
+  hasAnthropicApiKeyAuth: () => false,
 }))
 mock.module('../../utils/model/providers.js', () => ({
   PROVIDER_DISPLAY_NAMES: { antigravity: 'Antigravity' },

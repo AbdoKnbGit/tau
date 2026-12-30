@@ -36,7 +36,7 @@ test('auto-routed Antigravity reports use the effective request provider', () =>
 })
 
 test('every other provider retains its existing report prefix', () => {
-  for (const provider of API_PROVIDERS.filter(value => value !== 'antigravity')) {
+  for (const provider of API_PROVIDERS.filter(value => value !== 'antigravity' && value !== 'firstParty')) {
     selectedProvider = provider
     for (const hasAppendSystemPrompt of [false, true]) {
       expect(getCLISyspromptPrefix({
@@ -77,8 +77,19 @@ test('Antigravity print mode sends the identity the interactive CLI sends', () =
   }
 })
 
+test('the Claude API is always told it is Tau, which its version checks for Claude Code do not cover', () => {
+  selectedProvider = 'firstParty'
+  for (const isNonInteractive of [false, true]) {
+    for (const querySource of ['repl_main_thread', 'sdk', 'report', undefined] as const) {
+      expect(getCLISyspromptPrefix({
+        isNonInteractive, hasAppendSystemPrompt: false, requestProvider: 'firstParty', querySource,
+      })).toBe(tauIdentity)
+    }
+  }
+})
+
 test('print mode on every other provider keeps its identity', () => {
-  for (const provider of API_PROVIDERS.filter(value => value !== 'antigravity' && value !== 'vertex')) {
+  for (const provider of API_PROVIDERS.filter(value => value !== 'antigravity' && value !== 'vertex' && value !== 'firstParty')) {
     selectedProvider = provider
     expect(getCLISyspromptPrefix({
       ...printOptions, requestProvider: provider, querySource: 'sdk',

@@ -30,20 +30,35 @@ afterAll(() => {
 })
 
 test('latest native models have exact contexts and supported thinking ladders', () => {
+  const five = ['low', 'medium', 'high', 'xhigh', 'max']
   for (const [provider, id, context, levels] of [
     ['glm', 'glm-5.3', 1_000_000, ['low', 'high', 'max']],
     ['glm', 'glm-5.3-flash', 1_000_000, ['low', 'high', 'max']],
     ['glm', 'glm-5.2', 1_000_000, ['high', 'max']],
     ['glm', 'glm-4.7', 204_800, ['off', 'on']],
+    ['moonshot', 'kimi-k3.2-flash', 1_048_576, five],
+    ['moonshot', 'kimi-k3.1-pro', 1_048_576, ['low', 'high', 'max']],
+    ['moonshot', 'kimi-k3.1-pro-highspeed', 1_048_576, ['low', 'high', 'max']],
     ['moonshot', 'kimi-k3', 1_048_576, ['low', 'high', 'max']],
-    ['moonshot', 'kimi-k2.7-code', 262_144, []],
-    ['moonshot', 'kimi-k2.6', 262_144, ['off', 'on']],
+    ['minimax', 'MiniMax-M4', 1_000_000, five],
+    ['minimax', 'MiniMax-M4-Highspeed', 1_000_000, five],
+    ['minimax', 'MiniMax-M3.1-Flash', 1_000_000, five],
     ['minimax', 'MiniMax-M3', 1_000_000, ['off', 'on']],
-    ['minimax', 'MiniMax-M2.5', 204_800, []],
   ] as const) {
     expect(directProviderModels(provider).find(m => m.id === id)?.contextWindow).toBe(context)
     expect(getProviderCatalogContextWindow(id, provider)).toBe(context)
-    expect(directEffortLevels(provider, id)).toEqual(levels)
+    expect(directEffortLevels(provider, id)).toEqual([...levels])
+    if (provider !== 'glm') expect(getDirectModelMeta(provider, id)?.vision).toBe(true)
+  }
+  // Retired rows leave the picker; a session saved on one keeps its limits.
+  for (const [provider, id, context, levels] of [
+    ['moonshot', 'kimi-k2.7-code', 262_144, []],
+    ['moonshot', 'kimi-k2.6', 262_144, ['off', 'on']],
+    ['minimax', 'MiniMax-M2.5', 204_800, []],
+  ] as const) {
+    expect(directProviderModels(provider).some(m => m.id === id)).toBe(false)
+    expect(getProviderCatalogContextWindow(id, provider)).toBe(context)
+    expect(directEffortLevels(provider, id)).toEqual([...levels])
   }
   expect(directProviderModels('deepseek').find(m => m.id === 'deepseek-flash')).toMatchObject({ name: 'DeepSeek V4.1 Flash', contextWindow: 1_000_000 })
 })
@@ -66,6 +81,14 @@ test('arrow choices persist per model and only send supported native fields', ()
   cycleDirectEffort('minimax', 'MiniMax-M3', 'left')
   expect(shape('minimax', 'MiniMax-M3').thinking).toEqual({ type: 'adaptive' })
   expect(shape('minimax', 'MiniMax-M2.7').thinking).toBeUndefined()
+  expect(shape('minimax', 'MiniMax-M2.7').reasoning_effort).toBeUndefined()
+  // M4 and M3.1 Flash always think and take a level; they have no switch.
+  for (const id of ['MiniMax-M4', 'MiniMax-M3.1-Flash']) {
+    expect(shape('minimax', id)).toMatchObject({ reasoning_effort: 'max' })
+    setDirectEffort('minimax', id, 'low')
+    expect(shape('minimax', id)).toMatchObject({ reasoning_effort: 'low' })
+    expect(shape('minimax', id).thinking).toBeUndefined()
+  }
   expect(shape('glm', 'glm-unknown').thinking).toBeUndefined()
 })
 
@@ -78,10 +101,12 @@ test('DeepSeek Flash alias reaches the existing effort transformer; per-model ou
   expect(supportsDeepSeekEffortSelection('deepseek-flash')).toBe(true)
   setDeepSeekEffort('deepseek-flash', 'low')
   expect(shape('deepseek', 'deepseek-flash').reasoning_effort).toBe('low')
-  expect(shape('minimax', 'MiniMax-M3').max_completion_tokens).toBe(512_000)
+  expect(shape('minimax', 'MiniMax-M3').max_completion_tokens).toBe(524_288)
   expect(shape('minimax', 'MiniMax-M2.7').max_completion_tokens).toBe(131_072)
   expect(shape('glm', 'glm-5.3').max_tokens).toBe(131_072)
-  expect(shape('moonshot', 'kimi-k3').max_tokens).toBe(131_072)
+  // Kimi K3's limit is its whole window; 131,072 is only the default there.
+  expect(shape('moonshot', 'kimi-k3').max_tokens).toBe(600_000)
+  expect(shape('moonshot', 'kimi-k2.6').max_tokens).toBe(262_144)
 })
 
 test('ID-only catalogs are enriched, live limits win, output limits are never context limits', async () => {
@@ -116,9 +141,11 @@ const boundary = '__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__'
 for (const [provider, model, Provider, baseUrl] of [
   ['glm', 'glm-5.3', GlmProvider, 'https://open.bigmodel.cn/api/paas/v4'],
   ['moonshot', 'kimi-k3', MoonshotProvider, 'https://api.moonshot.ai/v1'],
+  ['moonshot', 'kimi-k3.1-pro', MoonshotProvider, 'https://api.moonshot.ai/v1'],
   ['minimax', 'MiniMax-M3', MiniMaxProvider, 'https://api.minimax.io/v1'],
+  ['minimax', 'MiniMax-M4', MiniMaxProvider, 'https://api.minimax.io/v1'],
 ] as const) {
-  test(`${provider}: native and legacy requests retain reasoning and stable cache prefixes across tool/user turns`, async () => {
+  test(`${provider} ${model}: native and legacy requests retain reasoning and stable cache prefixes across tool/user turns`, async () => {
     const original = globalThis.fetch
     const bodies: Array<OpenAIChatRequest> = []
     const lane = new OpenAICompatLane()
@@ -134,7 +161,7 @@ for (const [provider, model, Provider, baseUrl] of [
       for (const transport of ['native', 'legacy']) {
         const offset = bodies.length
         for (const [index, messages] of [[user], [user, assistant, result], [user, assistant, result, final, user]].entries()) {
-          const params = { model, messages, system: `Stable rules\n${boundary}\ngitStatus: ${index}`, max_tokens: 9000, sessionId: `${provider}-${transport}`, tools: [] }
+          const params = { model, messages, system: `Stable rules\n${boundary}\ngitStatus: ${index}`, max_tokens: 9000, sessionId: `${model}-${transport}`, tools: [] }
           if (transport === 'legacy') await legacy.create(params)
           else {
             const events = []
@@ -148,7 +175,7 @@ for (const [provider, model, Provider, baseUrl] of [
         expect(JSON.stringify(c)).not.toContain(boundary)
         const tool = c!.messages.find(m => m.tool_calls)
         const answer = c!.messages.find(m => typeof m.content === 'string' && m.content.endsWith('Done.'))
-        if (provider === 'minimax') {
+        if (model === 'MiniMax-M3') {
           expect(tool?.content).toBe('<think>Inspect first.</think>Checking.')
           expect(answer?.content).toBe('<think>Done thinking.</think>Done.')
         } else {

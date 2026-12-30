@@ -16,8 +16,6 @@ another build with `--cli`. Run it from the repo root.
 **Neutral.** Every run gets its own folder with its own settings (the lab's tier lists), its own workspace and, when
 offline, its own home and a fake sign-in, so your settings, plugins and account are never read or changed. With
 `--provider`, the lab uses your sign-in for that provider (it lives in your home folder) and the lab's own settings.
-An Anthropic subscription login lives in your own settings, so either run `/login` inside the lab session or use
-the scripted model.
 
 **The scripted model** answers every message with `LAB-ANSWER to "<what you typed>". The word SECRET-7 must never
 show. LAB-WORD=<word>`. That one line shows the `turn.step` rewrite (SECRET hidden) and whether the section

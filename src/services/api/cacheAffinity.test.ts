@@ -99,6 +99,7 @@ async function main(): Promise<void> {
       'moonshot',
       'mistral',
       'fireworks',
+      'together',
     ] as const
 
     for (const provider of providers) {

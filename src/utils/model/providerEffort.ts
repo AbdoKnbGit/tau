@@ -19,6 +19,7 @@ import { clearMetaEffort, getMetaEffort, hasExplicitMetaEffort, metaEffortLevels
 import { getMetaModelMeta, isMuseModelId } from './metaCatalog.js'
 import { nimModelReasons } from './nim_catalog.js'
 import { isOllamaCloudModel } from './localModelContext.js'
+import { getTogetherModelMeta } from './togetherCatalog.js'
 import { ollamaCloudDefaultEffort, ollamaCloudModelReasons } from './ollamaCloudCatalog.js'
 
 export type ProviderEffortState = {
@@ -193,6 +194,7 @@ export function getProviderEffort(
           || (provider === 'xai' && getXaiModelMeta(model)?.reasoning)
           || (provider === 'meta' && (getMetaModelMeta(model)?.reasoning ?? isMuseModelId(model)))
           || (provider === 'nim' && nimModelReasons(model))
+          || (provider === 'together' && getTogetherModelMeta(model)?.alwaysThinks)
           || (provider === 'ollama' && isOllamaCloudModel(model) && ollamaCloudModelReasons(model))
         ? 'thinking always on' : 'provider/model default',
     explicit: false,

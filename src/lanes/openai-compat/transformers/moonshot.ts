@@ -116,7 +116,7 @@ export const moonshotTransformer: Transformer = {
   },
 
   smallFastModel(_model: string): string | null {
-    return 'kimi-k2.7-code-highspeed'
+    return 'kimi-k3.2-flash'
   },
 
   cacheControlMode(): 'none' | 'passthrough' | 'last-only' {

@@ -88,6 +88,8 @@ import {
 import { sanitizeToolNameForAnalytics } from './services/analytics/metadata.js'
 import { generateToolUseSummary } from './services/toolUseSummary/toolUseSummaryGenerator.js'
 import { prependUserContext, appendSystemContext } from './utils/api.js'
+import { refreshUserContext } from './context.js'
+import { saveOpening } from './utils/conversationOpening.js'
 import {
   createAttachmentMessage,
   filterDuplicateMemoryAttachments,
@@ -353,7 +355,6 @@ async function* queryLoop(
   if (params.toolUseContext.abortController.signal.aborted) return { reason: 'aborted_tools' }
   const {
     systemPrompt,
-    userContext,
     systemContext,
     canUseTool,
     fallbackModel,
@@ -361,7 +362,17 @@ async function* queryLoop(
     maxTurns,
     skipCacheWrite,
   } = params
+  // Read again when this turn is compacted.
+  let { userContext } = params
   const deps = params.deps ?? productionDeps()
+
+  const isMainConversation =
+    !params.toolUseContext.agentId &&
+    (querySource.startsWith('repl_main_thread') || querySource === 'sdk')
+  if (isMainConversation) {
+    const { mainLoopModel } = params.toolUseContext.options
+    saveOpening(systemPrompt, userContext, systemContext, mainLoopModel)
+  }
 
   // Tool-thrash nudges already delivered in this loop, keyed by tool + input.
   // Loop-scoped rather than global: the guidance is a fact about this
@@ -711,6 +722,15 @@ async function* queryLoop(
 
       // Continue on with the current query call using the post compact messages
       messagesForQuery = postCompactMessages
+
+      // The next turn reads the instructions and date again. Read here, they
+      // come with the new summary and cost nothing; one turn later, a change
+      // would lose the cache of all that this turn still adds.
+      if (isMainConversation) {
+        userContext = await refreshUserContext(userContext)
+        const { mainLoopModel } = toolUseContext.options
+        saveOpening(systemPrompt, userContext, systemContext, mainLoopModel)
+      }
     } else if (consecutiveFailures !== undefined) {
       // Autocompact failed — propagate failure count so the circuit breaker
       // can stop retrying on the next iteration.

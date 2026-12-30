@@ -16,28 +16,32 @@
 import type { ModelInfo } from '../../services/api/providers/base_provider.js'
 import { lookupCatalogContextWindow, lookupCatalogImageInput } from '../modelPricingCatalog.js'
 
-/** Effort stops MiMo accepts on `reasoning_effort`. */
-export type MimoEffort = 'low' | 'medium' | 'high'
+/**
+ * MiMo's Chat API has one thinking control, `thinking.type`, which turns
+ * thinking on or off. It documents no graded `reasoning_effort`
+ * (mimo.mi.com, Deep Thinking and Chat API, checked 2026-12-29).
+ */
+export type MimoEffort = 'off' | 'on'
 
-export const MIMO_EFFORT_LEVELS: readonly MimoEffort[] = ['low', 'medium', 'high']
+export const MIMO_EFFORT_LEVELS: readonly MimoEffort[] = ['off', 'on']
 
-/** MiMo's own default reasoning level when the caller expresses no preference. */
-export const MIMO_DEFAULT_EFFORT: MimoEffort = 'medium'
+/** Every MiMo chat model thinks unless told not to. */
+export const MIMO_DEFAULT_EFFORT: MimoEffort = 'on'
 
 export interface MimoModelMeta {
   id: string
   name: string
   contextWindow: number
   maxOutputTokens: number
-  /** Every MiMo chat row reasons; the ladder is uniform low/medium/high. */
+  /** Every MiMo chat row reasons, with the same on/off switch. */
   reasoning: boolean
   vision: boolean
   tools: boolean
 }
 
 // Windows and output caps as models.dev states them for the `xiaomi` host and
-// all three Token Plan regions (2026-09-28): 1,048,576 / 131,072 on every row.
-// The 2.6 rows take images, video and audio; 2.5 Pro is text only.
+// all three Token Plan regions: 1,048,576 / 131,072 on every row. MiMo retired
+// the 2.5 rows on 2026-10-21, so only 2.6 is listed.
 const MIMO_STATIC_CATALOG: readonly MimoModelMeta[] = [
   {
     id: 'mimo-v2.6-pro',
@@ -51,24 +55,6 @@ const MIMO_STATIC_CATALOG: readonly MimoModelMeta[] = [
   {
     id: 'mimo-v2.6-flash',
     name: 'MiMo V2.6 Flash',
-    contextWindow: 1_048_576,
-    maxOutputTokens: 131_072,
-    reasoning: true,
-    vision: true,
-    tools: true,
-  },
-  {
-    id: 'mimo-v2.5-pro',
-    name: 'MiMo V2.5 Pro',
-    contextWindow: 1_048_576,
-    maxOutputTokens: 131_072,
-    reasoning: true,
-    vision: false,
-    tools: true,
-  },
-  {
-    id: 'mimo-v2.5',
-    name: 'MiMo V2.5',
     contextWindow: 1_048_576,
     maxOutputTokens: 131_072,
     reasoning: true,
@@ -130,9 +116,13 @@ export function mimoMaxOutputTokens(model: string): number {
   return getMimoModelMeta(model)?.maxOutputTokens ?? 64_000
 }
 
-/** True for a model MiMo serves with reasoning enabled. */
+/**
+ * True for a model MiMo serves with reasoning enabled. One that is not listed
+ * here thinks like the rest: whether this process has asked for the live list
+ * must not decide it, or a chat opened again is sent differently.
+ */
 export function isMimoReasoningModel(model: string): boolean {
-  return getMimoModelMeta(model)?.reasoning ?? false
+  return getMimoModelMeta(model)?.reasoning ?? /^mimo-/i.test(model.trim())
 }
 
 function toModelInfo(meta: MimoModelMeta): ModelInfo {

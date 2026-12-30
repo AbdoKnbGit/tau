@@ -19,7 +19,7 @@ process.env.TAU_OPENCODE_MODELS_DEV_CACHE = join(dir, 'catalog.json')
 // The client header otherwise reads a constant only the bundler defines.
 process.env.OPENCODE_CLIENT = 'opencode-tau/test'
 
-const { OpenAICompatLane } = await import('./loop.js')
+const { OpenAICompatLane, openCodeGoogleBaseUrl } = await import('./loop.js')
 const { openCodeRouteFor } = await import('./opencode_anthropic_route.js')
 const { TRANSFORMERS } = await import('./transformers/index.js')
 const catalog = await import('../../utils/model/opencodeModelsDevCatalog.js')
@@ -185,6 +185,12 @@ await test('without the catalogue the documented families decide', () => {
   assert.equal(openCodeRouteFor('opencode', 'gemini-4-pro'), 'google')
   assert.equal(openCodeRouteFor('opencode', 'kimi-k9'), 'chat')
   catalog._resetOpencodeModelsDevForTests(CATALOG)
+})
+
+await test('Go serves Gemini on its new address; Zen and custom addresses stay', () => {
+  assert.equal(openCodeGoogleBaseUrl('opencodego', 'https://opencode.ai/zen/go/v1/'), 'https://opencode.ai/inference/go/google/v1beta')
+  assert.equal(openCodeGoogleBaseUrl('opencode', 'https://opencode.ai/zen/v1'), 'https://opencode.ai/zen/v1')
+  assert.equal(openCodeGoogleBaseUrl('opencodego', 'https://proxy.example/v1'), 'https://proxy.example/v1')
 })
 
 await test('a chip only where the route can carry the pick', () => {

@@ -1,9 +1,9 @@
 /**
  * LXD API transformer (api.lxds.org).
  *
- * LXD is an OpenAI Chat Completions relay in front of a mixed pool of open
- * models (GPT-OSS, GLM, Llama, Gemma, MiniMax, Nemotron, DeepSeek V4, Qwen)
- * plus a rotating set of free "event" rows. The documented request surface is
+ * LXD is an OpenAI Chat Completions relay in front of a mixed pool of models
+ * (GLM, Llama, DeepSeek, Qwen, Kimi, Gemini, GPT, Claude, Grok), most of them
+ * for LXD package holders only. The documented request surface is
  * deliberately small -- model, messages, stream, max_tokens, temperature,
  * top_p -- so this transformer strips everything the relay does not publish
  * rather than hoping unknown fields are ignored.
@@ -183,8 +183,8 @@ export const lxdTransformer: Transformer = {
   },
 
   smallFastModel(_model: string): string | null {
-    // Cheapest row on the board at 10 / 54 Xen per 1M.
-    return 'gpt-oss-120b'
+    // The cheapest row (32 / 216 Xen per 1M) that needs no LXD package.
+    return 'glm-4.7-flash'
   },
 
   cacheControlMode(): 'none' | 'passthrough' | 'last-only' {

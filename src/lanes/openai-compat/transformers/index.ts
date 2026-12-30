@@ -23,6 +23,7 @@ import { opencodeGoTransformer } from './opencode-go.js'
 import { lxdTransformer } from './lxd.js'
 import { mimoTransformer } from './mimo.js'
 import { fireworksTransformer } from './fireworks.js'
+import { togetherTransformer } from './together.js'
 import { cloudflareTransformer } from './cloudflare.js'
 import { clineTransformer } from './cline.js'
 import { iflowTransformer } from './iflow.js'
@@ -52,6 +53,7 @@ export const TRANSFORMERS: Record<ProviderId, Transformer> = {
   lxd: lxdTransformer,
   mimo: mimoTransformer,
   fireworks: fireworksTransformer,
+  together: togetherTransformer,
   cloudflare: cloudflareTransformer,
   cline: clineTransformer,
   iflow: iflowTransformer,
@@ -66,7 +68,7 @@ export function getTransformer(provider: ProviderId): Transformer {
 
 export {
   deepseekTransformer, groqTransformer, mistralTransformer, nimTransformer,
-  glmTransformer, moonshotTransformer, minimaxTransformer, alibabaTransformer, ollamaTransformer, lmStudioTransformer, openrouterTransformer, agentrouterTransformer, modelRouterTransformer, vercelTransformer, requestyTransformer, opencodeTransformer, opencodeGoTransformer, lxdTransformer, mimoTransformer, fireworksTransformer, cloudflareTransformer, genericTransformer,
+  glmTransformer, moonshotTransformer, minimaxTransformer, alibabaTransformer, ollamaTransformer, lmStudioTransformer, openrouterTransformer, agentrouterTransformer, modelRouterTransformer, vercelTransformer, requestyTransformer, opencodeTransformer, opencodeGoTransformer, lxdTransformer, mimoTransformer, fireworksTransformer, togetherTransformer, cloudflareTransformer, genericTransformer,
   clineTransformer, iflowTransformer, kilocodeTransformer, copilotTransformer,
 }
 export type { Transformer, ProviderId, TransformContext } from './base.js'

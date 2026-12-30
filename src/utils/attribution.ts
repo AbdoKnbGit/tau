@@ -49,7 +49,9 @@ export type AttributionTexts = {
  * - Backward compatibility with deprecated includeCoAuthoredBy setting
  * - Remote mode: returns session URL for attribution
  */
-export function getAttributionTexts(): AttributionTexts {
+export function getAttributionTexts(
+  model = getMainLoopModel(),
+): AttributionTexts {
   if (process.env.USER_TYPE === 'ant' && isUndercover()) {
     return { commit: '', pr: '' }
   }
@@ -70,7 +72,6 @@ export function getAttributionTexts(): AttributionTexts {
   // @[MODEL LAUNCH]: Update the hardcoded fallback model name below (guards against codename leaks).
   // For internal repos, use the real model name. For external repos,
   // fall back to "Claude Opus 4.8" for unrecognized models to avoid leaking codenames.
-  const model = getMainLoopModel()
   const isKnownPublicModel = getPublicModelDisplayName(model) !== null
   const modelName =
     isInternalModelRepoCached() || isKnownPublicModel

@@ -97,7 +97,7 @@ r.resetCatalogForTests(r.deriveTable(PAYLOAD, Date.now()))
 
 test('the table keeps thinking options for every effort host and names them', () => {
   const table = r.deriveTable(PAYLOAD, Date.now())
-  assert.deepEqual(table.effortHosts, ['fireworks-ai', 'commandcode', 'kilo', 'requesty', 'agentrouter'])
+  assert.deepEqual(table.effortHosts, ['fireworks-ai', 'togetherai', 'commandcode', 'kilo', 'requesty', 'agentrouter'])
   assert.deepEqual(Object.keys(table.efforts).sort(), ['agentrouter', 'commandcode', 'kilo', 'requesty'])
 })
 
@@ -211,7 +211,7 @@ test('Copilot flags a request that carries an image, and only that request', () 
 test('AgentRouter lists its live models and keeps the curated list for when that fails', () => {
   const agentrouter = r.getTransformer('agentrouter')
   assert.equal(agentrouter.preferLiveModelCatalog(), true)
-  assert.equal(agentrouter.staticCatalog().length, 8)
+  assert.equal(agentrouter.staticCatalog().length, 4)
   const kept = agentrouter.filterModelCatalog([
     { id: 'claude-opus-5' }, { id: 'glm-5.3' }, { id: 'text-embedding-3-small' }, { id: 'gpt-image-2' },
   ])
@@ -225,7 +225,7 @@ test('MiMo lists its live models, sizing a new one from models.dev', () => {
     { id: 'mimo-v2.6-pro' }, { id: 'mimo-v2.6-pro-ultraspeed' }, { id: 'mimo-v2.5-tts' },
   ]).map(model => model.id)
   assert.ok(ids.includes('mimo-v2.6-pro-ultraspeed'))
-  assert.ok(ids.includes('mimo-v2.5-pro'))
+  assert.ok(ids.includes('mimo-v2.6-flash'))
   assert.ok(!ids.includes('mimo-v2.5-tts'))
   const meta = r.getMimoModelMeta('mimo-v2.6-pro-ultraspeed')
   assert.equal(meta.vision, true)

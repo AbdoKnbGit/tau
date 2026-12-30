@@ -1,6 +1,7 @@
 // One throwaway folder per scenario. Offline runs also get their own home, settings and fake sign-ins, so
 // they can never read or change your real account. Real runs keep your real settings and only use a
 // throwaway working folder.
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -9,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const FAR_FUTURE = 4102444800000
 const FIXTURE_KEY = 'sk-ant-lab-fixture-key-0000000001'
+/** The key a scenario with `saved: true` has stored with /login. */
+export const SAVED_KEY = 'sk-ant-lab-fixture-key-0000000002'
 
 export const ROUTES = {
   anthropic: { provider: 'firstParty', model: 'claude-sonnet-4-6' },
@@ -65,15 +68,22 @@ export function offlineEnvironment(box, route, setup = {}) {
       ? { approved: keyDecision === 'approved' ? [lastTwenty] : [], rejected: keyDecision === 'rejected' ? [lastTwenty] : [] }
       : { approved: [], rejected: [] },
   }))
-  if (setup.login) {
+  // Claude Code's own sign-in, in the folder Tau shares with it.
+  if (setup.planLogin) {
     write(join(config, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'lab-fixture-login-token', refreshToken: 'lab-fixture-refresh', expiresAt: FAR_FUTURE, scopes: ['user:inference'], subscriptionType: 'max', rateLimitTier: null } }))
   }
   for (const [path, content] of Object.entries(setup.files ?? {})) {
     write(join(box.workspace, path), typeof content === 'string' ? content : JSON.stringify(content))
   }
+  if (setup.git) {
+    for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=lab', '-c', 'user.email=lab@example.com', 'commit', '-qm', 'LAB-COMMIT']]) {
+      execFileSync('git', args, { cwd: box.workspace, stdio: 'ignore', windowsHide: true })
+    }
+  }
 
   const google = JSON.stringify({ accessToken: 'lab-fixture-google-token', refreshToken: 'lab-fixture-google-refresh', expiresAt: FAR_FUTURE })
   const keys = { gemini_oauth_antigravity: google, gemini_oauth_cli: google }
+  if (setup.saved) keys.firstParty = SAVED_KEY
   for (const name of KEY_PROVIDERS) keys[name] = `lab-fixture-${name}-key-00000000`
   for (const name of OAUTH_PROVIDERS) keys[`${name}_oauth`] = JSON.stringify({ accessToken: `lab-fixture-${name}-token-000000`, refreshToken: 'lab-fixture-refresh', expiresAt: FAR_FUTURE, meta: { apiKey: `lab-fixture-${name}-key` } })
   write(join(home, '.config', 'claude-code', 'provider-keys.json'), JSON.stringify({ version: 1, keys, metadata: {} }))
@@ -115,7 +125,7 @@ export function writeMcpConfig(box) {
 
 /** Real runs: your own settings, minus anything the session that started the lab may have set. */
 export function realEnvironment() {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDECODE$|CLAUDE_CODE_(?!OAUTH_TOKEN)|TAU_|NODE_OPTIONS$|NODE_PATH$|CI$)/i.test(name)))
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDECODE$|CLAUDE_CODE_|TAU_|NODE_OPTIONS$|NODE_PATH$|CI$)/i.test(name)))
   env.DISABLE_AUTOUPDATER = '1'
   return env
 }
@@ -130,6 +140,6 @@ export function realEnvironmentFor(box, route, model) {
   if (model) write(join(config, 'settings.json'), JSON.stringify({ model }))
   const env = realEnvironment()
   env.CLAUDE_CONFIG_DIR = config
-  delete env.ANTHROPIC_API_KEY
+  if (route.provider !== 'firstParty') delete env.ANTHROPIC_API_KEY
   return env
 }

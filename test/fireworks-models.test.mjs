@@ -41,6 +41,7 @@ const MODELS_DEV = {
       [`${P}glm-5p3`]: { reasoning: true, reasoning_options: effort('low', 'high', 'max'), modalities: { input: ['text'] }, limit: { context: 1_048_573 }, cost: { input: 1.4, output: 4.4, cache_read: 0.26 } },
       [`${P}minimax-m3p1-flash`]: { reasoning: true, reasoning_options: effort('low', 'medium', 'high', 'xhigh', 'max'), modalities: { input: ['text', 'image'] }, limit: { context: 1_000_000 }, cost: { input: 0.15, output: 0.6, cache_read: 0.015 } },
       [`${P}ember-1`]: { reasoning: true, reasoning_options: [{ type: 'toggle' }, ...effort('low', 'medium', 'high', 'max'), { type: 'budget_tokens', min: 1024 }], modalities: { input: ['text', 'image'] }, limit: { context: 1_048_576 }, cost: { input: 3, output: 15, cache_read: 0.3 } },
+      [`${P}inkling-2-mini`]: { reasoning: true, reasoning_options: effort('minimal', 'low', 'medium', 'high', 'xhigh', 'max'), modalities: { input: ['text', 'image'] }, limit: { context: 1_048_576 }, cost: { input: 0.15, output: 0.5, cache_read: 0.015 } },
       [`${P}nemotron-lightning-3p5-30b-a3b`]: { reasoning: true, reasoning_options: [{ type: 'toggle' }], modalities: { input: ['text'] }, limit: { context: 262_144 }, cost: { input: 0.05, output: 0.2, cache_read: 0.01 } },
       [`${P}kimi-k3`]: { reasoning: true, reasoning_options: [{ type: 'toggle' }, ...effort('low', 'medium', 'high', 'max')], modalities: { input: ['text', 'image'] }, limit: { context: 1_048_576 }, cost: { input: 3, output: 15, cache_read: 0.3 } },
       'accounts/fireworks/routers/kimi-k3-fast': { reasoning: true, modalities: { input: ['text', 'image'] }, limit: { context: 1_048_576 }, cost: { input: 4.5, output: 22.5, cache_read: 0.45 } },
@@ -65,7 +66,9 @@ test('the picker lists the Fireworks models, with Nexus Auto sent as `auto`', ()
   const rows = r.fireworksTransformer.staticCatalog()
   assert.deepEqual(rows.map(row => row.id), [
     'auto',
-    `${P}minimax-m3p1-flash`, `${P}deepseek-v4p1-flash-1017`, `${P}ember-1`, `${P}deepseek-v4p1-flash`,
+    `${P}hy4p1-flash`, `${P}deepseek-v4p1-flash-1214`, `${P}minimax-m4`, `${P}glm-5p4`, `${P}inkling-2-mini`,
+    `${P}inkling-2-small`, `${P}qwen4-max`, `${P}hy4-flash`, `${P}kimi-k3p1-pro`,
+    `${P}minimax-m3p1-flash`, `${P}deepseek-v4p1-flash-1017`, `${P}muse-spark-open`, `${P}ember-1`, `${P}deepseek-v4p1-flash`,
     `${P}glm-5p3`, `${P}glm-5p3-flash`, `${P}mimo-v2p6-pro-rl`, `${P}qwen3p8-flash-next-nvfp4`,
     `${P}nemotron-lightning-3p5-30b-a3b`, `${P}qwen3p8-max`, `${P}kimi-k3`,
   ])
@@ -83,6 +86,8 @@ test('each model offers the thinking values Fireworks documents, else those mode
   assert.deepEqual(levels(`${P}glm-5p3`), ['low', 'high', 'max'])
   assert.deepEqual(levels(`${P}nemotron-lightning-3p5-30b-a3b`), ['none', 'on'])
   assert.deepEqual(levels(`${P}kimi-k3`), ['none', 'low', 'high', 'max'], 'documented tiers over the aliases models.dev lists')
+  assert.deepEqual(levels(`${P}kimi-k3p1-pro`), ['none', 'low', 'medium', 'high', 'max'], 'K3.1 Pro has a medium of its own')
+  assert.deepEqual(levels(`${P}inkling-2-mini`), ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
   assert.deepEqual(levels(`${P}deepseek-v4p1-flash`), ['none', 'low', 'high', 'max'])
   assert.deepEqual(levels(`${P}qwen3p8-max`), ['none', 'low', 'medium', 'xhigh'])
   assert.deepEqual(levels(`${P}qwen3p8-flash-next-nvfp4`), [], 'nothing stated: the server default')

@@ -5,7 +5,7 @@ import type { APIProvider } from './model/providerRegistry.js'
 const KEEP_LAST_MEASURED_USAGE_PROVIDERS = new Set<APIProvider>([
   'openai', 'openrouter', 'opencode', 'opencodego', 'mistral',
   'commandcode', 'deepseek', 'glm', 'moonshot', 'minimax', 'alibaba', 'groq', 'nim',
-  'xai', 'meta', 'mimo', 'lxd', 'fireworks', 'cloudflare', 'vercel', 'requesty',
+  'xai', 'meta', 'mimo', 'lxd', 'fireworks', 'together', 'cloudflare', 'vercel', 'requesty',
   'modelrouter', 'agentrouter', 'ollama', 'lmstudio', 'cline', 'clinepass',
   'copilot', 'cursor', 'iflow', 'kilocode', 'kiro',
 ])

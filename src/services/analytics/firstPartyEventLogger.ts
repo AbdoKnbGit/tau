@@ -13,6 +13,7 @@ import { isEqual } from 'lodash-es'
 import { getOrCreateUserID } from '../../utils/config.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { logError } from '../../utils/log.js'
+import { isAnthropicChosen } from '../../utils/model/providers.js'
 import { getPlatform, getWslVersion } from '../../utils/platform.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import { profileCheckpoint } from '../../utils/startupProfiler.js'
@@ -222,7 +223,11 @@ export function logEventTo1P(
     return
   }
 
-  if (!firstPartyEventLogger || isSinkKilled('firstParty')) {
+  if (
+    !firstPartyEventLogger ||
+    isSinkKilled('firstParty') ||
+    !isAnthropicChosen()
+  ) {
     return
   }
 
@@ -259,7 +264,11 @@ export function logGrowthBookExperimentTo1P(
     return
   }
 
-  if (!firstPartyEventLogger || isSinkKilled('firstParty')) {
+  if (
+    !firstPartyEventLogger ||
+    isSinkKilled('firstParty') ||
+    !isAnthropicChosen()
+  ) {
     return
   }
 

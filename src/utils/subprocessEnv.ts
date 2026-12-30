@@ -46,6 +46,7 @@ const GHA_SUBPROCESS_SCRUB = [
   'OLLAMA_API_KEY',
   'META_API_KEY',
   'META_MODEL_API_KEY',
+  'TOGETHER_API_KEY',
 
   // Cloud provider creds — same pattern (lazy SDK reads)
   'AWS_SECRET_ACCESS_KEY',

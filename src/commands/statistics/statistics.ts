@@ -261,7 +261,7 @@ function compactText(value: string, maxLength: number): string {
 function modelUsageLine(name: string, usage: ModelStats): string {
   usage = modelUsageForStatisticsDisplay(name, usage, getAPIProvider())
   const label = compactText(name, 38)
-  if (!shouldShowDetailedCacheUsage(name, usage)) {
+  if (!hasPricedCache(usage) && !shouldShowDetailedCacheUsage(name, usage)) {
     return `${label}: input ${formatInteger(usage.inputTokens)} | output ${formatInteger(usage.outputTokens)} | cache ${formatCacheHit(usage)}`
   }
 
@@ -331,6 +331,12 @@ function isNativeOpenAIUsageModel(model: string): boolean {
   if (getAPIProvider() !== 'openai') return false
   const lower = model.toLowerCase()
   return lower.startsWith('gpt-') || lower.startsWith('o') || lower.startsWith('codex-')
+}
+
+/** Billed per token, with a price of its own for what the cache served. */
+function hasPricedCache(usage: ModelStats): boolean {
+  const provider = getAPIProvider()
+  return (provider === 'firstParty' || provider === 'together') && hasCacheUsage(usage)
 }
 
 function shouldShowDetailedCacheUsage(model: string, usage: ModelStats): boolean {

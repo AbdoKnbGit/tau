@@ -9,7 +9,6 @@ import {
 } from '../../bridge/trustedDevice.js'
 import type { LocalJSXCommandContext } from '../../commands.js'
 import { ConfigurableShortcutHint } from '../../components/ConfigurableShortcutHint.js'
-import { ConsoleOAuthFlow } from '../../components/ConsoleOAuthFlow.js'
 import { ProviderLoginFlow } from '../../components/ProviderLoginFlow.js'
 import TextInput from '../../components/TextInput.js'
 import { Dialog } from '../../components/design-system/Dialog.js'
@@ -26,6 +25,7 @@ import { stripSignatureBlocks } from '../../utils/messages.js'
 import {
   getAPIProvider,
   isAPIProvider,
+  LISTED_PROVIDERS,
   PROVIDER_DISPLAY_NAMES,
   SELECTABLE_PROVIDERS,
   setActiveProvider,
@@ -91,10 +91,8 @@ function runPostLoginRefresh(context: LocalJSXCommandContext) {
 
 // ─── Main login entry point ──────────────────────────────────────
 //
-// /login is the general provider login entry point. Selecting Anthropic from
-// here opens the native Claude OAuth flow (subscription / Console API /
-// platform). /provider reuses the exported Login component for the same
-// Anthropic-only screen.
+// /login is the general provider login entry point. /provider reuses the
+// exported Login component for its Anthropic screen.
 
 export async function call(
   onDone: LocalJSXCommandOnDone,
@@ -127,9 +125,6 @@ export async function call(
       finish(success)
     }
 
-    if (requestedProvider === 'firstParty') {
-      return <Login onDone={handleDirectLoginDone} />
-    }
     return (
       <ThirdPartyLogin
         provider={requestedProvider}
@@ -201,7 +196,7 @@ type LoginTarget =
   | typeof FIRECRAWL_LOGIN_TARGET
 
 const LOGIN_PROVIDERS = [
-  ...SELECTABLE_PROVIDERS.filter(provider => provider !== 'lmstudio'),
+  ...LISTED_PROVIDERS.filter(provider => provider !== 'lmstudio'),
   E2B_SECURITY_LOGIN_TARGET,
   FIRECRAWL_LOGIN_TARGET,
 ] as const satisfies readonly LoginTarget[]
@@ -215,9 +210,6 @@ function getLoginTargetName(target: LoginTarget): string {
 function getProviderAuthTypeLabel(provider: LoginTarget): string {
   if (provider === E2B_SECURITY_LOGIN_TARGET) return 'E2B API key / auth token'
   if (provider === FIRECRAWL_LOGIN_TARGET) return 'Firecrawl API key'
-  if (provider === 'firstParty') {
-    return 'claude subscription / Console API / platform'
-  }
   if (provider === 'antigravity') return 'Google login'
   if (provider === 'cloudflare') return 'Account ID / API token'
 
@@ -292,9 +284,6 @@ function ProviderPickerLogin({
       setSelectedProvider(null)
     }
 
-    if (providerForLogin === 'firstParty') {
-      return <Login onDone={handleProviderDone} />
-    }
     if (providerForLogin === E2B_SECURITY_LOGIN_TARGET) {
       return <E2BSecurityLogin onDone={handleProviderDone} />
     }
@@ -691,37 +680,9 @@ export function E2BSecurityLogin({
   )
 }
 
-export function Login({
-  onDone,
-  startingMessage,
-}: {
-  onDone: (success: boolean) => void
-  startingMessage?: string
-}) {
-  return (
-    <Dialog
-      title="Login"
-      onCancel={() => onDone(false)}
-      color="permission"
-      inputGuide={(exitState: { pending: boolean; keyName: string }) =>
-        exitState.pending ? (
-          <Text>Press {exitState.keyName} again to exit</Text>
-        ) : (
-          <ConfigurableShortcutHint
-            action="confirm:no"
-            context="Confirmation"
-            fallback="Esc"
-            description="cancel"
-          />
-        )
-      }
-    >
-      <ConsoleOAuthFlow
-        onDone={() => onDone(true)}
-        startingMessage={startingMessage}
-      />
-    </Dialog>
-  )
+/** The Anthropic screen, for callers that offer no other provider. */
+export function Login({ onDone }: { onDone: (success: boolean) => void }) {
+  return <ThirdPartyLogin provider="firstParty" onDone={onDone} />
 }
 
 function ThirdPartyLogin({

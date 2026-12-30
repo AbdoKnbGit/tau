@@ -22,11 +22,11 @@ import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
 import {
   getDefaultMainLoopModelSetting,
-  isOpus1mMergeEnabled,
   type ModelSetting,
   parseUserSpecifiedModel,
 } from './model/model.js'
-import { getAPIProvider } from './model/providers.js'
+import { getModelStrings } from './model/modelStrings.js'
+import { getAPIProvider, isAnthropicChosen } from './model/providers.js'
 import { isEssentialTrafficOnly } from './privacyLevel.js'
 import {
   getInitialSettings,
@@ -139,11 +139,12 @@ export function getFastModeUnavailableReason(): string | null {
   return null
 }
 
-// @[MODEL LAUNCH]: Update supported Fast Mode models.
-export const FAST_MODE_MODEL_DISPLAY = 'Opus 4.8'
+// @[MODEL LAUNCH]: Update supported Fast Mode models. The current Opus can lack
+// fast mode on the Claude API (5.6 does), so this names a version, not 'opus'.
+export const FAST_MODE_MODEL_DISPLAY = 'Opus 5.5'
 
 export function getFastModeModel(): string {
-  return 'opus' + (isOpus1mMergeEnabled() ? '[1m]' : '')
+  return getModelStrings().opus55
 }
 
 export function getInitialFastModeSetting(model: ModelSetting): boolean {
@@ -173,6 +174,10 @@ export function isFastModeSupportedByModel(
   const model = modelSetting ?? getDefaultMainLoopModelSetting()
   const parsedModel = parseUserSpecifiedModel(model)
   const normalized = parsedModel.toLowerCase()
+  // Fast mode runs on the Claude API only, where the Opus 4 models lost it.
+  if (getAPIProvider() === 'firstParty') {
+    return normalized.includes('opus-5-5')
+  }
   return (
     normalized.includes('opus-4-8') ||
     normalized.includes('opus-4-7') ||
@@ -416,6 +421,12 @@ export async function prefetchFastModeStatus(): Promise<void> {
   }
 
   if (!isFastModeEnabled()) {
+    return
+  }
+
+  // Fast mode is Anthropic's own: there is nothing to ask for another provider.
+  if (!isAnthropicChosen()) {
+    resolveFastModeStatusFromCache()
     return
   }
 

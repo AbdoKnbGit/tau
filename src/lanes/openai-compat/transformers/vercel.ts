@@ -47,6 +47,12 @@ export const vercelTransformer: Transformer = {
     void model
     return 'none'
   },
+
+  // "Synchronous requests don't accept `-batch` IDs"
+  // (vercel.com/docs/ai-gateway/models-and-providers/batch-processing).
+  filterModelCatalog(models) {
+    return models.filter(model => !model.id.toLowerCase().endsWith('-batch'))
+  },
 }
 
 function enableVercelAutoCaching(body: OpenAIChatRequest): void {

@@ -22,6 +22,7 @@ import {
 } from 'src/utils/model/providers.js'
 import { createProviderShim } from './providers/providerShim.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
+import { getTauUserAgent } from 'src/utils/userAgent.js'
 import {
   getIsNonInteractiveSession,
   getSessionId,
@@ -104,6 +105,19 @@ const ANTHROPIC_BETA_QUERY = { beta: 'true' }
 const BEDROCK_API_VERSION_HEADER = { 'anthropic-version': 'bedrock-2023-05-31' }
 const VERTEX_API_VERSION_HEADER = { 'anthropic-version': 'vertex-2023-10-16' }
 
+/**
+ * Given no key, SDK 1.x searches the machine for a sign-in of Anthropic's own
+ * `ant` tool. Tau uses the key it was given, or a sign-in the environment
+ * names: it must not bill or refresh another program's account unasked, and
+ * without a key it says "Not logged in" instead of failing over that
+ * program's files.
+ */
+class AnthropicClient extends Anthropic {
+  protected override _shouldResolveDefaultCredentials(): boolean {
+    return Boolean(process.env.ANTHROPIC_PROFILE || process.env.ANTHROPIC_FEDERATION_RULE_ID)
+  }
+}
+
 export async function getAnthropicClient({
   apiKey,
   maxRetries,
@@ -121,10 +135,25 @@ export async function getAnthropicClient({
   const remoteSessionId = process.env.CLAUDE_CODE_REMOTE_SESSION_ID
   const clientApp = process.env.CLAUDE_AGENT_SDK_CLIENT_APP
   const customHeaders = getCustomHeaders()
+  const configuredProvider = getAPIProvider()
+  const currentProvider = resolveEffectiveAPIProvider(configuredProvider, model)
   const defaultHeaders: { [key: string]: string } = {
-    'x-app': 'cli',
-    'User-Agent': getUserAgent(),
-    'X-Claude-Code-Session-Id': getSessionId(),
+    // The Claude API is called with the user's own key, as Tau itself. It
+    // reads the other names as Claude Code, whose version checks then apply.
+    ...(currentProvider === 'firstParty'
+      ? {
+          'User-Agent': getTauUserAgent(),
+          // Its own cache goes by the prompt alone. A gateway may keep a
+          // conversation, and so its cache, on one server by this ID.
+          ...(!isFirstPartyAnthropicBaseUrl() && {
+            'X-Claude-Code-Session-Id': getSessionId(),
+          }),
+        }
+      : {
+          'x-app': 'cli',
+          'User-Agent': getUserAgent(),
+          'X-Claude-Code-Session-Id': getSessionId(),
+        }),
     ...customHeaders,
     ...(containerId ? { 'x-claude-remote-container-id': containerId } : {}),
     ...(remoteSessionId
@@ -165,8 +194,6 @@ export async function getAnthropicClient({
   // Auto-correct provider when the model clearly belongs to another.
   // Prevents "openai API error 404: gemini-3.1-pro-low does not exist"
   // when the user picks a Gemini model while /provider is set to openai.
-  const configuredProvider = getAPIProvider()
-  const currentProvider = resolveEffectiveAPIProvider(configuredProvider, model)
   if (currentProvider !== configuredProvider) {
     logForDebugging(`[API:route] Auto-corrected provider ${configuredProvider} → ${currentProvider} for model ${model}`)
   }
@@ -419,7 +446,7 @@ export async function getAnthropicClient({
     ...(isDebugToStdErr() && { logger: createStderrLogger() }),
   }
 
-  return new Anthropic(clientConfig)
+  return new AnthropicClient(clientConfig)
 }
 
 async function configureApiKeyHeaders(

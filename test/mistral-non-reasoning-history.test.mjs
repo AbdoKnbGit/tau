@@ -48,7 +48,7 @@ const thinkingParts = body => body.messages
   .filter(part => part.type === 'thinking')
 
 test('a model the catalog lists as non-reasoning gets the conversation without its thinking', () => {
-  for (const model of ['mistral-large-2512', 'mistral-large-latest']) {
+  for (const model of ['mistral-large-2512']) {
     const body = send(model, conversation)
     assert.deepEqual(thinkingParts(body), [], model)
     assert.ok(body.messages.every(message => message.reasoning_content === undefined && message.reasoning === undefined), model)
@@ -63,7 +63,7 @@ test('a model the catalog lists as non-reasoning gets the conversation without i
 })
 
 test('reasoning models and models outside the catalog keep the thinking as before', () => {
-  for (const model of ['mistral-large-4', 'mistral-medium-3-5', 'magistral-medium-latest']) {
+  for (const model of ['mistral-large-4', 'mistral-large-latest', 'mistral-medium-3-5', 'magistral-medium-latest']) {
     const parts = thinkingParts(send(model, conversation))
     assert.deepEqual(parts.map(part => part.thinking[0].text), ['Inspect first.', 'Done thinking.'], model)
   }

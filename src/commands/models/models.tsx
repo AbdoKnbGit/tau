@@ -17,11 +17,11 @@ import {
   setActiveProvider,
 } from '../../utils/model/providers.js'
 import {
-  BROWSABLE_MODEL_PROVIDERS,
   filterProviderModels,
   getDefaultBrowsableProvider,
   getProviderBrowseLabel,
   isVoiceConversationProvider,
+  LISTED_MODEL_PROVIDERS,
   loadProviderModels,
   parseProviderModelQuery,
   resolveProviderModelSelection,
@@ -230,7 +230,7 @@ async function showSearchResults(
 function showHelp(
   onDone: (result?: string, options?: { display?: CommandResultDisplay }) => void,
 ) {
-  const providerList = BROWSABLE_MODEL_PROVIDERS.map(
+  const providerList = LISTED_MODEL_PROVIDERS.map(
     provider => `  ${chalk.bold(getProviderBrowseLabel(provider))}`,
   ).join('\n')
 

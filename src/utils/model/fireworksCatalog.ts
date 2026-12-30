@@ -39,8 +39,18 @@ export interface FireworksModelEntry {
 // model library lists them.
 export const FIREWORKS_MODELS: readonly FireworksModelEntry[] = [
   { id: FIREWORKS_AUTO_MODEL, name: 'Nexus Auto (FireRouter)', tags: ['tools'], contextWindow: 1_000_000, imageInput: true },
+  { id: 'hy4p1-flash', name: 'HY4.1 Flash', tags: ['tools', 'fast'] },
+  { id: 'deepseek-v4p1-flash-1214', name: 'DeepSeek V4.1 Flash 1214', tags: ['tools', 'fast'] },
+  { id: 'minimax-m4', name: 'MiniMax M4', tags: ['tools'] },
+  { id: 'glm-5p4', name: 'GLM 5.4', tags: ['tools'] },
+  { id: 'inkling-2-mini', name: 'Inkling 2 Mini', tags: ['tools', 'fast'] },
+  { id: 'inkling-2-small', name: 'Inkling 2 Small', tags: ['tools'] },
+  { id: 'qwen4-max', name: 'Qwen4 Max', tags: ['tools'] },
+  { id: 'hy4-flash', name: 'Hy4 Flash', tags: ['tools', 'fast'] },
+  { id: 'kimi-k3p1-pro', name: 'Kimi K3.1 Pro', tags: ['tools'] },
   { id: 'minimax-m3p1-flash', name: 'MiniMax M3.1 Flash', tags: ['tools', 'fast'] },
   { id: 'deepseek-v4p1-flash-1017', name: 'DeepSeek V4.1 Flash 1017', tags: ['tools', 'fast'] },
+  { id: 'muse-spark-open', name: 'Muse Spark Open', tags: ['tools'] },
   { id: 'ember-1', name: 'Ember-1', tags: ['tools'] },
   { id: 'deepseek-v4p1-flash', name: 'DeepSeek V4.1 Flash', tags: ['tools', 'fast'] },
   { id: 'glm-5p3', name: 'GLM 5.3', tags: ['tools'] },

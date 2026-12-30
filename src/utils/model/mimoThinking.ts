@@ -1,12 +1,12 @@
 /**
- * Xiaomi MiMo per-model reasoning-effort store.
+ * Xiaomi MiMo per-model thinking store.
  *
- * Every MiMo chat row exposes the same ladder — low / medium / high on
- * `reasoning_effort` — and MiMo's own default is medium, so unlike relays with
- * per-model ladders there is no "Default / send nothing" stop here: the level
- * always rides the wire.
+ * Every MiMo chat row has the same switch, thinking on or off, and thinks by
+ * default. There is no "Default / send nothing" stop: the choice always rides
+ * the wire.
  *
- * The pick persists to ~/.claude/mimo-thinking.json keyed by model id.
+ * The pick persists to ~/.claude/mimo-thinking.json keyed by model id. Levels
+ * saved by an older Tau (low, medium, high) are not read back.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -22,7 +22,7 @@ import {
 
 export type { MimoEffort }
 
-/** The effort stops a MiMo row cycles through in the picker. */
+/** The stops a MiMo row cycles through in the picker. */
 export function mimoEffortLevelsFor(_model: string): readonly MimoEffort[] {
   return MIMO_EFFORT_LEVELS
 }
@@ -89,9 +89,9 @@ export function clearMimoEffort(model: string): void {
 }
 
 /**
- * Whether the user has actually chosen a level for this model, as opposed to
- * sitting on MiMo's default. Lets the request path tell "the picker says
- * medium" apart from "nobody has expressed a preference", so an explicit pick
+ * Whether the user has actually chosen a setting for this model, as opposed
+ * to sitting on MiMo's default. Lets the request path tell "the picker says
+ * on" apart from "nobody has expressed a preference", so an explicit pick
  * outranks the caller's implicit thinking budget instead of being silently
  * overwritten by it.
  */
@@ -104,7 +104,7 @@ export function setMimoEffort(model: string, effort: MimoEffort): void {
   load()
   const key = model.trim().toLowerCase()
   if (!MIMO_EFFORT_LEVELS.includes(effort)) return
-  // Store every pick, medium included: choosing medium explicitly is a real
+  // Store every pick, "on" included: choosing it explicitly is a real
   // preference that must outrank the caller's thinking budget, so it cannot
   // be collapsed back into "unset".
   _cache[key] = effort
@@ -126,9 +126,12 @@ export function cycleMimoEffort(
   return next
 }
 
-/** The value to put on `reasoning_effort` for this model. */
-export function resolveMimoRequestEffort(model: string, fallback?: EffortFallback): MimoEffort {
-  return getMimoEffort(model, fallback)
+/** The `thinking` field to send for this model. */
+export function mimoThinkingField(
+  model: string,
+  fallback?: EffortFallback,
+): { type: 'enabled' | 'disabled' } {
+  return { type: getMimoEffort(model, fallback) === 'off' ? 'disabled' : 'enabled' }
 }
 
 /** Label rendered in the picker chip. */

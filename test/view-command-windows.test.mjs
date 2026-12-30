@@ -70,6 +70,16 @@ test('/statistics counts growth from the first reply, also when its first part h
   }
 })
 
+test('/statistics shows what the cache served where it has a price of its own', async () => {
+  const cached = reply('a1', 1_000)
+  Object.assign(cached.message.usage, { cache_read_input_tokens: 8_000, cache_creation_input_tokens: 1_000 })
+  const line = async provider => /view-fixture: (.*)/.exec(
+    await r.runWithForcedProvider({ provider }, () => statistics([question('q1'), cached])))[1]
+  const detailed = 'uncached 1,000 | read 8,000 | write 1,000 | total 10,000 | output 20 | cache 80%'
+  for (const provider of ['firstParty', 'together']) assert.equal(await line(provider), detailed)
+  for (const provider of ['bedrock', 'deepseek']) assert.equal(await line(provider), 'input 1,000 | output 20 | cache 80%')
+})
+
 test('the count that decides on compaction is untouched, and so are other providers', async () => {
   assert.equal(r.tokenCountWithEstimation(midReply), 20)
   assert.equal((await overview('antigravity', midReply)).context, 20)

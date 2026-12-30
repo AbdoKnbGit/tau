@@ -39,7 +39,7 @@ const LAZY = [['ollama', 'qwen3:8b'], ['lmstudio', 'qwen3-8b'], ['firstParty', '
 // Requests get every schema eagerly and no ToolSearch.
 const EAGER_PROVIDERS = [['openrouter', 'deepseek/deepseek-v4-flash'], ['opencode', 'kimi-k2.6'],
   ['opencodego', 'kimi-k2.6'], ['deepseek', 'deepseek-v4-flash'], ['mimo', 'mimo-v2.6-flash'],
-  ['alibaba', 'qwen3-coder-plus'], ['fireworks', 'accounts/fireworks/models/kimi-k3'], ['moonshot', 'kimi-k2.6'],
+  ['alibaba', 'qwen3-coder-plus'], ['fireworks', 'accounts/fireworks/models/kimi-k3'], ['together', 'zai-org/GLM-5.3'], ['moonshot', 'kimi-k2.6'],
   ['cloudflare', '@cf/qwen/qwen3-30b'], ['mistral', 'mistral-large-4'], ['lxd', 'gpt-5.4'], ['nim', 'qwen/qwen3-coder'],
   ['groq', 'llama-3.1-8b-instant'], ['antigravity', 'gemini-3.8-flash-medium'], ['openai', 'gpt-6-luna'],
   ['kiro', 'claude-sonnet-4.5'], ['kilocode', 'anthropic/claude-sonnet-4.5'], ['cline', 'anthropic/claude-sonnet-4.5'],

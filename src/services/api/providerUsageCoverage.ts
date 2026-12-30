@@ -18,6 +18,7 @@ export const PROVIDERS_WITH_USAGE_REPORTERS = [
   'vercel',
   'requesty',
   'fireworks',
+  'together',
   'deepseek',
   'mistral',
   'glm',

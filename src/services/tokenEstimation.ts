@@ -19,10 +19,13 @@ import {
   getDefaultSonnetModel,
   getScopedMainLoopModel,
   getSmallFastModel,
+  isClaude5Model,
   normalizeModelStringForAPI,
 } from '../utils/model/model.js'
 import { jsonStringify } from '../utils/slowOperations.js'
+import { refusesBudgetAndSampling } from '../utils/thinking.js'
 import { isToolReferenceBlock } from '../utils/toolSearch.js'
+import { withoutThinkingBlocks } from './api/boundThinking.js'
 import { getAPIMetadata, getExtraBodyParams } from './api/claude.js'
 import { getAnthropicClient } from './api/client.js'
 import { withTokenCountVCR } from './vcr.js'
@@ -53,6 +56,29 @@ function hasThinkingBlocks(
     }
   }
   return false
+}
+
+/**
+ * The messages of a count. A count sends no system prompt, and Claude 5 models
+ * refuse thinking without the one it was made under, so it is left out there.
+ */
+function messagesToCount(
+  model: string,
+  messages: Anthropic.Beta.Messages.BetaMessageParam[],
+): Anthropic.Beta.Messages.BetaMessageParam[] {
+  if (!isClaude5Model(model)) return messages
+  return messages.map(message =>
+    message.role === 'assistant' && Array.isArray(message.content)
+      ? { ...message, content: withoutThinkingBlocks(message.content) }
+      : message,
+  )
+}
+
+/** `thinking` for a count of messages that hold thinking blocks. */
+function thinkingToCount(model: string) {
+  return refusesBudgetAndSampling(model)
+    ? { type: 'adaptive' as const }
+    : { type: 'enabled' as const, budget_tokens: TOKEN_COUNT_THINKING_BUDGET }
 }
 
 /**
@@ -138,12 +164,13 @@ export async function countTokensWithAPI(
 }
 
 export async function countMessagesTokensWithAPI(
-  messages: Anthropic.Beta.Messages.BetaMessageParam[],
+  allMessages: Anthropic.Beta.Messages.BetaMessageParam[],
   tools: Anthropic.Beta.Messages.BetaToolUnion[],
 ): Promise<number | null> {
-  return withTokenCountVCR(messages, tools, async () => {
+  return withTokenCountVCR(allMessages, tools, async () => {
     try {
       const model = getScopedMainLoopModel()
+      const messages = messagesToCount(model, allMessages)
       const betas = getModelBetas(model)
       const containsThinking = hasThinkingBlocks(messages)
 
@@ -178,12 +205,7 @@ export async function countMessagesTokensWithAPI(
         tools,
         ...(filteredBetas.length > 0 && { betas: filteredBetas }),
         // Enable thinking if messages contain thinking blocks
-        ...(containsThinking && {
-          thinking: {
-            type: 'enabled',
-            budget_tokens: TOKEN_COUNT_THINKING_BUDGET,
-          },
-        }),
+        ...(containsThinking && { thinking: thinkingToCount(model) }),
       })
 
       if (typeof response.input_tokens !== 'number') {
@@ -281,11 +303,11 @@ export function roughTokenCountEstimationForFileType(
  * - Bedrock with thinking blocks: uses Sonnet (Haiku 3.5 doesn't support thinking)
  */
 export async function countTokensViaHaikuFallback(
-  messages: Anthropic.Beta.Messages.BetaMessageParam[],
+  allMessages: Anthropic.Beta.Messages.BetaMessageParam[],
   tools: Anthropic.Beta.Messages.BetaToolUnion[],
 ): Promise<number | null> {
   // Check if messages contain thinking blocks
-  const containsThinking = hasThinkingBlocks(messages)
+  const hasThinking = hasThinkingBlocks(allMessages)
 
   // If we're on Vertex and using global region, always use Sonnet since Haiku is not available there.
   const isVertexGlobalEndpoint =
@@ -293,10 +315,10 @@ export async function countTokensViaHaikuFallback(
     getVertexRegionForModel(getSmallFastModel()) === 'global'
   // If we're on Bedrock with thinking blocks, use Sonnet since Haiku 3.5 doesn't support thinking
   const isBedrockWithThinking =
-    isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) && containsThinking
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) && hasThinking
   // If we're on Vertex with thinking blocks, use Sonnet since Haiku 3.5 doesn't support thinking
   const isVertexWithThinking =
-    isEnvTruthy(process.env.CLAUDE_CODE_USE_VERTEX) && containsThinking
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_VERTEX) && hasThinking
   // Otherwise always use Haiku - Haiku 4.5 supports thinking blocks.
   // WARNING: if you change this to use a non-Haiku model, this request will fail in 1P unless it uses getCLISyspromptPrefix.
   // Note: We don't need Sonnet for tool_reference blocks because we strip them via
@@ -307,6 +329,8 @@ export async function countTokensViaHaikuFallback(
     isVertexGlobalEndpoint || isBedrockWithThinking || isVertexWithThinking
       ? getDefaultSonnetModel()
       : getSmallFastModel()
+  const messages = messagesToCount(model, allMessages)
+  const containsThinking = hasThinkingBlocks(messages)
   const anthropic = await getAnthropicClient({
     maxRetries: 1,
     model,
@@ -340,12 +364,7 @@ export async function countTokensViaHaikuFallback(
     metadata: getAPIMetadata(),
     ...getExtraBodyParams(),
     // Enable thinking if messages contain thinking blocks
-    ...(containsThinking && {
-      thinking: {
-        type: 'enabled',
-        budget_tokens: TOKEN_COUNT_THINKING_BUDGET,
-      },
-    }),
+    ...(containsThinking && { thinking: thinkingToCount(model) }),
   })
 
   const usage = response.usage
@@ -498,12 +517,7 @@ async function countTokensWithBedrock({
       max_tokens: containsThinking ? TOKEN_COUNT_MAX_TOKENS : 1,
       ...(tools.length > 0 && { tools }),
       ...(betas.length > 0 && { anthropic_beta: betas }),
-      ...(containsThinking && {
-        thinking: {
-          type: 'enabled',
-          budget_tokens: TOKEN_COUNT_THINKING_BUDGET,
-        },
-      }),
+      ...(containsThinking && { thinking: thinkingToCount(model) }),
     }
 
     const { CountTokensCommand } = await import(

@@ -72,7 +72,12 @@ export class ClaudeLane implements Lane {
     // catalog surfaces. Flip to a live /v1/models call when Anthropic
     // makes that available on the Messages API.
     return [
+      { id: 'claude-opus-5-6',        name: 'Claude Opus 5.6' },
+      { id: 'claude-sonnet-5-6',      name: 'Claude Sonnet 5.6' },
+      { id: 'claude-haiku-5-5',       name: 'Claude Haiku 5.5 (fast)' },
+      { id: 'claude-fable-5-2',       name: 'Claude Fable 5.2' },
       { id: 'claude-opus-5-5',        name: 'Claude Opus 5.5' },
+      { id: 'claude-sonnet-5-5',      name: 'Claude Sonnet 5.5' },
       { id: 'claude-opus-5',          name: 'Claude Opus 5' },
       { id: 'claude-opus-4-8',        name: 'Claude Opus 4.8' },
       { id: 'claude-sonnet-5',        name: 'Claude Sonnet 5' },
@@ -89,10 +94,10 @@ export class ClaudeLane implements Lane {
   }
 
   smallFastModel(): string {
-    // Haiku 4.5 is the canonical cheap+fast Claude for session titles,
-    // tool-use summaries, commit-message drafts. Matches configs.ts's
-    // firstParty default.
-    return 'claude-haiku-4-5-20251001'
+    // Haiku 5.5 is the canonical cheap+fast Claude for session titles,
+    // tool-use summaries, commit-message drafts. Matches the firstParty
+    // default (getDefaultHaikuModel).
+    return 'claude-haiku-5-5'
   }
 
   isHealthy(): boolean {

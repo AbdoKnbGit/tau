@@ -60,8 +60,8 @@ function main(): void {
   })
 
   // ── smallFastModel ──────────────────────────────────────────────
-  test('smallFastModel is claude-haiku-4-5-20251001', () => {
-    assert(claudeLane.smallFastModel?.() === 'claude-haiku-4-5-20251001',
+  test('smallFastModel is claude-haiku-5-5', () => {
+    assert(claudeLane.smallFastModel?.() === 'claude-haiku-5-5',
       `got ${claudeLane.smallFastModel?.()}`)
   })
 

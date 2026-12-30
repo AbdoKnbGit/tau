@@ -5,7 +5,7 @@ import { freezeSessionVolatileText, volatileFreezeKey } from '../shared/volatile
 export function buildDirectHistory(
   messages: ProviderMessage[],
   system: string,
-  provider: 'glm' | 'moonshot' | 'minimax',
+  provider: 'glm' | 'moonshot' | 'minimax' | 'together',
   model: string,
   sessionId: string | undefined,
   convert: (messages: ProviderMessage[]) => OpenAIChatMessage[],

@@ -77,9 +77,9 @@ const OPENCODE_GO_BASE_URL = process.env.OPENCODE_GO_BASE_URL
 // via OPENCODE_GO_MODEL_*). Used only for subagent/tier resolution — the live
 // roster is fetched from /zen/go/v1/models.
 const GO_DEFAULT_MODELS = {
-  opus:   process.env.OPENCODE_GO_MODEL_OPUS   ?? 'glm-5.1',
-  sonnet: process.env.OPENCODE_GO_MODEL_SONNET ?? 'kimi-k2.6',
-  haiku:  process.env.OPENCODE_GO_MODEL_HAIKU  ?? 'deepseek-v4-flash',
+  opus:   process.env.OPENCODE_GO_MODEL_OPUS   ?? 'kimi-k3.1-pro',
+  sonnet: process.env.OPENCODE_GO_MODEL_SONNET ?? 'glm-5.4',
+  haiku:  process.env.OPENCODE_GO_MODEL_HAIKU  ?? 'deepseek-v4.1-flash',
 }
 
 const MIMO_BASE_URL = process.env.MIMO_BASE_URL
@@ -96,6 +96,9 @@ const META_BASE_URL = process.env.META_BASE_URL?.trim() || 'https://api.meta.ai/
 
 const FIREWORKS_BASE_URL = process.env.FIREWORKS_BASE_URL
   ?? 'https://api.fireworks.ai/inference/v1'
+
+const TOGETHER_BASE_URL = process.env.TOGETHER_BASE_URL
+  ?? 'https://api.together.ai/v1'
 
 const COMMANDCODE_BASE_URL = normalizeCommandCodeBaseUrl(
   process.env.COMMANDCODE_BASE_URL
@@ -134,14 +137,10 @@ export interface ProviderModelConfig {
 }
 
 const AGENTROUTER_MODEL_IDS = new Set([
-  'claude-haiku-4-5-20251001',
-  'claude-opus-4-6',
-  'glm-4.5',
-  'glm-4.6',
-  'glm-5.1',
-  'deepseek-r1-0528',
-  'deepseek-v3.1',
-  'deepseek-v3.2',
+  'deepseek-v4.1-flash',
+  'gemini-4-carbon',
+  'gemini-4-neon',
+  'gpt-6.3-astra',
 ])
 
 export function isAgentRouterModelId(model: string): boolean {
@@ -420,11 +419,9 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     },
   },
 
-  // AgentRouter — independent OpenRouter-style gateway. Curated catalog
-  // of 8 models (claude-haiku-4-5-20251001, claude-opus-4-6, glm-4.5/4.6/5.1,
-  // deepseek-r1-0528 / -v3.1 / -v3.2). The default pro sonnet/haiku slots use
-  // Claude Haiku because it is the cheapest Claude Code-compatible target and
-  // preserves Anthropic prompt-cache usage through AgentRouter.
+  // AgentRouter — independent OpenRouter-style gateway. Of the models it
+  // serves (agentrouter.org/pricing, 2026-12-29) only DeepSeek V4.1 Flash is
+  // open to the default key group, so every tier starts there.
   agentrouter: {
     displayName: 'AgentRouter',
     baseUrl: 'https://agentrouter.org/v1',
@@ -435,19 +432,19 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     defaultTier: 'pro',
     tiers: {
       free: {
-        opus:   process.env.AR_MODEL_OPUS   ?? 'glm-4.6',
-        sonnet: process.env.AR_MODEL_SONNET ?? 'glm-4.6',
-        haiku:  process.env.AR_MODEL_HAIKU  ?? 'glm-4.5',
+        opus:   process.env.AR_MODEL_OPUS   ?? 'deepseek-v4.1-flash',
+        sonnet: process.env.AR_MODEL_SONNET ?? 'deepseek-v4.1-flash',
+        haiku:  process.env.AR_MODEL_HAIKU  ?? 'deepseek-v4.1-flash',
       },
       pro: {
-        opus:   process.env.AR_MODEL_OPUS   ?? 'claude-opus-4-6',
-        sonnet: process.env.AR_MODEL_SONNET ?? 'claude-haiku-4-5-20251001',
-        haiku:  process.env.AR_MODEL_HAIKU  ?? 'claude-haiku-4-5-20251001',
+        opus:   process.env.AR_MODEL_OPUS   ?? 'deepseek-v4.1-flash',
+        sonnet: process.env.AR_MODEL_SONNET ?? 'deepseek-v4.1-flash',
+        haiku:  process.env.AR_MODEL_HAIKU  ?? 'deepseek-v4.1-flash',
       },
       plus: {
-        opus:   process.env.AR_MODEL_OPUS   ?? 'claude-opus-4-6',
-        sonnet: process.env.AR_MODEL_SONNET ?? 'claude-opus-4-6',
-        haiku:  process.env.AR_MODEL_HAIKU  ?? 'claude-haiku-4-5-20251001',
+        opus:   process.env.AR_MODEL_OPUS   ?? 'deepseek-v4.1-flash',
+        sonnet: process.env.AR_MODEL_SONNET ?? 'deepseek-v4.1-flash',
+        haiku:  process.env.AR_MODEL_HAIKU  ?? 'deepseek-v4.1-flash',
       },
     },
   },
@@ -592,17 +589,17 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
       free: {
         opus:   process.env.CLINE_PASS_MODEL_OPUS_FREE   ?? 'cline-pass/qwen3.7-max',
         sonnet: process.env.CLINE_PASS_MODEL_SONNET_FREE ?? 'cline-pass/qwen3.7-plus',
-        haiku:  process.env.CLINE_PASS_MODEL_HAIKU_FREE  ?? 'cline-pass/deepseek-v4-flash',
+        haiku:  process.env.CLINE_PASS_MODEL_HAIKU_FREE  ?? 'cline-pass/deepseek-v4.1-flash',
       },
       pro: {
         opus:   process.env.CLINE_PASS_MODEL_OPUS   ?? 'cline-pass/qwen3.7-max',
         sonnet: process.env.CLINE_PASS_MODEL_SONNET ?? 'cline-pass/qwen3.7-plus',
-        haiku:  process.env.CLINE_PASS_MODEL_HAIKU  ?? 'cline-pass/deepseek-v4-flash',
+        haiku:  process.env.CLINE_PASS_MODEL_HAIKU  ?? 'cline-pass/deepseek-v4.1-flash',
       },
       plus: {
         opus:   process.env.CLINE_PASS_MODEL_OPUS   ?? 'cline-pass/qwen3.7-max',
         sonnet: process.env.CLINE_PASS_MODEL_SONNET ?? 'cline-pass/qwen3.7-plus',
-        haiku:  process.env.CLINE_PASS_MODEL_HAIKU  ?? 'cline-pass/deepseek-v4-flash',
+        haiku:  process.env.CLINE_PASS_MODEL_HAIKU  ?? 'cline-pass/deepseek-v4.1-flash',
       },
     },
   },
@@ -639,10 +636,41 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     },
   },
 
+  // Together AI. The defaults are models Together runs itself (its table
+  // states their quantization): one it passes on to another company answers
+  // 403 until the organization allows that (docs: passthrough models).
+  together: {
+    displayName: 'Together AI',
+    baseUrl: TOGETHER_BASE_URL,
+    authType: 'bearer',
+    apiKeyEnv: 'TOGETHER_API_KEY',
+    supportsStreaming: true,
+    supportsToolCalling: true,
+    defaultTier: 'pro',
+    tiers: {
+      free: {
+        opus:   process.env.TOGETHER_MODEL_OPUS_FREE   ?? 'zai-org/GLM-5.3',
+        sonnet: process.env.TOGETHER_MODEL_SONNET_FREE ?? 'zai-org/GLM-5.3-Flash',
+        haiku:  process.env.TOGETHER_MODEL_HAIKU_FREE  ?? 'zai-org/GLM-5.3-Flash',
+      },
+      pro: {
+        opus:   process.env.TOGETHER_MODEL_OPUS   ?? 'moonshotai/Kimi-K3.1-Pro',
+        sonnet: process.env.TOGETHER_MODEL_SONNET ?? 'zai-org/GLM-5.3',
+        haiku:  process.env.TOGETHER_MODEL_HAIKU  ?? 'zai-org/GLM-5.3-Flash',
+      },
+      plus: {
+        opus:   process.env.TOGETHER_MODEL_OPUS   ?? 'moonshotai/Kimi-K3.1-Pro',
+        sonnet: process.env.TOGETHER_MODEL_SONNET ?? 'zai-org/GLM-5.3',
+        haiku:  process.env.TOGETHER_MODEL_HAIKU  ?? 'zai-org/GLM-5.3-Flash',
+      },
+    },
+  },
+
   // LXD API (api.lxds.org). Xen is the credit unit: the free plan grants 5/day,
-  // the $10 developer plan 120/day. gpt-oss-120b is by far the cheapest capable
-  // row (10 / 54 Xen per 1M) so it anchors the haiku tier and the free tier;
-  // deepseek-v4-pro-0813 is the strongest reasoning row for opus.
+  // the $10 developer plan 120/day. Every newer row needs an LXD package
+  // (`package_only` on the dashboard's /public/models, 2026-12-29), so a
+  // session with no model picked starts on glm-4.7-flash, which any key can
+  // call; opus and the plus tier name package rows.
   lxd: {
     displayName: 'LXD API',
     baseUrl: LXD_BASE_URL,
@@ -653,20 +681,19 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     defaultTier: 'pro',
     tiers: {
       free: {
-        // Event rows bill 0 Xen while their event runs.
-        opus:   process.env.LXD_MODEL_OPUS_FREE   ?? 'deepseek-v4-pro-0813',
-        sonnet: process.env.LXD_MODEL_SONNET_FREE ?? 'gpt-oss-120b',
-        haiku:  process.env.LXD_MODEL_HAIKU_FREE  ?? 'gpt-oss-120b',
+        opus:   process.env.LXD_MODEL_OPUS_FREE   ?? 'glm-4.7-flash',
+        sonnet: process.env.LXD_MODEL_SONNET_FREE ?? 'glm-4.7-flash',
+        haiku:  process.env.LXD_MODEL_HAIKU_FREE  ?? 'glm-4.7-flash',
       },
       pro: {
-        opus:   process.env.LXD_MODEL_OPUS   ?? 'deepseek-v4-pro-0813',
-        sonnet: process.env.LXD_MODEL_SONNET ?? 'deepseek-v4-flash-0731',
-        haiku:  process.env.LXD_MODEL_HAIKU  ?? 'gpt-oss-120b',
+        opus:   process.env.LXD_MODEL_OPUS   ?? 'glm-5.4',
+        sonnet: process.env.LXD_MODEL_SONNET ?? 'glm-4.7-flash',
+        haiku:  process.env.LXD_MODEL_HAIKU  ?? 'glm-4.7-flash',
       },
       plus: {
-        opus:   process.env.LXD_MODEL_OPUS   ?? 'deepseek-v4-pro-0813',
-        sonnet: process.env.LXD_MODEL_SONNET ?? 'deepseek-v4-flash-0731',
-        haiku:  process.env.LXD_MODEL_HAIKU  ?? 'gpt-oss-120b',
+        opus:   process.env.LXD_MODEL_OPUS   ?? 'glm-5.4',
+        sonnet: process.env.LXD_MODEL_SONNET ?? 'deepseek-v4.1-flash-1214',
+        haiku:  process.env.LXD_MODEL_HAIKU  ?? 'glm-4.7-flash',
       },
     },
   },
@@ -683,28 +710,28 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     defaultTier: 'pro',
     tiers: {
       free: {
-        opus:   process.env.MIMO_MODEL_OPUS_FREE   ?? 'mimo-v2.5-pro',
-        sonnet: process.env.MIMO_MODEL_SONNET_FREE ?? 'mimo-v2.5',
-        haiku:  process.env.MIMO_MODEL_HAIKU_FREE  ?? 'mimo-v2.5',
+        opus:   process.env.MIMO_MODEL_OPUS_FREE   ?? 'mimo-v2.6-pro',
+        sonnet: process.env.MIMO_MODEL_SONNET_FREE ?? 'mimo-v2.6-flash',
+        haiku:  process.env.MIMO_MODEL_HAIKU_FREE  ?? 'mimo-v2.6-flash',
       },
       pro: {
-        opus:   process.env.MIMO_MODEL_OPUS   ?? 'mimo-v2.5-pro',
-        sonnet: process.env.MIMO_MODEL_SONNET ?? 'mimo-v2.5',
-        haiku:  process.env.MIMO_MODEL_HAIKU  ?? 'mimo-v2.5',
+        opus:   process.env.MIMO_MODEL_OPUS   ?? 'mimo-v2.6-pro',
+        sonnet: process.env.MIMO_MODEL_SONNET ?? 'mimo-v2.6-flash',
+        haiku:  process.env.MIMO_MODEL_HAIKU  ?? 'mimo-v2.6-flash',
       },
       plus: {
-        opus:   process.env.MIMO_MODEL_OPUS   ?? 'mimo-v2.5-pro',
-        sonnet: process.env.MIMO_MODEL_SONNET ?? 'mimo-v2.5',
-        haiku:  process.env.MIMO_MODEL_HAIKU  ?? 'mimo-v2.5',
+        opus:   process.env.MIMO_MODEL_OPUS   ?? 'mimo-v2.6-pro',
+        sonnet: process.env.MIMO_MODEL_SONNET ?? 'mimo-v2.6-flash',
+        haiku:  process.env.MIMO_MODEL_HAIKU  ?? 'mimo-v2.6-flash',
       },
     },
   },
 
   // Alibaba Cloud Model Studio (DashScope), pay-as-you-go. Every tier points
   // at the same rows because there is no free or subscription tier on this
-  // surface: qwen3.8-max is the flagship, qwen3.8-flash the balanced row, and
-  // qwen-flash the cheapest thing Model Studio publishes. The picker's live
-  // catalogue is what a person browses; these only resolve subagent tiers.
+  // surface: qwen4-max is the flagship and qwen3.8-flash the low-price row
+  // for everyday work. The picker's live catalogue is what a person browses;
+  // these only resolve defaults.
   alibaba: {
     displayName: 'Alibaba Model Studio',
     baseUrl: ALIBABA_BASE_URL,
@@ -717,17 +744,17 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
       free: {
         opus:   process.env.ALIBABA_MODEL_OPUS_FREE   ?? 'qwen3.8-flash',
         sonnet: process.env.ALIBABA_MODEL_SONNET_FREE ?? 'qwen3.8-flash',
-        haiku:  process.env.ALIBABA_MODEL_HAIKU_FREE  ?? 'qwen-flash',
+        haiku:  process.env.ALIBABA_MODEL_HAIKU_FREE  ?? 'qwen3.8-flash',
       },
       pro: {
-        opus:   process.env.ALIBABA_MODEL_OPUS   ?? 'qwen3.8-max',
+        opus:   process.env.ALIBABA_MODEL_OPUS   ?? 'qwen4-max',
         sonnet: process.env.ALIBABA_MODEL_SONNET ?? 'qwen3.8-flash',
-        haiku:  process.env.ALIBABA_MODEL_HAIKU  ?? 'qwen-flash',
+        haiku:  process.env.ALIBABA_MODEL_HAIKU  ?? 'qwen3.8-flash',
       },
       plus: {
-        opus:   process.env.ALIBABA_MODEL_OPUS   ?? 'qwen3.8-max',
+        opus:   process.env.ALIBABA_MODEL_OPUS   ?? 'qwen4-max',
         sonnet: process.env.ALIBABA_MODEL_SONNET ?? 'qwen3.8-flash',
-        haiku:  process.env.ALIBABA_MODEL_HAIKU  ?? 'qwen-flash',
+        haiku:  process.env.ALIBABA_MODEL_HAIKU  ?? 'qwen3.8-flash',
       },
     },
   },
@@ -946,19 +973,19 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     defaultTier: 'pro',
     tiers: {
       free: {
-        opus:   'kimi-k2.6',
-        sonnet: 'kimi-k2.6',
-        haiku:  'kimi-k2.7-code-highspeed',
+        opus:   'kimi-k3.1-pro',
+        sonnet: 'kimi-k3.1-pro',
+        haiku:  'kimi-k3.2-flash',
       },
       pro: {
-        opus:   process.env.MOONSHOT_MODEL_OPUS   ?? 'kimi-k2.6',
-        sonnet: process.env.MOONSHOT_MODEL_SONNET ?? 'kimi-k2.6',
-        haiku:  process.env.MOONSHOT_MODEL_HAIKU  ?? 'kimi-k2.7-code-highspeed',
+        opus:   process.env.MOONSHOT_MODEL_OPUS   ?? 'kimi-k3.1-pro',
+        sonnet: process.env.MOONSHOT_MODEL_SONNET ?? 'kimi-k3.1-pro',
+        haiku:  process.env.MOONSHOT_MODEL_HAIKU  ?? 'kimi-k3.2-flash',
       },
       plus: {
-        opus:   process.env.MOONSHOT_MODEL_OPUS   ?? 'kimi-k2.6',
-        sonnet: process.env.MOONSHOT_MODEL_SONNET ?? 'kimi-k2.6',
-        haiku:  process.env.MOONSHOT_MODEL_HAIKU  ?? 'kimi-k2.7-code-highspeed',
+        opus:   process.env.MOONSHOT_MODEL_OPUS   ?? 'kimi-k3.1-pro',
+        sonnet: process.env.MOONSHOT_MODEL_SONNET ?? 'kimi-k3.1-pro',
+        haiku:  process.env.MOONSHOT_MODEL_HAIKU  ?? 'kimi-k3.2-flash',
       },
     },
   },
@@ -973,19 +1000,19 @@ export const PROVIDER_CONFIGS: Record<string, ProviderModelConfig> = {
     defaultTier: 'pro',
     tiers: {
       free: {
-        opus:   'MiniMax-M2.7',
-        sonnet: 'MiniMax-M2.7',
-        haiku:  'MiniMax-M2.7-highspeed',
+        opus:   'MiniMax-M4',
+        sonnet: 'MiniMax-M4',
+        haiku:  'MiniMax-M3.1-Flash',
       },
       pro: {
-        opus:   process.env.MINIMAX_MODEL_OPUS   ?? 'MiniMax-M2.7',
-        sonnet: process.env.MINIMAX_MODEL_SONNET ?? 'MiniMax-M2.7',
-        haiku:  process.env.MINIMAX_MODEL_HAIKU  ?? 'MiniMax-M2.7-highspeed',
+        opus:   process.env.MINIMAX_MODEL_OPUS   ?? 'MiniMax-M4',
+        sonnet: process.env.MINIMAX_MODEL_SONNET ?? 'MiniMax-M4',
+        haiku:  process.env.MINIMAX_MODEL_HAIKU  ?? 'MiniMax-M3.1-Flash',
       },
       plus: {
-        opus:   process.env.MINIMAX_MODEL_OPUS   ?? 'MiniMax-M2.7',
-        sonnet: process.env.MINIMAX_MODEL_SONNET ?? 'MiniMax-M2.7',
-        haiku:  process.env.MINIMAX_MODEL_HAIKU  ?? 'MiniMax-M2.7-highspeed',
+        opus:   process.env.MINIMAX_MODEL_OPUS   ?? 'MiniMax-M4',
+        sonnet: process.env.MINIMAX_MODEL_SONNET ?? 'MiniMax-M4',
+        haiku:  process.env.MINIMAX_MODEL_HAIKU  ?? 'MiniMax-M3.1-Flash',
       },
     },
   },
@@ -1255,6 +1282,64 @@ export const CLAUDE_OPUS_5_5_CONFIG = {
   foundry: 'claude-opus-5-5',
 } as const satisfies ModelConfig
 
+// Tau calls Bedrock through bedrock-runtime, which serves these as global
+// inference profiles.
+export const CLAUDE_OPUS_5_6_CONFIG = {
+  firstParty: 'claude-opus-5-6',
+  bedrock: 'global.anthropic.claude-opus-5-6',
+  vertex: 'claude-opus-5-6',
+  foundry: 'claude-opus-5-6',
+} as const satisfies ModelConfig
+
+export const CLAUDE_SONNET_5_CONFIG = {
+  firstParty: 'claude-sonnet-5',
+  bedrock: 'global.anthropic.claude-sonnet-5',
+  vertex: 'claude-sonnet-5',
+  foundry: 'claude-sonnet-5',
+} as const satisfies ModelConfig
+
+export const CLAUDE_SONNET_5_5_CONFIG = {
+  firstParty: 'claude-sonnet-5-5',
+  bedrock: 'global.anthropic.claude-sonnet-5-5',
+  vertex: 'claude-sonnet-5-5',
+  foundry: 'claude-sonnet-5-5',
+} as const satisfies ModelConfig
+
+export const CLAUDE_SONNET_5_6_CONFIG = {
+  firstParty: 'claude-sonnet-5-6',
+  bedrock: 'global.anthropic.claude-sonnet-5-6',
+  vertex: 'claude-sonnet-5-6',
+  foundry: 'claude-sonnet-5-6',
+} as const satisfies ModelConfig
+
+export const CLAUDE_HAIKU_5_5_CONFIG = {
+  firstParty: 'claude-haiku-5-5',
+  bedrock: 'global.anthropic.claude-haiku-5-5',
+  vertex: 'claude-haiku-5-5',
+  foundry: 'claude-haiku-5-5',
+} as const satisfies ModelConfig
+
+export const CLAUDE_FABLE_5_CONFIG = {
+  firstParty: 'claude-fable-5',
+  bedrock: 'global.anthropic.claude-fable-5',
+  vertex: 'claude-fable-5',
+  foundry: 'claude-fable-5',
+} as const satisfies ModelConfig
+
+export const CLAUDE_FABLE_5_1_CONFIG = {
+  firstParty: 'claude-fable-5-1',
+  bedrock: 'global.anthropic.claude-fable-5-1',
+  vertex: 'claude-fable-5-1',
+  foundry: 'claude-fable-5-1',
+} as const satisfies ModelConfig
+
+export const CLAUDE_FABLE_5_2_CONFIG = {
+  firstParty: 'claude-fable-5-2',
+  bedrock: 'global.anthropic.claude-fable-5-2',
+  vertex: 'claude-fable-5-2',
+  foundry: 'claude-fable-5-2',
+} as const satisfies ModelConfig
+
 export const CLAUDE_SONNET_4_6_CONFIG = {
   firstParty: 'claude-sonnet-4-6',
   bedrock: 'us.anthropic.claude-sonnet-4-6',
@@ -1279,6 +1364,14 @@ export const ALL_MODEL_CONFIGS = {
   opus48: CLAUDE_OPUS_4_8_CONFIG,
   opus5: CLAUDE_OPUS_5_CONFIG,
   opus55: CLAUDE_OPUS_5_5_CONFIG,
+  opus56: CLAUDE_OPUS_5_6_CONFIG,
+  sonnet5: CLAUDE_SONNET_5_CONFIG,
+  sonnet55: CLAUDE_SONNET_5_5_CONFIG,
+  sonnet56: CLAUDE_SONNET_5_6_CONFIG,
+  haiku55: CLAUDE_HAIKU_5_5_CONFIG,
+  fable5: CLAUDE_FABLE_5_CONFIG,
+  fable51: CLAUDE_FABLE_5_1_CONFIG,
+  fable52: CLAUDE_FABLE_5_2_CONFIG,
 } as const satisfies Record<string, ModelConfig>
 
 export type ModelKey = keyof typeof ALL_MODEL_CONFIGS

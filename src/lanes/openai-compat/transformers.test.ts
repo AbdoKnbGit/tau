@@ -208,7 +208,7 @@ async function main(): Promise<void> {
   // ── Registry invariants ─────────────────────────────────────────
   const ids: Array<Transformer['id']> = [
     'deepseek', 'glm', 'groq', 'mistral', 'nim', 'ollama', 'openrouter',
-    'agentrouter', 'opencode', 'opencodego', 'cloudflare', 'generic',
+    'agentrouter', 'opencode', 'opencodego', 'together', 'cloudflare', 'generic',
   ]
   for (const id of ids) {
     test(`registry has ${id}`, () => {
@@ -282,6 +282,30 @@ async function main(): Promise<void> {
       TRANSFORMERS.opencodego.transformRequest(def, mkCtx('glm-5.2', false))
       assert(def.reasoning_effort === undefined, `default reasoning_effort=${def.reasoning_effort}`)
       assert(def.thinking === undefined, `default thinking=${JSON.stringify(def.thinking)}`)
+    })
+  })
+
+  test('without models.dev data, the later Go GLM rows take reasoning_effort too', () => {
+    withTempOpencodeThinkingStore(() => {
+      const shaped = (effort?: string) => {
+        if (effort) setOpencodeEffort('glm-5.4', effort as any, 'opencodego')
+        const body = mkBody('glm-5.4') as OpenAIChatRequest & Record<string, any>
+        TRANSFORMERS.opencodego.transformRequest(body, mkCtx('glm-5.4', false))
+        return body
+      }
+      assert(opencodeEffortLevelsFor('glm-5.4', 'opencodego').join(',') === 'default,low,high,max', 'Go ladder')
+      assert(opencodeEffortLevelsFor('glm-5.4', 'opencode').join(',') === 'default,low,medium,high', 'Zen keeps its own')
+      const def = shaped()
+      assert(def.thinking === undefined && def.reasoning_effort === undefined, 'default sends neither')
+      for (const effort of ['low', 'high', 'max']) {
+        const body = shaped(effort)
+        assert(body.thinking === undefined, `${effort} thinking=${JSON.stringify(body.thinking)}`)
+        assert(body.reasoning_effort === effort, `${effort} reasoning_effort=${body.reasoning_effort}`)
+      }
+      for (const model of ['glm-5.4', 'kimi-k3.1-pro', 'deepseek-v4.1-flash']) {
+        assert(opencodeReplaysReasoningContent('opencodego', model), `${model} replays its thinking`)
+      }
+      assert(!opencodeReplaysReasoningContent('opencode', 'kimi-k3.1-pro'), 'Zen is unchanged')
     })
   })
 
@@ -419,10 +443,10 @@ async function main(): Promise<void> {
     assert(deepseek.usage !== undefined, 'rows without the restriction keep the flag')
   })
 
-  test('OpenCode Go small-fast routes qwen/deepseek to deepseek-v4-flash', () => {
-    assert(TRANSFORMERS.opencodego.smallFastModel!('qwen3.7-max') === 'deepseek-v4-flash',
+  test('OpenCode Go small-fast routes qwen/deepseek to deepseek-v4.1-flash', () => {
+    assert(TRANSFORMERS.opencodego.smallFastModel!('qwen3.7-max') === 'deepseek-v4.1-flash',
       'qwen main model must not fall back to the no-cache qwen3.5-plus row')
-    assert(TRANSFORMERS.opencodego.smallFastModel!('deepseek-v4-pro') === 'deepseek-v4-flash',
+    assert(TRANSFORMERS.opencodego.smallFastModel!('deepseek-v4-pro') === 'deepseek-v4.1-flash',
       'deepseek family must use the flash row instead of reusing the main model')
     assert(TRANSFORMERS.opencodego.smallFastModel!('glm-5.1') === 'glm-5',
       'non-overridden families must keep Zen mapping')
@@ -1338,21 +1362,16 @@ async function main(): Promise<void> {
   })
 
   // ── AgentRouter ─────────────────────────────────────────────────
-  test('agentrouter advertises its 8 catalog models', () => {
+  test('agentrouter advertises its 4 catalog models', () => {
     const ids = (TRANSFORMERS.agentrouter.staticCatalog?.() ?? []).map(m => m.id)
-    const expected = [
-      'claude-haiku-4-5-20251001',
-      'claude-opus-4-6',
-      'glm-4.5',
-      'glm-4.6',
-      'glm-5.1',
-      'deepseek-r1-0528',
-      'deepseek-v3.1',
-      'deepseek-v3.2',
-    ]
-    for (const id of expected) {
-      assert(ids.includes(id), `agentrouter catalog missing ${id}`)
-    }
+    assert(ids.join(',') === 'deepseek-v4.1-flash,gemini-4-carbon,gemini-4-neon,gpt-6.3-astra',
+      `agentrouter catalog: ${ids.join(',')}`)
+  })
+  test('vercel hides the batch rows, which refuse a chat request', () => {
+    const kept = TRANSFORMERS.vercel.filterModelCatalog!([
+      { id: 'zai/glm-5.4' }, { id: 'zai/glm-5.4-batch' }, { id: 'openai/gpt-6-luna-batch' }, { id: 'acme/batch-coder' },
+    ]).map(m => m.id)
+    assert(kept.join(',') === 'zai/glm-5.4,acme/batch-coder', `vercel rows: ${kept.join(',')}`)
   })
   test('agentrouter cache-control mode is last-only for Claude models', () => {
     assert(

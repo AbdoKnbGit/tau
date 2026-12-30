@@ -37,8 +37,13 @@ beforeEach(() => {
 test('curated models, exact limits, modalities and offline prices agree', () => {
   expect(mistralTransformer.smallFastModel('mistral-large-4')).toBe('mistral-large-2512')
   const expected = [
-    ['mistral-large-4', 1_048_576, 262_144, true, [0.68, 2.09, 0.07]],
+    ['mistral-large-4', 1_048_576, 262_144, true, [0.7, 2.1, 0.07]],
+    ['mistral-5-flash', 1_048_576, 256_000, true, [0.21, 0.6, 0.025]],
+    ['mistral-5-nano', 1_048_576, 256_000, true, [0.105, 0.3, 0.0125]],
+    ['zai-glm-5-4', 1_048_576, 128_000, true, [1.4, 4.4, 0.18]],
     ['zai-glm-5-3', 1_048_576, 131_072, false, [1.4, 4.4, 0.14]],
+    ['zai-glm-5-3-flash', 1_048_576, 131_072, true, [0.15, 0.5, 0.03]],
+    ['deepseek-v4-1-flash-1017', 1_048_576, 128_000, true, [0.3, 1.2, 0.007]],
     ['mistral-medium-3-5', 262_144, 262_144, true, [1.5, 7.5, 0.15]],
     ['mistral-large-2512', 262_144, 262_144, true, [0.5, 1.5, 0.05]],
   ] as const
@@ -54,6 +59,8 @@ test('curated models, exact limits, modalities and offline prices agree', () => 
     }
   }
   expect(lookupCatalogPrice('glm', 'zai-glm-5-3')).toBeNull()
+  // The alias moved from Large 3 to Large 4.
+  expect(getMistralModelMeta('mistral-large-latest')?.id).toBe('mistral-large-4')
 })
 
 test('fresh model prices replace the offline sale price, including native aliases', () => {
@@ -81,13 +88,14 @@ test('live availability is authoritative; offline fallback stays curated', async
   globalThis.fetch = (async () => Response.json({ data: [
     { id: 'mistral-large-4', max_context_length: 1_048_576 },
     { id: 'zai-glm-5-3' },
+    { id: 'mistral-5-flash', max_context_length: 1_048_576 },
     { id: 'mistral-medium-latest', status: 'retired' },
     { id: 'mistral-large-2512', capabilities: { function_calling: false } },
     { id: 'codestral-latest', max_context_length: 256_000 },
     { id: 'devstral-latest' },
   ] })) as unknown as typeof fetch
   expect((await lane.listModels('mistral')).map(m => [m.id, m.contextWindow])).toEqual([
-    ['mistral-large-4', 1_048_576], ['zai-glm-5-3', 1_048_576],
+    ['mistral-large-4', 1_048_576], ['mistral-5-flash', 1_048_576], ['zai-glm-5-3', 1_048_576],
   ])
   globalThis.fetch = (async () => Response.json({ data: [{ id: 'mistral-small-latest' }] })) as unknown as typeof fetch
   expect(await lane.listModels('mistral')).toEqual([])
@@ -102,9 +110,14 @@ function shape(model: string, messages: OpenAIChatRequest['messages'] = [{ role:
 
 test('picker cycles and persists only the model-specific effort values used on the wire', () => {
   for (const [id, efforts] of [
-    ['mistral-large-4', ['none', 'high']],
+    ['mistral-large-4', ['low', 'medium', 'high']],
+    ['mistral-5-flash', ['low', 'high', 'max']],
+    ['mistral-5-nano', ['low', 'high', 'max']],
     ['mistral-medium-3-5', ['none', 'high']],
+    ['zai-glm-5-4', ['low', 'high', 'max']],
     ['zai-glm-5-3', ['low', 'high', 'max']],
+    ['zai-glm-5-3-flash', ['low', 'high', 'max']],
+    ['deepseek-v4-1-flash-1017', ['none', 'low', 'high', 'max']],
     ['mistral-large-2512', []],
   ] as const) {
     expect(directEffortLevels('mistral', id)).toEqual(efforts)
@@ -165,7 +178,7 @@ test('streaming chunks, tool history, cache prefix, tool definitions and usage s
       expect(usage).toMatchObject({ input_tokens: 5, cache_read_input_tokens: 1008, output_tokens: 30 })
       const price = lookupCatalogPrice('mistral', model)!
       const cost = (usage.input_tokens! * price.inputTokens + usage.cache_read_input_tokens! * price.promptCacheReadTokens + usage.output_tokens * price.outputTokens) / 1_000_000
-      expect(cost).toBeCloseTo(model === 'mistral-large-4' ? 0.00013666 : 0.00028012, 10)
+      expect(cost).toBeCloseTo(model === 'mistral-large-4' ? 0.00013706 : 0.00028012, 10)
     }
     const [a, b, c] = bodies.slice(offset)
     expect(b!.messages.slice(0, a!.messages.length)).toEqual(a!.messages)
@@ -209,7 +222,8 @@ test('vision models keep pixels on the first request; hosted GLM stays text-only
   const message: ProviderMessage = { role: 'user', content: [{ type: 'image', source: {
     type: 'base64', media_type: 'image/png', data: 'aW1hZ2U=',
   } }] }
-  for (const id of ['mistral-large-4', 'mistral-medium-3-5', 'mistral-large-2512']) {
+  for (const id of ['mistral-large-4', 'mistral-5-flash', 'mistral-5-nano', 'zai-glm-5-4', 'zai-glm-5-3-flash',
+    'deepseek-v4-1-flash-1017', 'mistral-medium-3-5', 'mistral-large-2512']) {
     const wire = _convertHistoryToOpenAIForTest([message], '', 'mistral', id)
     expect(JSON.stringify(wire)).toContain('data:image/png;base64,aW1hZ2U=')
   }

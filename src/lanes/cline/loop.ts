@@ -274,7 +274,8 @@ export class ClineLane implements Lane {
   }
 
   private _buildClineModels(snapshot: ClineCatalogSnapshot): ModelInfo[] {
-    const catalog = snapshot.models
+    // OpenRouter's `:batch` rows answer within 24 hours, never as a chat.
+    const catalog = snapshot.models?.filter(model => !model.id.toLowerCase().endsWith(':batch')) ?? null
     const catalogIds = catalog
       ? new Set(catalog.map(model => normalizeClineModelId(model.id)))
       : null

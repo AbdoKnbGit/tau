@@ -197,10 +197,18 @@ export function enrichDirectModel(provider: DirectProvider, model: ModelInfo): M
   }
 }
 
+/** The catalog's keys are lower case; MiniMax's ids carry capitals, which its model names keep. */
+function directWireId(provider: DirectProvider, id: string, name: string): string {
+  if (provider !== 'minimax') return id
+  return name.toLowerCase() === id ? name : id.replace(/^minimax-m/, 'MiniMax-M')
+}
+
 export function directProviderModels(provider: DirectProvider): ModelInfo[] {
   const rows = rowsFor(provider)
-  return Object.keys(rows).filter(id => !rows[id]!.deprecated).map(id => enrichDirectModel(provider, {
-    id: provider === 'minimax' ? id.replace(/^minimax-m/, 'MiniMax-M') : id, name: id,
+  // MiniMax's block also describes a DeepSeek model it resells. The live list
+  // leaves that out, so the offline one does too.
+  return Object.keys(rows).filter(id => !rows[id]!.deprecated && (provider !== 'minimax' || id.startsWith('minimax-m'))).map(id => enrichDirectModel(provider, {
+    id: directWireId(provider, id, rows[id]!.name), name: id,
   })).filter(model => provider !== 'deepseek' || !['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'].includes(model.id))
     .sort((a, b) => (getDirectModelMeta(provider, b.id)?.released ?? '').localeCompare(getDirectModelMeta(provider, a.id)?.released ?? '') || a.id.localeCompare(b.id))
 }
@@ -220,7 +228,8 @@ export async function listDirectProviderModels(provider: DirectProvider, baseUrl
         if (!(provider === 'deepseek' ? /^deepseek-/i : provider === 'glm' ? /^glm-/i : provider === 'moonshot' ? /^(kimi|moonshot)-/i : /^minimax-m/i).test(id)) return []
         const context = [row.contextWindow, row.context_length, row.context_window, row.max_context_length].find(positive)
         const capabilities = row.capabilities as { vision?: boolean } | undefined
-        const vision = typeof row.supports_vision === 'boolean' ? row.supports_vision : capabilities?.vision
+        // Moonshot states it as supports_image_in.
+        const vision = [row.supports_vision, row.supports_image_in, capabilities?.vision].find(value => typeof value === 'boolean')
         if (typeof vision === 'boolean') recordModelVision(provider, id, vision)
         return [{ id, name: typeof row.name === 'string' ? row.name : id, contextWindow: context,
           ...(typeof row.supports_tool_calling === 'boolean' ? { supportsToolCalling: row.supports_tool_calling } : {}),

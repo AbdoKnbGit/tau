@@ -9,7 +9,7 @@ import { cloudflareReasoningContentReplayRequired } from '../../../utils/model/c
 import { preserveToolCallReasoning } from './reasoning_history.js'
 
 type CompatChatProviderName = 'modelrouter' | 'vercel' | 'requesty' | 'opencode'
-  | 'opencodego' | 'fireworks' | 'cloudflare' | 'lmstudio'
+  | 'opencodego' | 'fireworks' | 'together' | 'cloudflare' | 'lmstudio'
 
 const REASONING_FIELDS = [
   'reasoning_effort', 'reasoning', 'thinking', 'enable_thinking',

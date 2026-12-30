@@ -70,6 +70,14 @@ export const OPENCODE_GLM52_EFFORT_LEVELS: readonly OpencodeEffort[] = [
   'max',
 ]
 
+// The same knob on Go's later GLM rows, which add a low stop.
+const OPENCODE_GO_GLM_EFFORT_LEVELS: readonly OpencodeEffort[] = [
+  'default',
+  'low',
+  'high',
+  'max',
+]
+
 // Every stop in ascending effort, `default` first. Validates persisted values
 // on load (a stored 'xhigh' must survive a reload) and orders the snap below.
 const OPENCODE_ALL_EFFORT_LEVELS: readonly OpencodeEffort[] = [
@@ -90,6 +98,11 @@ function isOpencodeEffort(value: string): value is OpencodeEffort {
 /** True for the OpenCode Go GLM-5.2 row (its reasoning_effort high|max knob). */
 export function isOpencodeGlm52(model: string): boolean {
   return model.trim().toLowerCase() === 'glm-5.2'
+}
+
+/** Go's GLM rows from 5.2 on: `reasoning_effort` only, never a `thinking` object. */
+export function isOpencodeGoEffortGlm(model: string): boolean {
+  return /^glm-5\.[2-9](?:-|$)/.test(model.trim().toLowerCase())
 }
 
 /**
@@ -130,7 +143,11 @@ export function opencodeEffortLevelsFor(
   provider = 'opencode',
 ): readonly OpencodeEffort[] {
   return catalogEffortLevels(provider, model)
-    ?? (isOpencodeGlm52(model) ? OPENCODE_GLM52_EFFORT_LEVELS : OPENCODE_EFFORT_LEVELS)
+    ?? (isOpencodeGlm52(model)
+      ? OPENCODE_GLM52_EFFORT_LEVELS
+      : provider === 'opencodego' && isOpencodeGoEffortGlm(model)
+        ? OPENCODE_GO_GLM_EFFORT_LEVELS
+        : OPENCODE_EFFORT_LEVELS)
 }
 
 /**
@@ -432,6 +449,8 @@ export function opencodeReplaysReasoningContent(
 ): boolean {
   if (getOpencodeModelMeta(provider, model)?.replaysReasoningContent) return true
   if (usesOpencodeCatalogEfforts(provider, model)) return false
+  // Kimi K3 always thinks, so Go's rows replay it without models.dev data too.
+  if (provider === 'opencodego' && model.trim().toLowerCase().startsWith('kimi-k3')) return true
   return supportsOpencodeThinkingSelection(provider, model)
 }
 

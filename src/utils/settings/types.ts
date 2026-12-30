@@ -781,6 +781,14 @@ export const SettingsSchema = lazySchema(() =>
         .optional()
         .catch(undefined)
         .describe('Persisted effort level for supported models.'),
+      promptCacheTtl: z
+        .enum(['5m', '1h'])
+        .optional()
+        .catch(undefined)
+        .describe(
+          'How long the Claude API keeps the main conversation cached with an API key: "1h" (the default in the terminal) or "5m". ' +
+            'An hour costs more to write and survives longer pauses. Read when Tau starts.',
+        ),
       advisorModel: z
         .string()
         .optional()

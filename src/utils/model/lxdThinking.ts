@@ -10,10 +10,10 @@
  * That means the chip is genuinely different per row, which is what the API
  * describes:
  *
- *   gpt-oss-120b            Default / Low / Medium / High
- *   deepseek-v4-flash-0731  Default / None / High / Max
- *   nemotron-3-ultra        Default / High
- *   llama-4-scout           (no chip -- reasoning_efforts is empty)
+ *   gpt-6.3-astra             Default / Minimal / Low / Medium / Max
+ *   deepseek-v4.1-flash-1214  Default / None / Low / Max
+ *   glm-4.7-flash             Default / High
+ *   llama-4-scout             (no chip -- reasoning_efforts is empty)
  *
  * The pick persists to ~/.claude/lxd-thinking.json keyed by model id, so it
  * survives across sessions. A stored value that is not on the model's current

@@ -30,14 +30,14 @@ function assert(cond: unknown, hint: string): void {
   if (!cond) throw new Error(hint)
 }
 
-// Anthropic-operated endpoints: they parse the header (billing attribution,
-// cch attestation, and the fingerprint their backends validate).
-const ANTHROPIC_TERMINATED = ['firstParty', 'bedrock', 'vertex', 'foundry']
+// Claude on a cloud platform: the backends parse the header (billing
+// attribution, cch attestation, and the fingerprint they validate).
+const ANTHROPIC_TERMINATED = ['bedrock', 'vertex', 'foundry']
 
 // Everything else: the header is inert text at the head of the cached prefix.
 const THIRD_PARTY = [
   'deepseek', 'openrouter', 'glm', 'moonshot', 'minimax', 'mistral', 'groq',
-  'fireworks', 'cloudflare', 'mimo', 'alibaba', 'lxd', 'nim', 'openai', 'gemini',
+  'fireworks', 'together', 'cloudflare', 'mimo', 'alibaba', 'lxd', 'nim', 'openai', 'gemini',
   'antigravity', 'copilot', 'opencode', 'opencodego', 'agentrouter',
   'modelrouter', 'kilocode', 'kiro', 'cline', 'clinepass', 'cursor', 'iflow',
   'requesty', 'vercel', 'commandcode', 'ollama', 'lmstudio',
@@ -52,6 +52,10 @@ test('every Anthropic-operated endpoint keeps it', () => {
       `${provider} must keep the attribution header`,
     )
   }
+})
+
+test('the Claude API does not: Tau calls it under its own name', () => {
+  assert(!providerReadsAttributionHeader('firstParty'), 'firstParty must not carry it')
 })
 
 test('no third-party provider gets it', () => {

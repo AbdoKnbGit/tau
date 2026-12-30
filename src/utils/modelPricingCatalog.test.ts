@@ -105,6 +105,7 @@ test('maps Tau provider ids onto models.dev ids', () => {
     ['gemini', 'google'],
     ['vertex', 'google-vertex'],
     ['fireworks', 'fireworks-ai'],
+    ['together', 'togetherai'],
     ['nim', 'nvidia'],
     ['mimo', 'xiaomi'],
     ['kilocode', 'kilo'],

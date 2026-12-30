@@ -76,6 +76,14 @@ test('excludes local providers, which have no account to query', () => {
   }
 })
 
+test('leaves Together to /usage, since it reports spend and not a balance', () => {
+  assert(hasProviderUsageReporter('together'), 'together has a /usage card')
+  assert(
+    !providerHasAccountQuota('together'),
+    'the status bar keeps the live cost of the session',
+  )
+})
+
 test('includes antigravity, via its read-only status reporter', () => {
   assert(
     providerHasAccountQuota('antigravity'),

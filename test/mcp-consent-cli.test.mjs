@@ -36,9 +36,9 @@ await terminalTests(import.meta.url, {
       await terminal.submit('pay the bill')
       for (const amount of ['5', '6']) {
         await terminal.shows(new RegExp(`value: "${amount}"`), 60_000)
-        await terminal.shows(/wants a person to approve every call of this tool/)
+        // The whole question: a slow machine draws it piece by piece.
+        await terminal.shows(/wants a person to approve every call of this tool[^]*❯ 1\. Yes\s+2\. No/)
         const screen = terminal.screen()
-        assert.match(screen, /❯ 1\. Yes\s+2\. No/, screen)
         assert.doesNotMatch(screen, /don't ask again|bypass permissions for this session/, screen)
         // Enter counts once the question has been up for a moment.
         if (amount === '5') await terminal.pressUntil(/value: "6"|^(?![^]*1\. Yes)/, '\r')

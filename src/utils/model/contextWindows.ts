@@ -23,6 +23,7 @@ import {
 import { getCommandCodeCatalogContextWindow } from './commandCodeCatalog.js'
 import { commandCodeRegistryContextWindow } from './commandCodeRegistry.js'
 import { getFireworksModelMeta, qualifyFireworksId } from './fireworksCatalog.js'
+import { getTogetherModelMeta } from './togetherCatalog.js'
 import { getXaiContextWindow } from './xaiCatalog.js'
 import { getMetaContextWindow } from './metaCatalog.js'
 import { isOllamaCloudModel } from './localModelContext.js'
@@ -55,12 +56,22 @@ const DEFAULT_CONTEXT_WINDOW = 200_000
 const providerContextWindows = new Map<APIProvider, Map<string, number>>()
 
 const PROVIDER_SCOPED_CONTEXT_WINDOWS: Partial<Record<APIProvider, ContextWindowMap>> = {
+  // Every Claude model from 4.6 on has 1M at the Claude API without a beta.
   firstParty: {
+    'claude-fable-5-2': 1_000_000,
+    'claude-fable-5-1': 1_000_000,
+    'claude-fable-5': 1_000_000,
+    'claude-opus-5-6': 1_000_000,
     'claude-opus-5-5': 1_000_000,
     'claude-opus-5': 1_000_000,
+    'claude-sonnet-5-6': 1_000_000,
+    'claude-sonnet-5-5': 1_000_000,
     'claude-sonnet-5': 1_000_000,
+    'claude-haiku-5-5': 1_000_000,
     'claude-opus-4-8': 1_000_000,
     'claude-opus-4-7': 1_000_000,
+    'claude-opus-4-6': 1_000_000,
+    'claude-sonnet-4-6': 1_000_000,
   },
   // Antigravity's per-level Claude 5.5 ids, per its own catalog. Keyed by the
   // full level ids: a bare `claude-opus-5-5` is not something Antigravity
@@ -134,21 +145,31 @@ const PROVIDER_SCOPED_CONTEXT_WINDOWS: Partial<Record<APIProvider, ContextWindow
     'kimi-k2-0711-preview': 131_072,
   },
   // LXD serves ids that collide with other providers' catalogs
-  // (minimax-m3, deepseek-v4-*, glm-4.7-flash), and its context windows
+  // (glm-5.4, qwen3.8-max, gpt-6.1-sol), and its context windows
   // differ from those hosts. Scoping them here keeps each provider honest.
   lxd: {
-    'gpt-oss-120b': 131_072,
     'glm-4.7-flash': 131_072,
     'llama-4-scout': 131_072,
-    'gemma-4-31b': 262_144,
-    'minimax-m3': 1_048_576,
-    'nemotron-3-ultra': 1_048_576,
-    'deepseek-v4-flash-0731': 1_048_576,
-    'qwen3.8-27b': 262_144,
-    'random-model': 256_000,
-    'deepseek-v4-pro-0813': 1_000_000,
-    'spy-model': 1_000_000,
-    'qwen-3.8-2.4t-a95b': 1_000_000,
+    'gpt-5.3-codex-spark': 128_000,
+    'grok-4.7': 500_000,
+    'claude-opus-5-5': 1_000_000,
+    'claude-sonnet-5-5': 1_000_000,
+    'gpt-6.1-sol': 1_000_000,
+    'glm-5.3-flash-max': 1_000_000,
+    'deepseek-v4.1-flash-max': 1_000_000,
+    'gpt-6-luna': 1_000_000,
+    'gpt-5.6-terra': 1_000_000,
+    'qwen3.8-max': 1_000_000,
+    'gemini-4-argon': 1_000_000,
+    'gemini-4-carbon': 1_000_000,
+    'gemini-4-hydrogen': 1_000_000,
+    'kimi-k3.1': 1_000_000,
+    'gemini-4-neon': 1_000_000,
+    'glm-5.4': 1_000_000,
+    'gpt-6.3-astra': 1_000_000,
+    'deepseek-v4.1-flash-1214': 1_000_000,
+    'deepseek-v4.1-flash-1214-plus': 1_000_000,
+    'kimi-k3.2-flash': 1_000_000,
   },
   mimo: {
     'mimo-v2.6-pro': 1_048_576,
@@ -498,6 +519,11 @@ function lookupHostWindow(
   if (provider === 'fireworks') {
     const window = getFireworksModelMeta(model)?.contextWindow
       ?? lookupCatalogContextWindow(provider, [qualifyFireworksId(model)])
+    if (window !== undefined) return window
+  }
+
+  if (provider === 'together') {
+    const window = getTogetherModelMeta(model)?.contextWindow
     if (window !== undefined) return window
   }
 

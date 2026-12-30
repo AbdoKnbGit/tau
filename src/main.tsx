@@ -2,10 +2,8 @@
 // 1. profileCheckpoint marks entry before heavy module evaluation begins
 // 2. startMdmRawRead fires MDM subprocesses (plutil/reg query) so they run in
 //    parallel with the remaining ~135ms of imports below
-// 3. startKeychainPrefetch fires both macOS keychain reads (OAuth + legacy API
-//    key) in parallel — isRemoteManagedSettingsEligible() otherwise reads them
-//    sequentially via sync spawn inside applySafeConfigEnvironmentVariables()
-//    (~65ms on every macOS startup)
+// 3. startKeychainPrefetch fires the macOS keychain read (MCP logins, plugin
+//    secrets) in parallel — the first sync read would otherwise spawn for it
 import { Command as CommanderCommand, InvalidArgumentError, Option } from '@commander-js/extra-typings';
 import { feature } from 'bun:bundle';
 import chalk from 'chalk';
@@ -35,7 +33,7 @@ import { getEnvironmentPluginPaths, setSessionPluginUrls } from './utils/plugins
 import { launchRepl } from './replLauncher.js';
 import { requestLocalAtStartup } from './services/remote/autostart.js';
 import { acceptPeersAtStartup, acceptPeersFrom, setOrchestrator } from './services/peers/runtime.js';
-import { hasGrowthBookEnvOverride, initializeGrowthBook, refreshGrowthBookAfterAuthChange } from './services/analytics/growthbook.js';
+import { hasGrowthBookEnvOverride, initializeGrowthBook, refreshGrowthBookAfterAuthChange, refreshGrowthBookAfterMoveToAnthropic } from './services/analytics/growthbook.js';
 import { fetchBootstrapData } from './services/api/bootstrap.js';
 import { type DownloadResult, downloadSessionFiles, type FilesApiConfig, parseFileSpecs } from './services/api/filesApi.js';
 import { prefetchPassesEligibility } from './services/api/referral.js';
@@ -51,7 +49,7 @@ import { isAgentSwarmsEnabled } from './utils/agentSwarmsEnabled.js';
 import { runOutsideProviderScope } from './utils/forcedProvider.js';
 import { count, uniq } from './utils/array.js';
 import { installAsciicastRecorder } from './utils/asciicast.js';
-import { getSubscriptionType, isClaudeAISubscriber, prefetchAwsCredentialsAndBedRockInfoIfSafe, prefetchGcpCredentialsIfSafe, validateForceLoginOrg } from './utils/auth.js';
+import { getSubscriptionType, isClaudeAISubscriber, prefetchAwsCredentialsAndBedRockInfoIfSafe, prefetchGcpCredentialsIfSafe } from './utils/auth.js';
 import { checkHasTrustDialogAccepted, getGlobalConfig, getRemoteControlAtStartup, isAutoUpdaterDisabled, saveGlobalConfig, tryToSaveGlobalConfig } from './utils/config.js';
 import { seedEarlyInput, stopCapturingEarlyInput } from './utils/earlyInput.js';
 import { getInitialEffortSetting, parseEffortValue } from './utils/effort.js';
@@ -164,7 +162,7 @@ import { logContextMetrics } from 'src/utils/api.js';
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME, isClaudeInChromeAvailable, isClaudeInChromeMCPServer } from 'src/utils/claudeInChrome/common.js';
 import { registerCleanup } from 'src/utils/cleanupRegistry.js';
 import { eagerParseCliFlag } from 'src/utils/cliArgs.js';
-import { listAPIProviderNames, resolveAPIProviderName, setLaunchProvider } from 'src/utils/model/providers.js';
+import { isAnthropicChosen, listAPIProviderNames, resolveAPIProviderName, setLaunchProvider, subscribeActiveProviderChange } from 'src/utils/model/providers.js';
 import { createEmptyAttributionState } from 'src/utils/commitAttribution.js';
 import { countConcurrentSessions, registerSession, updateSessionName } from 'src/utils/concurrentSessions.js';
 import { getCwd } from 'src/utils/cwd.js';
@@ -2476,14 +2474,6 @@ async function run(): Promise<CommanderCommand> {
           return m.enrollTrustedDevice();
         });
       }
-
-      // Validate that the active token's org matches forceLoginOrgUUID (if set
-      // in managed settings). Runs after onboarding so managed settings and
-      // login state are fully loaded.
-      const orgValidation = await validateForceLoginOrg();
-      if (!orgValidation.valid) {
-        await exitWithError(root, orgValidation.message);
-      }
     }
 
     // If gracefulShutdown was initiated (e.g., user rejected trust dialog),
@@ -2557,6 +2547,19 @@ async function run(): Promise<CommanderCommand> {
       // Resolve fast mode org status from cache (no network)
       resolveFastModeStatusFromCache();
     }
+    // What is fetched from Anthropic at start is left out while another
+    // provider is chosen. A session that moves to Anthropic makes up for it.
+    let fetchedForAnthropic = isAnthropicChosen();
+    subscribeActiveProviderChange(provider => {
+      if (provider !== 'firstParty') return;
+      refreshGrowthBookAfterMoveToAnthropic();
+      if (fetchedForAnthropic || isBareMode()) return;
+      fetchedForAnthropic = true;
+      void prefetchOfficialMcpUrls();
+      if (!getFeatureValue_CACHED_MAY_BE_STALE('tengu_miraculo_the_bard', false)) {
+        void prefetchFastModeStatus();
+      }
+    });
     if (!isNonInteractiveSession) {
       void refreshExampleCommands(); // Pre-fetch example commands (runs git log, no API call)
     }
@@ -2789,13 +2792,6 @@ async function run(): Promise<CommanderCommand> {
       // loadInitialMessages awaits it. Downstream await still observes the
       // rejection — this just prevents the spurious global handler fire.
       sessionStartHooksPromise?.catch(() => {});
-      profileCheckpoint('before_validateForceLoginOrg');
-      // Validate org restriction for non-interactive sessions
-      const orgValidation = await validateForceLoginOrg();
-      if (!orgValidation.valid) {
-        process.stderr.write(orgValidation.message + '\n');
-        process.exit(1);
-      }
 
       // Headless mode supports all prompt commands and some local commands
       // If disableSlashCommands is true, return empty array
@@ -3546,6 +3542,9 @@ async function run(): Promise<CommanderCommand> {
       // --remote and --teleport both create/resume Tau Web (CCR) sessions.
       // Remote Control (--rc) is a separate feature gated in initReplBridge.ts.
       if (remote !== null || teleport) {
+        if (!isClaudeAISubscriber()) {
+          return await exitWithError(root, "Error: Claude's web sessions need a claude.ai login, and Tau signs in to Anthropic with an API key only.", () => gracefulShutdown(1));
+        }
         await waitForPolicyLimitsToLoad();
         if (!isPolicyAllowed('allow_remote_sessions')) {
           return await exitWithError(root, "Error: Remote sessions are disabled by your organization's policy.", () => gracefulShutdown(1));
@@ -4266,26 +4265,13 @@ async function run(): Promise<CommanderCommand> {
   // tau auth
 
   const auth = program.command('auth').description('Manage authentication').configureHelp(createSortedHelpConfig());
-  auth.command('login').description('Sign in to your Anthropic account').option('--email <email>', 'Pre-populate email address on the login page').option('--sso', 'Force SSO login flow').option('--console', 'Use Anthropic Console (API usage billing) instead of Tau subscription').option('--claudeai', 'Use Tau subscription (default)').action(async ({
-    email,
-    sso,
-    console: useConsole,
-    claudeai
-  }: {
-    email?: string;
-    sso?: boolean;
-    console?: boolean;
-    claudeai?: boolean;
-  }) => {
+  // Takes the options of the sign-in it replaces, so a script that passes them
+  // gets the answer too, not "unknown option".
+  auth.command('login').description('How to sign in to Anthropic (API key)').allowUnknownOption().action(async () => {
     const {
       authLogin
     } = await import('./cli/handlers/auth.js');
-    await authLogin({
-      email,
-      sso,
-      console: useConsole,
-      claudeai
-    });
+    authLogin();
   });
   auth.command('status').description('Show authentication status').option('--json', 'Output as JSON (default)').option('--text', 'Output as human-readable text').action(async (opts: {
     json?: boolean;
@@ -4296,7 +4282,7 @@ async function run(): Promise<CommanderCommand> {
     } = await import('./cli/handlers/auth.js');
     await authStatus(opts);
   });
-  auth.command('logout').description('Log out from your Anthropic account').action(async () => {
+  auth.command('logout').description('Sign out from the active provider').action(async () => {
     const {
       authLogout
     } = await import('./cli/handlers/auth.js');
@@ -4453,15 +4439,15 @@ async function run(): Promise<CommanderCommand> {
   });
   // END ANT-ONLY
 
-  // Setup token command
-  program.command('setup-token').description('Set up a long-lived authentication token (requires Tau subscription)').action(async () => {
-    const [{
-      setupTokenHandler
-    }, {
-      createRoot
-    }] = await Promise.all([import('./cli/handlers/util.js'), import('./ink.js')]);
-    const root = await createRoot(getBaseRenderOptions(false));
-    await setupTokenHandler(root);
+  // Made plan tokens, which Tau does not take. Without the command its name
+  // would be sent as a prompt.
+  program.command('setup-token', {
+    hidden: true
+  }).action(async () => {
+    const {
+      authLogin
+    } = await import('./cli/handlers/auth.js');
+    authLogin();
   });
 
   // Agents command - list configured agents

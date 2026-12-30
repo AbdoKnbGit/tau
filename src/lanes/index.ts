@@ -123,6 +123,9 @@ export function initLanes(opts?: {
   // Fireworks AI
   fireworksApiKey?: string
   fireworksBaseUrl?: string
+  // Together AI
+  togetherApiKey?: string
+  togetherBaseUrl?: string
   // Cloudflare Workers AI
   cloudflareApiKey?: string
   cloudflareBaseUrl?: string
@@ -246,6 +249,7 @@ export function initLanes(opts?: {
     lxd: opts?.lxdApiKey ? { apiKey: opts.lxdApiKey, baseUrl: opts.lxdBaseUrl } : undefined,
     mimo: opts?.mimoApiKey ? { apiKey: opts.mimoApiKey, baseUrl: opts.mimoBaseUrl } : undefined,
     fireworks: opts?.fireworksApiKey ? { apiKey: opts.fireworksApiKey, baseUrl: opts.fireworksBaseUrl } : undefined,
+    together: opts?.togetherApiKey ? { apiKey: opts.togetherApiKey, baseUrl: opts.togetherBaseUrl } : undefined,
     cloudflare: opts?.cloudflareApiKey ? { apiKey: opts.cloudflareApiKey, baseUrl: opts.cloudflareBaseUrl } : undefined,
     xai: opts?.xaiApiKey ? { apiKey: opts.xaiApiKey, baseUrl: opts.xaiBaseUrl } : undefined,
     meta: opts?.metaApiKey ? { apiKey: opts.metaApiKey, baseUrl: opts.metaBaseUrl } : undefined,

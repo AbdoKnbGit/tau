@@ -62,13 +62,14 @@ await terminalTests(import.meta.url, {
       assert.doesNotMatch(terminal.screen(), REPORT.context)
       await terminal.submit('/context ')
       await terminal.shows(/Refreshed .*\d/)
-      await waitFor(() => gridColumns(terminal) === 10, 'the grid', 10_000, terminal.details)
+      // The lab's model has a 1M window, which gets the wide grid.
+      await waitFor(() => gridColumns(terminal) === 20, 'the grid', 10_000, terminal.details)
       const [refreshed] = /Refreshed .*\d/.exec(terminal.screen())
       terminal.resize(70)
       await waitFor(() => gridColumns(terminal) === 5, 'the narrow grid', 10_000, terminal.details)
       assert.ok(terminal.screen().includes(refreshed), 'the numbers were not counted again')
       terminal.resize(140)
-      await waitFor(() => gridColumns(terminal) === 10, 'the wide grid', 10_000, terminal.details)
+      await waitFor(() => gridColumns(terminal) === 20, 'the wide grid', 10_000, terminal.details)
       await terminal.press(ESCAPE)
       await terminal.hides(REPORT.context)
     } finally {

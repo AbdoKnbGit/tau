@@ -4,6 +4,7 @@ import { join } from 'path'
 import { logEvent } from '../services/analytics/index.js'
 import { GOAL_FILE_NAME } from '../services/goal/store.js'
 import { CACHE_PATHS } from './cachePaths.js'
+import { OPENING_FILE_NAME } from './conversationOpening.js'
 import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
 import { type FsOperations, getFsImplementation } from './fsOperations.js'
@@ -196,16 +197,16 @@ export async function cleanupOldSessionFiles(): Promise<CleanupResult> {
       } else if (entry.isDirectory()) {
         // Session directory — clean up tool-results/<toolDir>/* beneath it
         const sessionDir = join(projectDir, entry.name)
-        // The session's saved goal ages out like its transcript, so the
-        // emptied directory can go too.
-        try {
-          if (
-            await unlinkIfOld(join(sessionDir, GOAL_FILE_NAME), cutoffDate, fsImpl)
-          ) {
-            result.messages++
+        // The session's saved goal and opening age out like its transcript,
+        // so the emptied directory can go too.
+        for (const name of [GOAL_FILE_NAME, OPENING_FILE_NAME]) {
+          try {
+            if (await unlinkIfOld(join(sessionDir, name), cutoffDate, fsImpl)) {
+              result.messages++
+            }
+          } catch {
+            // Not saved.
           }
-        } catch {
-          // No saved goal.
         }
         const toolResultsDir = join(sessionDir, TOOL_RESULTS_SUBDIR)
         let toolDirs

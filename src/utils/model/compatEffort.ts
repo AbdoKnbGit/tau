@@ -5,6 +5,7 @@ import { selectInheritedEffort, type EffortFallback } from './effortInheritance.
 import { getAllReasoningLevels, modelSupportsReasoning, openAIModelReasoningLevels } from './openaiReasoning.js'
 import { FIREWORKS_AUTO_MODEL, qualifyFireworksId } from './fireworksCatalog.js'
 import { nimEffortLevels } from './nim_catalog.js'
+import { getTogetherModelMeta } from './togetherCatalog.js'
 import { isOllamaCloudModel } from './localModelContext.js'
 import { ollamaCloudEffortLevels } from './ollamaCloudCatalog.js'
 import { lookupCatalogEffortsOnce } from '../modelPricingCatalog.js'
@@ -28,6 +29,8 @@ export function compatEffortLevels(provider: string, model: string): readonly Co
     case 'agentrouter': return withStatedGatewayEfforts('agentrouter', [m],
       m.startsWith('claude-opus-4') || m.startsWith('claude-haiku-4') || m.includes('deepseek-r1') || m.startsWith('glm-5') ? LEVELS : [])
     case 'fireworks': return fireworksEffortLevels(m)
+    // The listed row's own levels, or what models.dev states for another model.
+    case 'together': return getTogetherModelMeta(m)?.efforts ?? statedEffortLevels('together', [m])
     // Only the levels checked on NIM (nim_catalog.ts), sent as `reasoning_effort`.
     case 'nim': return nimEffortLevels(m)
     // An Ollama Cloud model's own `think` values (ollamaCloudCatalog.ts); a
@@ -94,7 +97,9 @@ function fireworksEffortLevels(model: string): readonly CompatEffort[] {
   // https://docs.fireworks.ai/nexus/orchestration-preferences
   if (model.trim() === FIREWORKS_AUTO_MODEL) return ['low', 'medium', 'high', 'xhigh', 'max']
   const m = model.slice(model.lastIndexOf('/') + 1)
-  if (/^(?:deepseek-v4|kimi-k3)/.test(m)) return ['none', 'low', 'high', 'max']
+  // K3.1 Pro has a medium of its own; K3 runs medium as high.
+  if (/^kimi-k3[.p]1/.test(m)) return ['none', 'low', 'medium', 'high', 'max']
+  if (/^(?:deepseek-v4|kimi-k3(?![.p]\d))/.test(m)) return ['none', 'low', 'high', 'max']
   if (/^glm-5[.p]2/.test(m)) return ['none', 'high', 'max']
   // The documented qwen3p8 conversation styles; Flash Next is a different architecture.
   if (/^qwen3[.p]8(?!-flash)/.test(m)) return ['none', 'low', 'medium', 'xhigh']
@@ -105,18 +110,18 @@ function fireworksEffortLevels(model: string): readonly CompatEffort[] {
   // Rows the reasoning docs do not cover: the values models.dev says this row
   // accepts. A custom deployment or an unrecognized row may use a
   // non-thinking chat template, so nothing stated means no knob.
-  return statedFireworksEffortLevels(model)
+  const key = model.trim().toLowerCase()
+  // Fireworks takes a bare name (`glm-5p3`) as well as the full path.
+  return statedEffortLevels('fireworks', [key, qualifyFireworksId(key)])
 }
 
-const COMPAT_EFFORTS: ReadonlySet<string> = new Set([...LEVELS, 'none', 'xhigh', 'max', 'adaptive'])
+const COMPAT_EFFORTS: ReadonlySet<string> = new Set([...LEVELS, 'none', 'minimal', 'xhigh', 'max', 'adaptive'])
 
-function statedFireworksEffortLevels(model: string): readonly CompatEffort[] {
-  const key = model.trim().toLowerCase()
-  // Fireworks takes a bare name (`glm-5p3`) as well as the full path. Read
-  // once per model per process: the effort reaches the rendered prompt on
-  // some models, so a table that arrives or refreshes mid-session must not
+function statedEffortLevels(provider: string, candidates: readonly string[]): readonly CompatEffort[] {
+  // Read once per model per process: the effort reaches the rendered prompt
+  // on some models, so a table that arrives or refreshes mid-session must not
   // change what a running conversation sends.
-  const stated = lookupCatalogEffortsOnce('fireworks', [key, qualifyFireworksId(key)])
+  const stated = lookupCatalogEffortsOnce(provider, candidates)
   const levels = (stated ?? []).filter(value => COMPAT_EFFORTS.has(value)) as CompatEffort[]
   // A bare toggle: thinking off, or on at the server's level (sent as medium).
   return levels.length === 1 && levels[0] === 'none'

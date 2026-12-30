@@ -37,7 +37,7 @@ const block = (body: OpenAIChatRequest) => body.messages
   .find(m => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('<dynamic_context>'))?.content
 const toolNames = (body: OpenAIChatRequest) => (body.tools ?? []).map(t => t.function.name)
 
-// All four receive every tool eagerly (toolDeferralPolicy.ts). GLM and
+// All of them receive every tool eagerly (toolDeferralPolicy.ts). GLM and
 // MiniMax still drive the lane's ToolSearch path here: a request that does
 // carry ToolSearch must keep an agent's loads out of the main thread's tools.
 const PROVIDERS = [
@@ -45,6 +45,7 @@ const PROVIDERS = [
   { provider: 'glm', model: 'glm-4.7', defers: true },
   { provider: 'moonshot', model: 'kimi-k2.6', defers: false },
   { provider: 'minimax', model: 'MiniMax-M2.7', defers: true },
+  { provider: 'together', model: 'zai-org/GLM-5.3', defers: false },
 ] as const
 
 for (const { provider, model, defers } of PROVIDERS) {

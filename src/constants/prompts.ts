@@ -6,6 +6,7 @@ import { getCwd } from '../utils/cwd.js'
 import { getIsNonInteractiveSession, getOriginalCwd } from '../bootstrap/state.js'
 import { getCurrentWorktreeSession } from '../utils/worktree.js'
 import { getSessionStartDate } from './common.js'
+import { keptEnvironment } from '../utils/conversationOpening.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
 import { getPowerModeFromSettings } from '../utils/powerMode.js'
 import {
@@ -142,6 +143,25 @@ const CLAUDE_4_5_OR_4_6_MODEL_IDS = {
   opus: 'claude-opus-4-8',
   sonnet: 'claude-sonnet-4-6',
   haiku: 'claude-haiku-4-5-20251001',
+}
+
+/**
+ * The environment lines that name Claude models. The Claude API gets the
+ * current family. Every other provider, the clouds included, keeps the wording
+ * it has, so the prompt it already cached does not move.
+ */
+function getClaudeModelFamilyLine(): string {
+  if (getAPIProvider() === 'firstParty') {
+    return `The most recent Claude models are the Claude 5 family. Model IDs — Fable 5.2: 'claude-fable-5-2', Opus 5.6: 'claude-opus-5-6', Sonnet 5.6: 'claude-sonnet-5-6', Haiku 5.5: 'claude-haiku-5-5'. When building AI applications, default to the latest and most capable Claude models.`
+  }
+  return `The most recent Claude model family is Claude 4.6/4.7/4.8. Model IDs — Opus 4.8: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.opus}', Sonnet 4.6: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.sonnet}', Haiku 4.5: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.haiku}'. When building AI applications, default to the latest and most capable Claude models.`
+}
+
+function getFastModeLine(): string {
+  if (getAPIProvider() === 'firstParty') {
+    return 'Fast mode for Tau runs Claude Opus 5.5 with faster output. It can be toggled with /fast.'
+  }
+  return `Fast mode for Tau uses the same ${FRONTIER_MODEL_NAME} model with faster output. It does NOT switch to a different model. It can be toggled with /fast.`
 }
 
 function getHooksSection(): string {
@@ -928,10 +948,13 @@ ${CYBER_RISK_INSTRUCTION}`],
     ),
     systemPromptSection(
       isCheapMode ? 'env_info_cheap' : 'env_info_simple',
-      () =>
-        isCheapMode
-          ? computeCheapEnvInfo(model, additionalWorkingDirectories)
-          : computeSimpleEnvInfo(model, additionalWorkingDirectories),
+      async () => {
+        const { section, text } = await composeEnvironment(
+          model,
+          additionalWorkingDirectories,
+        )
+        return (dry ? undefined : keptEnvironment(section, model)) ?? text
+      },
     ),
     systemPromptSection('language', () =>
       getLanguageSection(settings.language),
@@ -1179,13 +1202,13 @@ export async function computeSimpleEnvInfo(
     knowledgeCutoffMessage,
     process.env.USER_TYPE === 'ant' && isUndercover()
       ? null
-      : `The most recent Claude model family is Claude 4.6/4.7/4.8. Model IDs — Opus 4.8: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.opus}', Sonnet 4.6: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.sonnet}', Haiku 4.5: '${CLAUDE_4_5_OR_4_6_MODEL_IDS.haiku}'. When building AI applications, default to the latest and most capable Claude models.`,
+      : getClaudeModelFamilyLine(),
     process.env.USER_TYPE === 'ant' && isUndercover()
       ? null
       : `Tau is available as a CLI in the terminal, desktop app (Mac/Windows), web app, and IDE extensions (VS Code, JetBrains).`,
     process.env.USER_TYPE === 'ant' && isUndercover()
       ? null
-      : `Fast mode for Tau uses the same ${FRONTIER_MODEL_NAME} model with faster output. It does NOT switch to a different model. It can be toggled with /fast.`,
+      : getFastModeLine(),
   ].filter(item => item !== null)
 
   return [
@@ -1193,6 +1216,22 @@ export async function computeSimpleEnvInfo(
     `You have been invoked in the following environment: `,
     ...prependBullets(envItems),
   ].join(`\n`)
+}
+
+/** The environment section: its name in the section cache, and its text now. */
+export async function composeEnvironment(
+  model: string,
+  additionalWorkingDirectories?: string[],
+): Promise<{ section: string; text: string }> {
+  return getPowerModeFromSettings(getInitialSettings()) === 'cheap'
+    ? {
+        section: 'env_info_cheap',
+        text: await computeCheapEnvInfo(model, additionalWorkingDirectories),
+      }
+    : {
+        section: 'env_info_simple',
+        text: await computeSimpleEnvInfo(model, additionalWorkingDirectories),
+      }
 }
 
 /** Cheap-mode environment: execution facts only, without product/model catalog copy. */
@@ -1229,11 +1268,15 @@ function getKnowledgeCutoff(modelId: string): string | null {
     : null
   if (antigravityClaudeTier) return antigravityClaudeTier.model.knowledgeCutoff
   const canonical = getCanonicalName(modelId)
-  if (canonical.includes('claude-opus-5-5')) {
+  if (/claude-(?:opus|sonnet)-5-6/.test(canonical)) {
+    return 'October 2026'
+  } else if (
+    /claude-(?:opus|sonnet|haiku)-5-5|claude-fable-5-[12]/.test(canonical)
+  ) {
     return 'June 2026'
   } else if (canonical.includes('claude-opus-5')) {
     return 'May 2026'
-  } else if (canonical.includes('claude-sonnet-5')) {
+  } else if (/claude-(?:sonnet|fable)-5/.test(canonical)) {
     return 'January 2026'
   } else if (canonical.includes('claude-sonnet-4-6')) {
     return 'August 2025'

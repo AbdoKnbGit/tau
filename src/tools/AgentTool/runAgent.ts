@@ -51,6 +51,7 @@ import {
   getClaudeMds,
   getMemoryFiles,
 } from '../../utils/claudemd.js'
+import { currentContext } from '../../utils/conversationOpening.js'
 import { AbortError } from '../../utils/errors.js'
 import { getDisplayPath } from '../../utils/file.js'
 import {
@@ -546,9 +547,11 @@ async function* runAgentWithoutProviderOverride({
       ? cloneFileStateCache(toolUseContext.readFileState)
       : createFileStateCacheWithSizeLimit(READ_FILE_STATE_CACHE_SIZE)
 
+  // An agent starts with what is current, also when the conversation around it
+  // was opened again and keeps its earlier opening.
   const [baseUserContext, baseSystemContext] = await Promise.all([
-    override?.userContext ?? getUserContext(),
-    override?.systemContext ?? getSystemContext(),
+    override?.userContext ?? getUserContext().then(currentContext),
+    override?.systemContext ?? getSystemContext().then(currentContext),
   ])
 
   // Omission applies to this agent only; explicit caller context is preserved.

@@ -4,7 +4,7 @@ Tau ships **30 selectable native provider adapters**. Each speaks the provider's
 
 | Provider | Notes |
 |---|---|
-| Anthropic | No comment |
+| Anthropic | No comment. API key only, see [Anthropic](#anthropic) |
 | OpenAI | Best in class |
 | Antigravity | Saving lives from agent server overload errors |
 | OpenRouter | Would use this full-time if the bills didn't care |
@@ -14,8 +14,8 @@ Tau ships **30 selectable native provider adapters**. Each speaks the provider's
 | AgentRouter | Multi-provider router with native adapter and saved login |
 | Model Router | Hidden compatibility provider for lxg2it Model Router. Backend support remains wired, but it is not shown in the default provider/model pickers |
 | Mistral AI | Direct Mistral and Devstral models with a generous free-trial API that is great for testing agent work |
-| Moonshot AI | Direct Kimi models through Moonshot's OpenAI-compatible API, including Kimi K2.6 for coding work |
-| MiniMax AI | Direct MiniMax M2 models through MiniMax's OpenAI-compatible API, with saved API-key login, live model browsing, and Token Plan usage checks |
+| Moonshot AI | Direct Kimi models through Moonshot's OpenAI-compatible API, including Kimi K3.1 Pro for coding work |
+| MiniMax AI | Direct MiniMax models, M4 included, through MiniMax's OpenAI-compatible API, with saved API-key login, live model browsing, and Token Plan usage checks |
 | Alibaba | Alibaba Cloud Model Studio: Qwen plus the DeepSeek / GLM / Kimi rows it hosts, on the pay-as-you-go DashScope API. Per-model thinking ladders and context windows come from the live catalogue, not a table in Tau |
 | xAI | Grok direct from xAI on its Responses API, Grok 4.7 included. Encrypted reasoning is replayed between turns and every request carries the session's cache key, so the prompt cache keeps hitting. Effort ladders, context windows and prices come from xAI's live model list |
 | Meta | Muse models on Meta's Responses API, with saved API-key login, model browsing, per-model reasoning effort, prompt caching and usage checks |
@@ -27,12 +27,13 @@ Tau ships **30 selectable native provider adapters**. Each speaks the provider's
 | Cline | Moonshot AI's Kimi K2.6 through here is still the big win. Note: the old free tier is no longer fully free, but you still get some free credit |
 | GitHub Copilot | Recommended for enterprise plans; free models are also usable for lighter work |
 | KiloCode | Lots of free models and decent to try for low-cost side tasks |
-| Kiro | Best performance/cost provider with large free credit |
+| Kiro | Best performance/cost provider with large free credit. Not shown in the provider and model lists; `/login kiro` still works |
 | OpenCode Zen | deepseek-v4-flash unlimited usage |
-| Xiaomi MiMo | MiMo V2.5 Pro and V2.5 direct from Xiaomi, up to 1M context. Authenticates with an `api-key` header; set `MIMO_BASE_URL` to a `token-plan-*` host for a Token Plan subscription |
+| Xiaomi MiMo | MiMo V2.6 Pro and V2.6 Flash direct from Xiaomi, up to 1M context. Authenticates with an `api-key` header; set `MIMO_BASE_URL` to a `token-plan-*` host for a Token Plan subscription |
 | LXD API | Open-model relay billed in Xen credits (5/day free, 120/day on the $10 plan). Per-model thinking-effort ladders come straight from its catalog, and the free limited-time event rows are surfaced too |
 | OpenCode Go | OpenCode Zen's Go endpoint (`opencode.ai/zen/go`), selected separately from OpenCode Zen |
 | Fireworks AI | Open-model inference on Fireworks' OpenAI-compatible API (`api.fireworks.ai`), with account usage checks |
+| Together AI | 21 models that call tools on Together's serverless API, each with its own thinking levels, context window and price. See [Together AI](#together-ai) |
 | Cloudflare Workers AI | Cloudflare's hosted open models, authenticated with your account ID and API token |
 | Cline Pass | Cline's subscription pass, kept separate from the pay-as-you-go Cline row above |
 
@@ -261,6 +262,51 @@ on. When the loaded context is too small for Tau's prompt, or a request still
 doesn't fit, Tau tells you how to reload the model with a larger one.
 llama.cpp, vLLM and SGLang get the same from the context they report (above);
 a server that reports none still gets exact token counts when it sends them.
+
+## Anthropic
+
+`/login` → Anthropic asks for an API key from
+https://platform.claude.com/keys/api-keys; `ANTHROPIC_API_KEY` works too. Tau
+has no sign-in for Claude plans (Pro, Max), and it leaves a Claude Code sign-in
+on the same machine alone.
+
+**How long the cache lives.** Claude keeps a conversation cached for five
+minutes after its last use, or for an hour when asked. With a key, the chat
+asks for the hour, so a break of up to an hour doesn't bill the whole
+conversation again. What is new in each request then costs 2x the input price
+to store instead of 1.25x; reading it back costs the same either way. `tau -p`,
+sub-agents and a gateway set through `ANTHROPIC_BASE_URL` stay at five minutes.
+
+To choose for the chat and `-p` yourself, put this in
+`~/.claude/settings.json`, or set `CLAUDE_CODE_PROMPT_CACHE_TTL`. It takes
+`5m` or `1h` and applies from the next start:
+
+```json
+{ "promptCacheTtl": "5m" }
+```
+
+An API key cannot read its own bill, so `/usage` shows Anthropic's costs only
+with an `ANTHROPIC_ADMIN_API_KEY`. `/cost` counts the session itself.
+
+## Together AI
+
+`/login` → Together AI asks for a project API key from
+https://api.together.ai/settings/projects/~current/api-keys, or set
+`TOGETHER_API_KEY`. A new organization has to buy credits once, at least $15,
+before it can create a key.
+
+`/models` lists the serverless models that call tools. For another set, put
+their ids in `TOGETHER_MODELS`, separated by commas.
+
+Some models run at another company, and a new organization gets a 403 for
+those. Pick another model, or have an admin turn on **Prompt storage** and then
+**Passthrough models** at
+https://api.together.ai/settings/organization/~current. Together then stores
+your prompts.
+
+Caching is automatic, and every request carries the session's cache key.
+`/usage` shows what the key's project spent this month and today, up to an hour
+late. Together does not publish the credit balance; its billing page has it.
 
 ## DeepSeek thinking effort
 

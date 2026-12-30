@@ -3,12 +3,9 @@
  *
  * Independent OpenRouter-style gateway. Speaks the OpenAI Chat
  * Completions wire format. The picker lists what `/v1/models` returns for
- * the key, since the gateway's line-up moves (models.dev lists Opus 4.8,
- * Opus 5, DeepSeek V4 Flash, GPT-5.6 Sol and GLM-5.3 on 2026-12-01). The
- * curated catalog below answers whenever that call fails:
- *   - claude-haiku-4-5-20251001, claude-opus-4-6      (Anthropic family)
- *   - glm-4.5, glm-4.6, glm-5.1                       (Z.ai GLM family)
- *   - deepseek-r1-0528, deepseek-v3.1, deepseek-v3.2  (DeepSeek family)
+ * the key, since the gateway's line-up moves: on 2026-12-29 it served none
+ * of the five models models.dev lists for it. The curated catalog below, that
+ * day's agentrouter.org/pricing, answers whenever that call fails.
  *
  * cache_control: passed through with `last-only` placement for the
  * Claude rows so the upstream Anthropic gateway sees the rolling
@@ -32,14 +29,10 @@ import { getCompatRequestEffort } from '../../../utils/model/compatEffort.js'
 import type { OpenAIChatRequest } from './shared_types.js'
 
 const AGENTROUTER_MODELS: Array<{ id: string; name: string }> = [
-  { id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5 (2025-10-01)' },
-  { id: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
-  { id: 'glm-4.5', name: 'GLM 4.5' },
-  { id: 'glm-4.6', name: 'GLM 4.6' },
-  { id: 'glm-5.1', name: 'GLM 5.1' },
-  { id: 'deepseek-r1-0528', name: 'DeepSeek R1 (2025-05-28)' },
-  { id: 'deepseek-v3.1', name: 'DeepSeek V3.1' },
-  { id: 'deepseek-v3.2', name: 'DeepSeek V3.2' },
+  { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+  { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' },
 ]
 
 /** Image, speech and embedding rows a chat picker has no use for. */
@@ -89,11 +82,9 @@ export const agentrouterTransformer: Transformer = {
     return 'edit_block'
   },
 
-  smallFastModel(model: string): string | null {
-    if (isClaudeModel(model)) return 'claude-haiku-4-5-20251001'
-    if (model.toLowerCase().includes('deepseek')) return 'deepseek-v3.2'
-    if (model.toLowerCase().startsWith('glm-')) return 'glm-4.6'
-    return null
+  smallFastModel(_model: string): string | null {
+    // The one row every key group can call.
+    return 'deepseek-v4.1-flash'
   },
 
   cacheControlMode(model: string): 'none' | 'passthrough' | 'last-only' {

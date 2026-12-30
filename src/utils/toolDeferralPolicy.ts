@@ -63,7 +63,7 @@ export function providerSupportsClientSideToolDiscovery(
  *     block of glm and minimax for that cache (direct_history.ts); a load
  *     rewrote the tool block in front of it anyway.
  *   - a session-pinned `prompt_cache_key` reusing one backend's KV cache
- *     (fireworks, moonshot, cloudflare, mistral, lxd, xai — whose docs say
+ *     (fireworks, together, moonshot, cloudflare, mistral, lxd, xai — whose docs say
  *     any edit or reorder of earlier content breaks the cache)
  *   - meta, whose automatic prefix cache "computes tool definitions once and
  *     reuses them across turns" and ends the match at the first changed token
@@ -80,6 +80,7 @@ const EXACT_PREFIX_CACHE_PROVIDERS: ReadonlySet<APIProvider> = new Set([
   'mimo',
   'alibaba',
   'fireworks',
+  'together',
   'moonshot',
   'cloudflare',
   'mistral',

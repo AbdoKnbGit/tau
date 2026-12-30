@@ -344,6 +344,7 @@ function _envVarName(provider: APIProvider): string {
     lxd: 'LXD_API_KEY',
     mimo: 'MIMO_API_KEY',
     fireworks: 'FIREWORKS_API_KEY',
+    together: 'TOGETHER_API_KEY',
     cloudflare: 'CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID',
     groq: 'GROQ_API_KEY',
     mistral: 'MISTRAL_API_KEY',

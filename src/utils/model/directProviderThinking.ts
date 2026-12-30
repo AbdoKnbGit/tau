@@ -108,6 +108,6 @@ export function directThinkingFields(provider: DirectThinkingProvider, model: st
   if (meta.toggle && effort === 'off') return { thinking: { type: 'disabled' } }
   const reasoning = meta.efforts.includes(effort) ? { reasoning_effort: effort } : {}
   if (provider === 'glm') return { thinking: { type: 'enabled', ...(/^glm-(?:4\.7|5)/i.test(model) ? { clear_thinking: false } : {}) }, ...reasoning }
-  if (provider === 'minimax') return meta.toggle ? { thinking: { type: 'adaptive' } } : {}
+  if (provider === 'minimax') return meta.toggle ? { thinking: { type: 'adaptive' }, ...reasoning } : reasoning
   return meta.toggle ? { thinking: { type: 'enabled' }, ...reasoning } : reasoning
 }

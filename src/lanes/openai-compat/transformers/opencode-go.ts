@@ -24,7 +24,7 @@ import { buildOpencodeHeaders, opencodeTransformer } from './opencode.js'
 import { openCodeRouteFor } from '../opencode_anthropic_route.js'
 import {
   getOpencodeEffort,
-  isOpencodeGlm52,
+  isOpencodeGoEffortGlm,
   supportsOpencodeThinkingSelection,
   usesOpencodeCatalogEfforts,
 } from '../../../utils/model/opencodeThinking.js'
@@ -33,10 +33,10 @@ import {
 // GLM-5.2 and Qwen3.7-max upstreams validate `thinking` against Anthropic's
 // ThinkingConfig and 400 on the zai-style shape Zen sends (`clear_thinking`,
 // `type:'enabled'`). Qwen3.7-max has no usable knob, so we strip every
-// reasoning/thinking control and let its server-side default decide. GLM-5.2 is
-// special-cased in transformRequest: same strip, but its effort is re-expressed
-// as `reasoning_effort` (high|max) — the shape that row DOES accept, matching
-// opencode-dev's variant() for it.
+// reasoning/thinking control and let its server-side default decide. GLM-5.2
+// and later are special-cased in transformRequest: same strip, but the effort
+// is re-expressed as `reasoning_effort` (high|max, and low from 5.3 on) — the
+// shape those rows DO accept, matching opencode-dev's variant() for them.
 const GO_UNSUPPORTED_THINKING_FIELDS = [
   'thinking',
   'reasoning',
@@ -94,17 +94,14 @@ export const opencodeGoTransformer: Transformer = {
     if (usesOpencodeCatalogEfforts('opencodego', result.model)) {
       // Already shaped from the ladder models.dev publishes for this Go row:
       // `reasoning_effort` with one of its values, or nothing at Default.
-    } else if (isOpencodeGlm52(result.model)) {
-      // GLM-5.2's Go upstream 400s on the zai-style `thinking` object the base
-      // transformer stamps; its reasoning is driven by `reasoning_effort`
-      // (high|max) — the exact two variants opencode-dev generates for this row.
+    } else if (isOpencodeGoEffortGlm(result.model)) {
+      // GLM's Go upstream 400s on the zai-style `thinking` object the base
+      // transformer stamps; its reasoning is driven by `reasoning_effort`.
       // Strip the thinking controls, then translate the picker's effort into
       // reasoning_effort ('default' leaves the upstream server default).
       for (const field of GO_UNSUPPORTED_THINKING_FIELDS) delete mutable[field]
       const effort = getOpencodeEffort(result.model, 'opencodego', ctx.effortValue)
-      if (effort === 'high' || effort === 'max') {
-        mutable.reasoning_effort = effort
-      }
+      if (effort !== 'default') mutable.reasoning_effort = effort
     } else if (!supportsOpencodeThinkingSelection('opencodego', result.model)) {
       // Other rows with no usable thinking selection (e.g. qwen3.7-max): drop
       // every reasoning/thinking control so the request validates instead of 400.
@@ -120,13 +117,13 @@ export const opencodeGoTransformer: Transformer = {
     // Zen's qwen mapping (qwen3.5-plus) is a bad fit on Go: live-probed
     // 2026-07-11, the row reports zero prompt-cache usage AND burns ~300
     // hidden reasoning tokens per call (server-side thinking default).
-    // deepseek-v4-flash is Go's designated cheap tier (configs.ts haiku
+    // DeepSeek Flash is Go's designated cheap tier (configs.ts haiku
     // default) and served ~99% of a repeated prefix from cache in the same
-    // probe. Zen returns null for the deepseek family (Zen only hosts free
-    // variants); on Go deepseek-v4-flash is a paid row, so map the family
-    // there too instead of reusing an expensive main model.
+    // probe (V4 Flash then, V4.1 Flash since). Zen returns null for the
+    // deepseek family (Zen only hosts free variants); on Go it is a paid row,
+    // so map the family there too instead of reusing an expensive main model.
     const m = model.toLowerCase()
-    if (m.startsWith('qwen') || m.includes('deepseek')) return 'deepseek-v4-flash'
+    if (m.startsWith('qwen') || m.includes('deepseek')) return 'deepseek-v4.1-flash'
     return opencodeTransformer.smallFastModel!(model)
   },
 

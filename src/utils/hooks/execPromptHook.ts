@@ -143,6 +143,7 @@ export async function execPromptHook(
           allowedAgentTypes:
             toolUseContext.options.agentDefinitions.allowedAgentTypes,
           querySource: 'hook_prompt',
+          isHelperCall: true,
           mcpTools: [],
           agentId: toolUseContext.agentId,
           outputFormat: {

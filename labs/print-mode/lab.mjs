@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createSandbox, offlineEnvironment, realEnvironment, realEnvironmentFor, routeFor, writeMcpConfig, writeSampleProject } from './lib/sandbox.mjs'
+import { createSandbox, offlineEnvironment, realEnvironment, realEnvironmentFor, routeFor, SAVED_KEY, writeMcpConfig, writeSampleProject } from './lib/sandbox.mjs'
 import { toTauName } from './lib/tool-names.mjs'
 import { firstDifference, MARKER, prefixOf, readRequest } from './lib/wire.mjs'
 import { realScenarios, scenarios } from './scenarios.mjs'
@@ -231,7 +231,8 @@ function checkExpectations(expect, run, box, baseline) {
   }
   if (expect.credential) {
     const headers = run.requests[0]?.headers ?? {}
-    const actual = headers.authorization ? 'login' : headers['x-api-key'] ? 'key' : 'none'
+    const key = headers['x-api-key']
+    const actual = headers.authorization ? 'login' : !key ? 'none' : key.endsWith(SAVED_KEY.slice(-6)) ? 'saved' : 'key'
     if (actual !== expect.credential) fail(`signed in with ${actual}, expected ${expect.credential}`)
   }
   for (const text of asList(expect.systemHas ?? [])) if (!run.requests[0]?.systemText.includes(text)) fail(`system prompt lacks "${text}"`)
@@ -460,10 +461,6 @@ async function main() {
   let chosen = selected
   const started = Date.now()
   if (options.real) {
-    if (options.providerGiven && route.provider === 'firstParty') {
-      console.error('Your Anthropic login is stored in your own settings, so a real Anthropic run has to use them.\nSwitch to Anthropic with /provider, then run --real without --provider.')
-      return 2
-    }
     const who = options.providerGiven ? `${options.provider}, your sign-in, throwaway settings` : `${activeProviderName()}, your active provider, your own settings`
     console.log(`Tau -p lab: REAL model on ${who}${options.model ? `, model ${options.model}` : ''}.`)
     console.log(`This uses your quota: each run stops after ${options.maxTurns} model turns or 150 seconds. Press Ctrl+C to stop.`)

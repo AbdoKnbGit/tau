@@ -84,7 +84,6 @@ import {
 } from './tool_args.js'
 
 const KILO_API_BASE = 'https://api.kilo.ai'
-const KILO_MODEL_LIST_LIMIT = 40
 const KILO_MODELS_CACHE_TTL_MS = 5 * 60_000
 const KILO_CONTEXT_EXCEEDED_MARKERS = [
   'context length',
@@ -521,7 +520,7 @@ export class KiloLane implements Lane {
       return left.id.localeCompare(right.id)
     })
 
-    return unique.slice(0, KILO_MODEL_LIST_LIMIT)
+    return unique
   }
 
   private async _getDefaultModelId(): Promise<string | null> {

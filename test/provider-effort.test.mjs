@@ -107,15 +107,16 @@ const cases = [
   ['opencode', 'gpt-6-luna', 'low', 'xhigh'],
   ['opencodego', 'glm-5.2', 'high', 'max'],
   ['commandcode', 'gpt-5.5', 'low', 'high'],
-  ['lxd', 'gpt-oss-120b', 'low', 'high'],
-  ['mimo', 'mimo-v2.6-pro', 'low', 'high'],
+  ['lxd', 'glm-5.4', 'low', 'high'],
   ['fireworks', 'accounts/fireworks/models/gpt-oss-120b', 'low', 'high'],
+  ['together', 'moonshotai/Kimi-K3.1-Pro', 'low', 'high'],
   ['cloudflare', '@cf/openai/gpt-oss-120b', 'low', 'high'],
   ['groq', 'openai/gpt-oss-120b', 'low', 'high'],
   ['mistral', 'zai-glm-5-3', 'low', 'high'],
   ['deepseek', 'deepseek-v4-pro', 'low', 'high'],
   ['glm', 'glm-5.3', 'low', 'high'],
   ['moonshot', 'kimi-k3', 'low', 'high'],
+  ['minimax', 'MiniMax-M4', 'low', 'high'],
   ['alibaba', 'qwen3.8-max', 'low', 'xhigh'],
   ['cline', 'fixture/reasoning', 'low', 'high'],
   ['clinepass', 'fixture/reasoning', 'low', 'max'],
@@ -124,7 +125,7 @@ const cases = [
   ['meta', 'muse-spark-1.3', 'low', 'max'],
   ['nim', 'nvidia/nemotron-3-ultra-550b-a55b', 'medium', 'high'],
 ]
-const noEffortProviders = ['minimax', 'ollama', 'lmstudio', 'copilot', 'cursor', 'iflow', 'kiro']
+const noEffortProviders = ['mimo', 'ollama', 'lmstudio', 'copilot', 'cursor', 'iflow', 'kiro']
 
 function body(model) {
   return { model, messages: [
@@ -211,14 +212,14 @@ for (const [provider, model, configured, selected] of cases) {
 }
 
 test('fresh settings are read at use time, null suppresses inheritance and unsupported tiers are not fabricated', () => {
-  r.executeProviderEffort('mimo', 'mimo-v2.6-pro', 'auto', null)
+  r.executeProviderEffort('moonshot', 'kimi-k3', 'auto', null)
   configure('high')
-  assert.equal(wireEffort('mimo', 'mimo-v2.6-pro', undefined), 'high')
+  assert.equal(wireEffort('moonshot', 'kimi-k3', undefined), 'high')
   configure('low')
-  assert.equal(wireEffort('mimo', 'mimo-v2.6-pro', undefined), 'low')
-  assert.equal(wireEffort('mimo', 'mimo-v2.6-pro', null), 'medium')
-  assert.equal(wireEffort('mimo', 'mimo-v2.6-pro', 'xhigh'), 'medium')
-  assert.equal(r.getProviderEffort('mimo', 'mimo-v2.6-pro', 'xhigh').source, 'default')
+  assert.equal(wireEffort('moonshot', 'kimi-k3', undefined), 'low')
+  assert.equal(wireEffort('moonshot', 'kimi-k3', null), 'max')
+  assert.equal(wireEffort('moonshot', 'kimi-k3', 'xhigh'), 'max')
+  assert.equal(r.getProviderEffort('moonshot', 'kimi-k3', 'xhigh').source, 'default')
   process.env.CLAUDE_CODE_EFFORT_LEVEL = 'high'
   assert.equal(r.getInheritedEffort(), 'high')
   process.env.CLAUDE_CODE_EFFORT_LEVEL = 'auto'
@@ -226,7 +227,7 @@ test('fresh settings are read at use time, null suppresses inheritance and unsup
 })
 
 test('Auto honors environment effort with concrete/unset request fallbacks while a manual model choice wins', () => {
-  const provider = 'mimo', model = 'mimo-v2.6-pro'
+  const provider = 'moonshot', model = 'kimi-k3'
   r.executeProviderEffort(provider, model, 'auto', null)
   configure('low')
   process.env.CLAUDE_CODE_EFFORT_LEVEL = 'high'
@@ -242,7 +243,7 @@ test('Auto honors environment effort with concrete/unset request fallbacks while
   r.executeProviderEffort(provider, model, 'auto', null)
   for (const fallback of ['high', null, undefined]) {
     assert.equal(r.getInheritedEffort(fallback), undefined)
-    assert.equal(wireEffort(provider, model, fallback), 'medium', 'Auto environment suppresses configured effort')
+    assert.equal(wireEffort(provider, model, fallback), 'max', 'Auto environment suppresses configured effort')
   }
 })
 
@@ -262,7 +263,7 @@ test('unknown and fixed models report no adjustable effort and do not get invent
 })
 
 test('toggle-only models expose on/off without pretending the setting is a numeric effort', () => {
-  for (const [provider, model] of [['glm', 'glm-5.1'], ['moonshot', 'kimi-k2.6'], ['minimax', 'MiniMax-M3']]) {
+  for (const [provider, model] of [['glm', 'glm-5.1'], ['moonshot', 'kimi-k2.6'], ['minimax', 'MiniMax-M3'], ['mimo', 'mimo-v2.6-pro']]) {
     const state = r.getProviderEffort(provider, model, 'high')
     assert.deepEqual(state.levels, ['off', 'on'])
     r.executeProviderEffort(provider, model, 'off', 'high')
@@ -304,12 +305,12 @@ test('gateway chat models have no effort control and Pro models reject unsupport
 })
 
 test('picker previews and cancelled/model-only selections cannot persist or mutate another model', () => {
-  const provider = 'mimo', model = 'mimo-v2.6-pro', other = 'mimo-v2.6-flash'
+  const provider = 'moonshot', model = 'kimi-k3', other = 'kimi-k3.1-pro'
   r.executeProviderEffort(provider, model, 'auto', 'low')
   r.executeProviderEffort(provider, other, 'auto', 'low')
   const before = stores()
   assert.equal(r.getProviderEffortPreview(provider, model, 'low', 'high').value, 'high')
-  assert.equal(r.getNextProviderEffort(provider, model, 'right', 'low'), 'medium')
+  assert.equal(r.getNextProviderEffort(provider, model, 'right', 'low'), 'high')
   assert.equal(r.commitProviderEffortSelection(provider, model, undefined), false)
   assert.equal(r.commitProviderEffortSelection(provider, model, 'high', false), false)
   assert.deepEqual(stores(), before)
@@ -321,15 +322,15 @@ test('picker previews and cancelled/model-only selections cannot persist or muta
 })
 
 test('concurrent parent/agent fallbacks remain request-local and do not capture settings or change stores', async () => {
-  const provider = 'mimo', model = 'mimo-v2.6-pro'
+  const provider = 'moonshot', model = 'kimi-k3'
   r.executeProviderEffort(provider, model, 'auto', null)
   configure('xhigh')
   const before = stores()
-  const values = await Promise.all(['low', 'high', 'medium', 'low'].map(async effort => {
+  const values = await Promise.all(['low', 'high', 'max', 'low'].map(async effort => {
     await Promise.resolve()
     return wireEffort(provider, model, effort)
   }))
-  assert.deepEqual(values, ['low', 'high', 'medium', 'low'])
+  assert.deepEqual(values, ['low', 'high', 'max', 'low'])
   assert.equal(r.getSessionSettingsCache().settings.effortLevel, 'xhigh')
   assert.deepEqual(stores(), before)
   assert.equal(r.getProviderEffort(provider, model, null).explicit, false)
@@ -338,12 +339,12 @@ test('concurrent parent/agent fallbacks remain request-local and do not capture 
 test('provider selections cannot overwrite the prior OpenAI xhigh preference', () => {
   configure('xhigh')
   r.setOpenAIReasoningLevel('xhigh')
-  r.executeProviderEffort('mimo', 'mimo-v2.6-pro', 'low', 'xhigh')
-  assert.equal(wireEffort('mimo', 'mimo-v2.6-pro', 'xhigh'), 'low')
+  r.executeProviderEffort('moonshot', 'kimi-k3', 'low', 'xhigh')
+  assert.equal(wireEffort('moonshot', 'kimi-k3', 'xhigh'), 'low')
   assert.equal(r.getOpenAIReasoningLevel('gpt-6-luna'), 'xhigh')
   assert.equal(r.getSessionSettingsCache().settings.effortLevel, 'xhigh')
   assert.equal(JSON.parse(readFileSync(join(fixture, 'settings.json'), 'utf8')).effortLevel, 'xhigh')
-  r.executeProviderEffort('mimo', 'mimo-v2.6-pro', 'auto', null)
+  r.executeProviderEffort('moonshot', 'kimi-k3', 'auto', null)
 })
 
 test('effort changes preserve serialized prompt/tool order and provider cache affinity fields', () => {
@@ -418,12 +419,12 @@ test('legacy transports send native selections in streaming and non-streaming re
   const legacy = [
     ['groq', 'openai/gpt-oss-120b', r.GroqProvider],
     ['deepseek', 'deepseek-v4-pro', r.DeepSeekProvider],
-    ['lxd', 'gpt-oss-120b', r.LxdProvider],
-    ['mimo', 'mimo-v2.6-pro', r.MimoProvider],
+    ['lxd', 'glm-5.4', r.LxdProvider],
     ['openrouter', 'fixture/reasoning', r.OpenRouterProvider],
     ['alibaba', 'qwen3.8-max', r.AlibabaProvider, 'xhigh'],
     ['glm', 'glm-5.3', r.GlmProvider],
     ['moonshot', 'kimi-k3', r.MoonshotProvider],
+    ['minimax', 'MiniMax-M4', r.MiniMaxProvider],
     ['commandcode', 'gpt-5.5', r.CommandCodeProvider],
     ...['modelrouter', 'vercel', 'requesty', 'opencode', 'opencodego', 'fireworks', 'cloudflare'].map(provider => {
       const row = cases.find(row => row[0] === provider)
@@ -474,6 +475,15 @@ test('legacy transports send native selections in streaming and non-streaming re
       }
       r.executeProviderEffort(provider, model, 'auto', null)
     }
+    // MiMo's setting is a switch: `thinking`, never a reasoning_effort.
+    for (const [choice, type] of [['off', 'disabled'], ['on', 'enabled'], ['auto', 'enabled']]) {
+      r.executeProviderEffort('mimo', 'mimo-v2.6-pro', choice, 'low')
+      await new r.MimoProvider({ apiKey: 'fixture-key', baseUrl: 'https://fixture.invalid/v1' }).create({
+        model: 'mimo-v2.6-pro', messages: [{ role: 'user', content: 'Hello' }], max_tokens: 64, effortValue: 'low',
+      })
+      assert.deepEqual(requests.at(-1).thinking, { type }, `mimo ${choice}`)
+      assert.equal(requests.at(-1).reasoning_effort, undefined, `mimo ${choice}`)
+    }
     // Off must survive the CommandCode request builder, not disappear and
     // let a thinking-enabled server default take over.
     r.executeProviderEffort('commandcode', 'gpt-5.5', 'none', 'high')
@@ -518,7 +528,7 @@ test('native compat lanes forward model choices and isolate concurrent request f
     }
     const before = stores()
     requests.length = 0
-    await Promise.all(['low', 'high'].map((effort, i) => send('mimo', 'mimo-v2.6-pro', effort, `effort-worker-${i}`)))
+    await Promise.all(['low', 'high'].map((effort, i) => send('moonshot', 'kimi-k3', effort, `effort-worker-${i}`)))
     assert.deepEqual(requests.map(body => body.reasoning_effort).sort(), ['high', 'low'])
     assert.deepEqual(stores(), before)
   } finally {
@@ -730,7 +740,7 @@ test('legacy OpenCode, Cloudflare and LXD replay required tool reasoning without
     ['opencode', 'glm-5.1', ['low', 'high', null]],
     ['opencodego', 'glm-5.2', ['high', 'max', null]],
     ['cloudflare', '@cf/zai-org/glm-5-2', ['high', 'max', null]],
-    ['lxd', 'deepseek-v4-flash-0731', ['high', 'max', 'none', null]],
+    ['lxd', 'deepseek-v4.1-flash-1214', ['low', 'max', 'none', null]],
   ]
   await withInterceptedChatRequests(async requests => {
     for (const [provider, model, efforts] of cases) {

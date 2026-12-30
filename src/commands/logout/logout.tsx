@@ -6,10 +6,10 @@ import { refreshGrowthBookAfterAuthChange } from '../../services/analytics/growt
 import { getGroveNoticeConfig, getGroveSettings } from '../../services/api/grove.js'
 import { clearPolicyLimitsCache } from '../../services/policyLimits/index.js'
 import { clearRemoteManagedSettingsCache } from '../../services/remoteManagedSettings/index.js'
-import { getClaudeAIOAuthTokens, removeApiKey } from '../../utils/auth.js'
+import { isCustomApiKeyApproved } from '../../utils/auth.js'
+import { normalizeApiKeyForConfig } from '../../utils/authPortable.js'
 import { clearBetasCaches } from '../../utils/betas.js'
 import { saveGlobalConfig } from '../../utils/config.js'
-import { getSecureStorage } from '../../utils/secureStorage/index.js'
 import { clearToolSchemaCache } from '../../utils/toolSchemaCache.js'
 import { resetUserCache } from '../../utils/user.js'
 import type {
@@ -38,19 +38,16 @@ import { Dialog } from '../../components/design-system/Dialog.js'
 import { ConfigurableShortcutHint } from '../../components/ConfigurableShortcutHint.js'
 
 /**
- * Perform logout for a single provider.
- *
- * - For Anthropic (firstParty): wipes OAuth tokens + secure storage (original behavior).
- * - For third-party providers: deletes only that provider's stored keys/tokens.
+ * Perform logout for a single provider: deletes the keys and tokens Tau stored
+ * for it, and nothing else. The config folder is shared with Claude Code, whose
+ * sign-in in there, like the MCP logins and plugin secrets beside it, stays.
  *
  * If no provider is passed, defaults to the currently active provider — this
  * keeps the legacy CLI subcommand (`tau auth logout`) working unchanged.
  */
 export async function performLogout({
-  clearOnboarding = false,
   provider: providerOverride,
 }: {
-  clearOnboarding?: boolean
   provider?: APIProvider
 } = {}): Promise<void> {
   const provider = providerOverride ?? getAPIProvider()
@@ -77,28 +74,24 @@ export async function performLogout({
     // Clear the active provider so it falls back to env vars or firstParty
     clearActiveProvider()
   } else {
-    // Anthropic: full logout (original behavior)
-    await removeApiKey()
-    const secureStorage = getSecureStorage()
-    secureStorage.delete()
+    // Anthropic: the key saved with /login
+    deleteAllProviderCredentials(provider)
   }
 
   await clearAuthRelatedCaches()
+  // Tau can't unset an ANTHROPIC_API_KEY for good, and once approved it goes on
+  // signing in: take the approval back, so the next start asks about it again.
+  const envKey =
+    provider === 'firstParty' ? process.env.ANTHROPIC_API_KEY : undefined
   saveGlobalConfig((current) => {
     const updated = { ...current }
-    if (clearOnboarding && !isThirdPartyProvider(provider)) {
-      updated.hasCompletedOnboarding = false
-      updated.subscriptionNoticeCount = 0
-      updated.hasAvailableSubscription = false
-      if (updated.customApiKeyResponses?.approved) {
-        updated.customApiKeyResponses = {
-          ...updated.customApiKeyResponses,
-          approved: [],
-        }
+    if (envKey && updated.customApiKeyResponses?.approved) {
+      updated.customApiKeyResponses = {
+        ...updated.customApiKeyResponses,
+        approved: updated.customApiKeyResponses.approved.filter(
+          key => key !== normalizeApiKeyForConfig(envKey),
+        ),
       }
-    }
-    if (!isThirdPartyProvider(provider)) {
-      updated.oauthAccount = undefined
     }
     // Clear the active provider on logout
     updated.activeProvider = undefined
@@ -108,7 +101,6 @@ export async function performLogout({
 
 // Clearing anything memoized that must be invalidated when user/session/auth changes
 export async function clearAuthRelatedCaches(): Promise<void> {
-  getClaudeAIOAuthTokens.cache?.clear?.()
   clearTrustedDeviceTokenCache()
   clearBetasCaches()
   clearToolSchemaCache()
@@ -145,13 +137,21 @@ export async function call(
 
 // ─── Provider picker UI ──────────────────────────────────────────
 
+/** An ANTHROPIC_API_KEY the user agreed to use. Signing out takes that back. */
+function hasApprovedAnthropicEnvKey(): boolean {
+  const key = process.env.ANTHROPIC_API_KEY
+  return !!key && isCustomApiKeyApproved(key)
+}
+
 /**
  * Returns true when the given provider has some credential we can clear
- * (stored API key, stored OAuth tokens, or — for firstParty — whatever
- * the Anthropic logout path cleans up).
+ * (stored API key, stored OAuth tokens, or — for firstParty — the approval
+ * of a key in the environment).
  */
 function providerIsConfigured(p: APIProvider): boolean {
-  if (p === 'firstParty') return true // Anthropic path always does something
+  if (p === 'firstParty') {
+    return hasStoredKey(p) || hasApprovedAnthropicEnvKey()
+  }
   if (p === 'cloudflare') {
     return (
       hasStoredKey('cloudflare') ||
@@ -252,10 +252,7 @@ function ProviderPickerLogout({
               delete process.env[FIRECRAWL_API_KEY_ENV]
               await clearAuthRelatedCaches()
             })
-          : performLogout({
-              clearOnboarding: !isThirdPartyProvider(provider),
-              provider,
-            })
+          : performLogout({ provider })
       logoutPromise
         .then(() => {
           setStatus({ kind: 'done', provider })
@@ -312,14 +309,13 @@ function ProviderPickerLogout({
               const name = getLogoutTargetName(p)
               const isFirecrawl = p === FIRECRAWL_LOGOUT_TARGET
               const isActive = !isFirecrawl && p === activeProvider
-              const hasApi = p !== 'firstParty' && hasStoredKey(p)
+              const hasApi = hasStoredKey(p)
               const hasOauthCli =
                 p === 'gemini' && hasStoredKey('gemini_oauth_cli')
               const hasOauthAg =
                 p === 'antigravity' && hasStoredKey('gemini_oauth_antigravity')
               const hasOauth =
-                (p !== 'firstParty' && hasStoredKey(`${p}_oauth`)) ||
-                hasOauthCli || hasOauthAg
+                hasStoredKey(`${p}_oauth`) || hasOauthCli || hasOauthAg
               const oauthDetail =
                 p === 'gemini' && hasOauthCli
                   ? ' (CLI)'
@@ -331,8 +327,8 @@ function ProviderPickerLogout({
                   ? process.env[FIRECRAWL_API_KEY_ENV]?.trim()
                     ? 'API key (env)'
                     : 'API key'
-                  : p === 'firstParty'
-                  ? 'Anthropic account'
+                  : p === 'firstParty' && !hasApi
+                  ? 'API key (env)'
                   : hasApi && hasOauth
                     ? `OAuth${oauthDetail} + API key`
                     : hasOauth

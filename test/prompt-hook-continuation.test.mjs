@@ -399,17 +399,17 @@ test('A conversation too long for the check model is asked again with its newest
       message.message.model = 'claude-sonnet-4-6'
       return message
     }
-    // Twelve tool rounds of about 50,000 estimated tokens each: more than half
-    // the check model's window, the budget of the second request.
+    // 24 tool rounds of about 50,000 estimated tokens each: more than the check
+    // model's 1M window. The second request gets half that window.
     const conversation = [r.createUserMessage({ content: 'Run the fixture task.' })]
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 24; i++) {
       conversation.push(
         assistant([{ type: 'tool_use', id: `toolu_round_${i}`, name: 'FixtureTool', input: {} }]),
         r.createUserMessage({ content: [{ type: 'tool_result', tool_use_id: `toolu_round_${i}`, content: `round ${i} ${'x'.repeat(200_000)}` }] }),
       )
     }
     script = { evaluator: [
-      { httpStatus: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long: 612000 tokens > 200000 maximum' } } },
+      { httpStatus: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long: 1224000 tokens > 1000000 maximum' } } },
       { ok: false, reason: 'Run the fixture check first.' },
     ] }
     requests = []
@@ -418,7 +418,7 @@ test('A conversation too long for the check model is asked again with its newest
     const [first, second] = requests.map(request => JSON.stringify(request.body.messages))
     assert.ok(second.length < first.length / 2, 'the second request carries part of the conversation')
     assert.match(textOf(requests[1].body.messages[0]), /^\[The start of the conversation was left out/)
-    assert.ok(second.includes('round 11 ') && !second.includes('round 0 '), 'the newest rounds stay, the oldest leave')
+    assert.ok(second.includes('round 23 ') && !second.includes('round 0 '), 'the newest rounds stay, the oldest leave')
     assert.ok(second.includes('The fixture check ran.'), 'the hook prompt is still asked')
     assert.equal(result.blockingErrors.length, 1, 'the answer to the second request decides')
   })

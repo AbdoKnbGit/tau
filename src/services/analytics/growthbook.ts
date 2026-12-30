@@ -14,6 +14,7 @@ import { logForDebugging } from '../../utils/debug.js'
 import { toError } from '../../utils/errors.js'
 import { getAuthHeaders } from '../../utils/http.js'
 import { logError } from '../../utils/log.js'
+import { isAnthropicChosen } from '../../utils/model/providers.js'
 import { createSignal } from '../../utils/signal.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import {
@@ -515,9 +516,12 @@ const getGrowthBookClient = memoize(
       checkHasTrustDialogAccepted() ||
       getSessionTrustAccepted() ||
       getIsNonInteractiveSession()
-    const authHeaders = hasTrust
-      ? getAuthHeaders()
-      : { headers: {}, error: 'trust not established' }
+    // A saved Anthropic key does not matter while another provider is chosen.
+    const authHeaders = !hasTrust
+      ? { headers: {}, error: 'trust not established' }
+      : isAnthropicChosen()
+        ? getAuthHeaders()
+        : { headers: {}, error: 'another provider is chosen' }
     const hasAuth = !authHeaders.error
     clientCreatedWithAuth = hasAuth
 
@@ -634,7 +638,7 @@ export const initializeGrowthBook = memoize(
         checkHasTrustDialogAccepted() ||
         getSessionTrustAccepted() ||
         getIsNonInteractiveSession()
-      if (hasTrust) {
+      if (hasTrust && isAnthropicChosen()) {
         const currentAuth = getAuthHeaders()
         if (!currentAuth.error) {
           if (process.env.USER_TYPE === 'ant') {
@@ -724,6 +728,19 @@ export async function getFeatureValue_DEPRECATED<T>(
 }
 
 /**
+ * Switches that decide what a conversation opens with, or how it is compacted.
+ * Tau keeps its own defaults for them. Claude Code stores Anthropic's switches
+ * in the config it shares with Tau, with other values than Tau is given, and
+ * whichever program stored them last wins. Following them, a conversation is
+ * opened again with other tools than before and its whole cache is lost.
+ */
+const OWN_DEFAULT_FEATURES: ReadonlySet<string> = new Set([
+  'tengu_agent_list_attach',
+  'tengu_compact_cache_prefix',
+  'tengu_fgts',
+])
+
+/**
  * Get a feature value from disk cache immediately. Pure read — disk is
  * populated by syncRemoteEvalToDisk on every successful payload (init +
  * periodic refresh), not by this function.
@@ -745,7 +762,7 @@ export function getFeatureValue_CACHED_MAY_BE_STALE<T>(
     return configOverrides[feature] as T
   }
 
-  if (!isGrowthBookEnabled()) {
+  if (!isGrowthBookEnabled() || OWN_DEFAULT_FEATURES.has(feature)) {
     return defaultValue
   }
 
@@ -982,6 +999,17 @@ export function refreshGrowthBookAfterAuthChange(): void {
 }
 
 /**
+ * Fetch the switches for a session that has moved to Anthropic: they are left
+ * out while another provider is chosen. A sign-in refreshes them itself, right
+ * after the move, so look once it has.
+ */
+export function refreshGrowthBookAfterMoveToAnthropic(): void {
+  queueMicrotask(() => {
+    if (!clientCreatedWithAuth) refreshGrowthBookAfterAuthChange()
+  })
+}
+
+/**
  * Reset GrowthBook client state (primarily for testing)
  */
 export function resetGrowthBook(): void {
@@ -1025,7 +1053,7 @@ let beforeExitListener: (() => void) | null = null
  * this preserves client state and just fetches fresh feature values.
  */
 export async function refreshGrowthBookFeatures(): Promise<void> {
-  if (!isGrowthBookEnabled()) {
+  if (!isGrowthBookEnabled() || !isAnthropicChosen()) {
     return
   }
 

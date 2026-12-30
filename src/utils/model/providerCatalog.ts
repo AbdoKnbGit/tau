@@ -13,6 +13,7 @@ import {
   type NimModelEntry,
 } from './nim_catalog.js'
 import {
+  LISTED_PROVIDERS,
   SELECTABLE_PROVIDERS,
   type APIProvider,
   getAPIProvider,
@@ -65,6 +66,10 @@ export type BrowsableModelProvider =
 
 export const BROWSABLE_MODEL_PROVIDERS: readonly BrowsableModelProvider[] =
   [...SELECTABLE_PROVIDERS, VOICE_CONVERSATION_PROVIDER]
+
+/** The rows of the /models provider list. */
+export const LISTED_MODEL_PROVIDERS: readonly BrowsableModelProvider[] =
+  [...LISTED_PROVIDERS, VOICE_CONVERSATION_PROVIDER]
 
 export function isVoiceConversationProvider(
   provider: BrowsableModelProvider,
@@ -140,6 +145,8 @@ function normalizeProviderQueryToken(
     fireworksai: 'fireworks',
     'fireworks-ai': 'fireworks',
     fw: 'fireworks',
+    togetherai: 'together',
+    'together-ai': 'together',
     cloudflare: 'cloudflare',
     cloudflareworkersai: 'cloudflare',
     'cloudflare-workers-ai': 'cloudflare',
@@ -307,13 +314,14 @@ export async function loadProviderModels(
     'antigravity',
     'lxd',
     'mimo',
+    'together',
     'alibaba',
     'xai',
     'meta',
   ].includes(provider)) {
     // Cursor's native picker order is provider-owned and should not be
     // alphabetized away; the ids intentionally mirror Cursor's own model surface.
-    // Cline, GLM, Moonshot, MiniMax, Antigravity, LXD and Alibaba also return
+    // Cline, GLM, Moonshot, MiniMax, Antigravity, LXD, Together and Alibaba also return
     // curated, provider-owned orders (LXD leads with its cheap general-purpose
     // rows and trails with the limited-time event rows; Alibaba leads with the
     // newest described model and trails with ids models.dev has not described).
@@ -369,7 +377,7 @@ export type ModelTag =
   /** Needs a paid Google AI Pro or Ultra plan (Antigravity). */
   | 'pro-ultra'
   | 'fast'
-  /** Takes images (Ollama Cloud rows). */
+  /** Takes images (Ollama Cloud and Together rows). */
   | 'vision'
 
 type AnthropicModelInfo = {
@@ -408,15 +416,56 @@ const ANTHROPIC_OPUS_48_EFFORTS = [
   'ultracode',
 ] as const satisfies readonly EffortLevel[]
 
+// Thinking is always on for Opus and Sonnet 5.5 and 5.6 and for Fable (turning
+// it off is a 400), so effort is their only control. `defaultEffort` is the
+// level the API applies when a request names none.
 const ANTHROPIC_MODELS: readonly AnthropicModelInfo[] = [
   {
-    // Thinking is always on for Opus 5.5 (disabling it is a 400), so effort is
-    // its only control; the API applies `medium` when a request names none.
-    id: 'claude-opus-5-5',
-    name: 'Claude Opus 5.5',
+    id: 'claude-opus-5-6',
+    name: 'Claude Opus 5.6',
     tags: ['recommended', 'reasoning'],
     effortLevels: ANTHROPIC_EXTENDED_EFFORTS,
     defaultEffort: 'medium',
+    contextWindow: 1_000_000,
+  },
+  {
+    id: 'claude-sonnet-5-6',
+    name: 'Claude Sonnet 5.6',
+    tags: ['reasoning'],
+    effortLevels: ANTHROPIC_EXTENDED_EFFORTS,
+    defaultEffort: 'medium',
+    contextWindow: 1_000_000,
+  },
+  {
+    id: 'claude-haiku-5-5',
+    name: 'Claude Haiku 5.5',
+    tags: ['fast', 'reasoning'],
+    effortLevels: ANTHROPIC_EXTENDED_EFFORTS,
+    defaultEffort: 'medium',
+    contextWindow: 1_000_000,
+  },
+  {
+    id: 'claude-fable-5-2',
+    name: 'Claude Fable 5.2',
+    tags: ['reasoning'],
+    effortLevels: ANTHROPIC_EXTENDED_EFFORTS,
+    defaultEffort: 'high',
+    contextWindow: 1_000_000,
+  },
+  {
+    id: 'claude-opus-5-5',
+    name: 'Claude Opus 5.5',
+    tags: ['reasoning'],
+    effortLevels: ANTHROPIC_EXTENDED_EFFORTS,
+    defaultEffort: 'medium',
+    contextWindow: 1_000_000,
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    name: 'Claude Sonnet 5.5',
+    tags: ['reasoning'],
+    effortLevels: ANTHROPIC_EXTENDED_EFFORTS,
+    defaultEffort: 'high',
     contextWindow: 1_000_000,
   },
   {
@@ -449,6 +498,7 @@ const ANTHROPIC_MODELS: readonly AnthropicModelInfo[] = [
     tags: ['reasoning'],
     effortLevels: ANTHROPIC_STANDARD_EFFORTS,
     defaultEffort: 'high',
+    contextWindow: 1_000_000,
   },
   {
     id: 'claude-haiku-4-5',

@@ -18,6 +18,8 @@ mkdirSync(configDir)
 mkdirSync(join(projectDir, '.git'), { recursive: true })
 process.env.CLAUDE_CONFIG_DIR = configDir
 process.env.CLAUDE_CODE_TMPDIR = configDir
+// A model can be picked only from a provider that is signed in.
+process.env.ANTHROPIC_API_KEY = 'sk-ant-config-fixture-key'
 delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
 process.chdir(projectDir)
 after(async () => {
@@ -187,7 +189,7 @@ test('a new Global pick without an effort drops the last one\'s effort', async (
     await panel.waitFor(/Pick a provider first/)
     await panel.press(KEYS.enter)
     await panel.waitFor(/> claude-\S+ - Claude/)
-    await panel.type('haiku')
+    await panel.type('haiku-4-5')
     await panel.waitFor(/> claude-haiku-4-5 - /)
     await panel.press(KEYS.enter)
     await panel.waitFor(/Sub-agent model\s+Global: Anthropic \/ claude-haiku-4-5/)

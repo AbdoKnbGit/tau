@@ -164,6 +164,7 @@ import {
 } from '../shared/mcp_bridge.js'
 import { TOOL_SEARCH_TOOL_NAME } from '../../tools/ToolSearchTool/constants.js'
 import { getTransformer, type ProviderId } from './transformers/index.js'
+import { withReadableTogetherImages } from './transformers/together.js'
 import type { HeaderContext } from './transformers/base.js'
 import {
   isNimStrictToolSchemaRefusal,
@@ -244,6 +245,7 @@ type ProviderType =
   | 'lxd'
   | 'mimo'
   | 'fireworks'
+  | 'together'
   | 'cloudflare'
   | 'cline'
   | 'iflow'
@@ -275,6 +277,7 @@ function detectProvider(model: string, baseUrl: string): ProviderType {
   if (b.includes('lxds.org')) return 'lxd'
   if (b.includes('xiaomimimo.com')) return 'mimo'
   if (b.includes('fireworks.ai')) return 'fireworks'
+  if (b.includes('api.together.')) return 'together'
   if (b.includes('cloudflare.com/client/v4/accounts') || b.includes('cloudflare')) return 'cloudflare'
   // Go shares the opencode.ai host — match the `/zen/go` path first so it
   // doesn't fall through to the Zen branch below.
@@ -814,6 +817,8 @@ export class OpenAICompatLane implements Lane {
           ? convertHistoryToOpenAI(messages, stripSystemDynamicBoundary(systemText), provider, model)
         : isDirectThinkingProvider(provider)
           ? buildDirectCacheStableMessages(messages, systemText, provider, model, cacheSessionId)
+        : provider === 'together'
+          ? buildDirectCacheStableMessages(withReadableTogetherImages(messages, model), systemText, provider, model, cacheSessionId)
           : convertHistoryToOpenAI(
             messages,
             stripSystemDynamicBoundary(systemText),
@@ -2812,6 +2817,19 @@ async function* streamOpenCodeResponsesRoute(
   )
 }
 
+/**
+ * Go's older address (/zen/go/v1) has the chat, /messages and /responses
+ * routes but none for Gemini (404); Google's format is served only on the
+ * newer one, the address models.dev states for Go's Gemini rows. Any other
+ * base URL, Zen's included, is used as configured.
+ */
+export function openCodeGoogleBaseUrl(provider: 'opencode' | 'opencodego', baseUrl: string): string {
+  const base = normalizeBaseUrl(baseUrl)
+  return provider === 'opencodego'
+    ? base.replace(/\/zen\/go\/v1$/, '/inference/go/google/v1beta')
+    : base
+}
+
 async function* streamOpenCodeGoogleRoute(
   provider: 'opencode' | 'opencodego',
   cfg: { apiKey: string; baseUrl: string },
@@ -2837,7 +2855,7 @@ async function* streamOpenCodeGoogleRoute(
   headers['x-goog-api-key'] = cfg.apiKey
   return yield* runOpenCodeRouteStream(
     provider,
-    `${normalizeBaseUrl(cfg.baseUrl)}/models/${encodeURIComponent(params.model)}:streamGenerateContent?alt=sse`,
+    `${openCodeGoogleBaseUrl(provider, cfg.baseUrl)}/models/${encodeURIComponent(params.model)}:streamGenerateContent?alt=sse`,
     headers,
     body,
     params,
@@ -2885,6 +2903,14 @@ function formatProviderHttpError(
       'Its compatibility checks can reject requests with a reduced tool set, including tool-free requests.',
       'Try a normal coding session with the standard tools enabled, or select a paid Zen model with /models opencode',
       `(an OpenCode API key is required for paid models). OpenCode says: ${said}`,
+    ].join(' ')
+  }
+  if (provider === 'together' && status === 403 && errText.includes('third_party_data_sharing_blocked')) {
+    // The default for a new Together organization.
+    return [
+      `together API error 403: another company runs ${model ?? 'this model'}, and your Together organization does not send it prompts.`,
+      'Pick another model with /models together, or let an organization admin turn on "Prompt storage" and then "Passthrough models"',
+      'at https://api.together.ai/settings/organization/~current (Together then stores your prompts).',
     ].join(' ')
   }
   const headline = isPromptTooLong
@@ -3210,7 +3236,7 @@ function extractOpenAICompatCacheUsage(
     usage.promptCacheHitTokens,
     provider === 'openrouter' ? usage.cached_tokens : undefined,
     provider === 'openrouter' ? usage.cachedTokens : undefined,
-    provider === 'moonshot' ? usage.cached_tokens : undefined,
+    provider === 'moonshot' || provider === 'together' ? usage.cached_tokens : undefined,
   )
   return { read, write, cachedTotal }
 }
@@ -4279,8 +4305,9 @@ function applyProviderResponseQuirks(chunk: any, provider: ProviderType): any {
 
   // Groq: returns `reasoning` on deltas; normalize to reasoning_content
   // for uniform downstream handling (not strictly required with our
-  // thinking-delta union fallback, but keeps things tidy).
-  if (provider === 'groq' && typeof delta.reasoning === 'string' && !delta.reasoning_content) {
+  // thinking-delta union fallback, but keeps things tidy). Together names the
+  // field either way, by model.
+  if ((provider === 'groq' || provider === 'together') && typeof delta.reasoning === 'string' && !delta.reasoning_content) {
     delta.reasoning_content = delta.reasoning
   }
   // Qwen (DashScope compatible-mode) reasoning + DashScope error handling
@@ -4512,7 +4539,7 @@ function buildDeepSeekCacheStableMessages(
 export function buildDirectCacheStableMessages(
   messages: ProviderMessage[],
   systemText: string,
-  provider: 'glm' | 'moonshot' | 'minimax',
+  provider: 'glm' | 'moonshot' | 'minimax' | 'together',
   model: string,
   sessionId?: string,
 ): OpenAIChatMessage[] {

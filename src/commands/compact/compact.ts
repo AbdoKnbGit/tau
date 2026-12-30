@@ -2,7 +2,7 @@ import { feature } from 'bun:bundle'
 import chalk from 'chalk'
 import { markPostCompaction } from 'src/bootstrap/state.js'
 import { getSystemPrompt } from '../../constants/prompts.js'
-import { getSystemContext, getUserContext } from '../../context.js'
+import { getSystemContextFor, getUserContext } from '../../context.js'
 import { getShortcutDisplay } from '../../keybindings/shortcutFormat.js'
 import { notifyCompaction } from '../../services/api/promptCacheBreakDetection.js'
 import {
@@ -18,6 +18,10 @@ import { microcompactMessages } from '../../services/compact/microCompact.js'
 import { setCompactProgress } from '../../services/compact/compactProgress.js'
 import { runPostCompactCleanup } from '../../services/compact/postCompactCleanup.js'
 import { trySessionMemoryCompaction } from '../../services/compact/sessionMemoryCompact.js'
+import {
+  shouldWaitForMcpAtLaunch,
+  waitForMcpLaunchBarrier,
+} from '../../services/mcp/launchBarrier.js'
 import { setLastSummarizedMessageId } from '../../services/SessionMemory/sessionMemoryUtils.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { LocalCommandCall } from '../../types/command.js'
@@ -49,6 +53,17 @@ export const call: LocalCommandCall = async (args, context) => {
 
   if (messages.length === 0) {
     throw new Error('No messages to compact')
+  }
+
+  // The summary reads the conversation from the cache, for which it needs the
+  // same tools. Right after a start MCP servers may still be connecting, so it
+  // waits for them like the first message.
+  if (shouldWaitForMcpAtLaunch(true)) {
+    await waitForMcpLaunchBarrier(abortController.signal)
+    context = {
+      ...context,
+      options: { ...context.options, ...context.options.refreshMcpContext?.() },
+    }
   }
 
   const customInstructions = args.trim()
@@ -277,6 +292,7 @@ export async function getCacheSharingParams(
   forkContextMessages: Message[]
 }> {
   const appState = context.getAppState()
+  const { customSystemPrompt, isNonInteractiveSession } = context.options
   const defaultSysPrompt = await getSystemPrompt(
     context.options.tools,
     context.options.mainLoopModel,
@@ -285,16 +301,22 @@ export async function getCacheSharingParams(
     ),
     context.options.mcpClients,
   )
+  // Composed as for the conversation's own requests. Print mode has the prompt
+  // of a chosen agent in customSystemPrompt.
   const systemPrompt = buildEffectiveSystemPrompt({
-    mainThreadAgentDefinition: undefined,
+    mainThreadAgentDefinition: isNonInteractiveSession
+      ? undefined
+      : appState.agentDefinitions.activeAgents.find(
+          agent => agent.agentType === appState.agent,
+        ),
     toolUseContext: context,
-    customSystemPrompt: context.options.customSystemPrompt,
+    customSystemPrompt,
     defaultSystemPrompt: defaultSysPrompt,
     appendSystemPrompt: context.options.appendSystemPrompt,
   })
   const [userContext, systemContext] = await Promise.all([
     getUserContext(),
-    getSystemContext(),
+    getSystemContextFor(context.options),
   ])
   return {
     systemPrompt,

@@ -10,6 +10,7 @@ import {
   switchSession,
 } from '../bootstrap/state.js'
 import { clearSystemPromptSections } from '../constants/systemPromptSections.js'
+import { restoreOpening } from '../context.js'
 import { restoreCostStateForSession } from '../cost-tracker.js'
 import type { AppState } from '../state/AppState.js'
 import { getAgentNamesForNewSession } from '../state/agentNameRegistry.js'
@@ -501,6 +502,7 @@ export async function processResumedConversation(
     // mount; the normal lazy-materialize path is correct there.
     adoptResumedSessionFile()
   }
+  restoreOpening(opts.transcriptPath)
 
   // Restore context-collapse commit log + staged snapshot. The interactive
   // /resume path goes through restoreSessionStateFromLog (REPL.tsx); CLI

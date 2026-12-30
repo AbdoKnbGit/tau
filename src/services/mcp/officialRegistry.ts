@@ -1,6 +1,7 @@
 import axios from 'axios'
 import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
+import { isAnthropicChosen } from '../../utils/model/providers.js'
 
 type RegistryServer = {
   server: {
@@ -32,6 +33,10 @@ function normalizeUrl(url: string): string | undefined {
  */
 export async function prefetchOfficialMcpUrls(): Promise<void> {
   if (process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC) {
+    return
+  }
+  // The list only labels MCP servers in usage events.
+  if (!isAnthropicChosen()) {
     return
   }
 

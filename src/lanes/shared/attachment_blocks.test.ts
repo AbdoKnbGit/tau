@@ -460,8 +460,8 @@ test("a provider's own catalog decides before any live data loads", () => {
     const out = JSON.stringify(_convertHistoryToOpenAIForTest(history, '', 'mimo', 'mimo-v2.6-pro'))
     assert.ok(out.includes(`data:image/png;base64,${B64}`), 'MiMo V2.6 Pro should get the real image')
   }
-  // The same catalog lists V2.5 Pro as text only.
-  const textOnly = JSON.stringify(_convertHistoryToOpenAIForTest(pastedImage, '', 'mimo', 'mimo-v2.5-pro'))
+  // A text-only row of a provider's own catalog gets no pixels.
+  const textOnly = JSON.stringify(_convertHistoryToOpenAIForTest(pastedImage, '', 'mistral', 'zai-glm-5-3'))
   assert.equal(textOnly.includes('image_url'), false)
   // models.dev rows answer for the direct providers.
   assert.equal(modelAcceptsImages('moonshot', 'kimi-k2.6'), true)

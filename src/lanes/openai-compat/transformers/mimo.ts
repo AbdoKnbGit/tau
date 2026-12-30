@@ -30,7 +30,7 @@ import {
   type MimoCatalogRow,
 } from '../../../utils/model/mimoCatalog.js'
 import {
-  resolveMimoRequestEffort,
+  mimoThinkingField,
   supportsMimoEffortSelection,
 } from '../../../utils/model/mimoThinking.js'
 
@@ -100,21 +100,20 @@ export const mimoTransformer: Transformer = {
       delete bag.max_tokens
     }
 
-    // Uniform low/medium/high ladder on every reasoning row, defaulting to
-    // MiMo's own `medium`. A per-model pick wins over supported configured
-    // effort. Resolve the same value used by the picker and /effort.
+    // Thinking is a switch, on by default. A per-model pick wins over supported
+    // configured effort. Resolve the same value used by the picker and /effort.
     if (supportsMimoEffortSelection(ctx.model)) {
-      body.reasoning_effort = resolveMimoRequestEffort(ctx.model, ctx.effortValue)
+      body.thinking = mimoThinkingField(ctx.model, ctx.effortValue)
     } else {
-      delete bag.reasoning_effort
+      delete bag.thinking
     }
+    delete bag.reasoning_effort
 
     // Fields MiMo's endpoint does not accept. `store` and `stream_options`
     // are named explicitly by the vendor integration; the rest are Anthropic
     // and OpenRouter leftovers that have no meaning here.
     delete bag.store
     delete bag.stream_options
-    delete bag.thinking
     delete bag.reasoning
     delete bag.prompt_cache_key
     delete bag.prompt_cache_retention
@@ -150,7 +149,7 @@ export const mimoTransformer: Transformer = {
   },
 
   smallFastModel(_model: string): string | null {
-    return 'mimo-v2.5'
+    return 'mimo-v2.6-flash'
   },
 
   cacheControlMode(): 'none' | 'passthrough' | 'last-only' {

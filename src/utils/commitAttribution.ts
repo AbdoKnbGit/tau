@@ -153,9 +153,16 @@ export function sanitizeSurfaceKey(surfaceKey: string): string {
  */
 export function sanitizeModelName(shortName: string): string {
   // Map internal variants to public equivalents based on model family
+  if (shortName.includes('opus-5-6')) return 'claude-opus-5-6'
   if (shortName.includes('opus-5-5')) return 'claude-opus-5-5'
   if (shortName.includes('opus-5')) return 'claude-opus-5'
+  if (shortName.includes('sonnet-5-6')) return 'claude-sonnet-5-6'
+  if (shortName.includes('sonnet-5-5')) return 'claude-sonnet-5-5'
   if (shortName.includes('sonnet-5')) return 'claude-sonnet-5'
+  if (shortName.includes('haiku-5-5')) return 'claude-haiku-5-5'
+  if (shortName.includes('fable-5-2')) return 'claude-fable-5-2'
+  if (shortName.includes('fable-5-1')) return 'claude-fable-5-1'
+  if (shortName.includes('fable-5')) return 'claude-fable-5'
   if (shortName.includes('opus-4-8')) return 'claude-opus-4-8'
   if (shortName.includes('opus-4-7')) return 'claude-opus-4-7'
   if (shortName.includes('opus-4-6')) return 'claude-opus-4-6'

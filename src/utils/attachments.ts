@@ -207,6 +207,8 @@ import {
 import { logForDebugging } from './debug.js'
 import {
   extractTextContent,
+  findLastCompactBoundaryIndex,
+  getMessagesAfterCompactBoundary,
   getUserMessageText,
   isThinkingMessage,
 } from './messages.js'
@@ -245,6 +247,13 @@ import { jsonStringify } from './slowOperations.js'
 import { isPDFExtension } from './pdfUtils.js'
 import { isOfficeDocExtension } from './officeDocs.js'
 import { getLocalISODate } from '../constants/common.js'
+import { getSystemContextFor, getUserContext } from '../context.js'
+import {
+  currentContext,
+  describeOpeningChange,
+  keptEnvironment,
+  wasOpenedAgain,
+} from './conversationOpening.js'
 import { getPDFPageCount } from './pdf.js'
 import { PDF_AT_MENTION_INLINE_THRESHOLD } from '../constants/apiLimits.js'
 import { isAgentSwarmsEnabled } from './agentSwarmsEnabled.js'
@@ -728,6 +737,15 @@ export type Attachment =
       newDate: string
     }
   | {
+      type: 'opening_change'
+      content: string
+      // The complete current ones, when they changed: what the model knows
+      // from here on (see getOpeningChangeAttachments).
+      gitStatus?: string
+      claudeMd?: string
+      environment?: string
+    }
+  | {
       type: 'ultrathink_effort'
       level: 'high'
     }
@@ -896,8 +914,11 @@ export async function getAttachments(
     // Must run for all threads or subagent notifications drain into the void
     // (removed from queue by removeFromQueue but never attached).
     maybe('queued_commands', () => getQueuedCommandAttachments(queuedCommands)),
-    maybe('date_change', () =>
-      Promise.resolve(getDateChangeAttachments(messages)),
+    maybe('date_change', async () =>
+      getDateChangeAttachments(
+        messages,
+        wasOpenedAgain() ? (await getUserContext()).currentDate : undefined,
+      ),
     ),
     maybe('ultrathink_effort', () =>
       Promise.resolve(getUltrathinkEffortAttachment(input)),
@@ -1012,6 +1033,9 @@ export async function getAttachments(
   // Attachments which are semantically only for the main conversation or don't have concurrency-safe implementations
   const mainThreadAttachments = isMainThread
     ? [
+        maybe('opening_change', () =>
+          getOpeningChangeAttachments(messages ?? [], toolUseContext),
+        ),
         maybe('ide_selection', async () =>
           getSelectedLinesFromIDE(ideSelection, toolUseContext),
         ),
@@ -1603,10 +1627,14 @@ async function getAutoModeExitAttachment(
  * and turn the entire conversation into cache_creation on the next turn
  * (~920K effective tokens per midnight crossing per overnight session).
  *
+ * promptDate is given for a conversation that was opened again: its prompt can
+ * still have the date of the day it was started.
+ *
  * Exported for testing — regression guard for the cache-clear removal.
  */
 export function getDateChangeAttachments(
   messages: Message[] | undefined,
+  promptDate?: string,
 ): Attachment[] {
   const currentDate = getLocalISODate()
   const lastDate = getLastEmittedDate()
@@ -1614,7 +1642,14 @@ export function getDateChangeAttachments(
   if (lastDate === null) {
     // First turn — just record, no attachment needed
     setLastEmittedDate(currentDate)
-    return []
+    if (promptDate === undefined) return []
+    let knownDate = promptDate
+    for (const { type, attachment } of getMessagesAfterCompactBoundary(messages ?? []) as AttachmentMessage[]) {
+      if (type === 'attachment' && attachment.type === 'date_change') knownDate = attachment.newDate
+    }
+    return knownDate.includes(currentDate)
+      ? []
+      : [{ type: 'date_change', newDate: currentDate }]
   }
 
   if (currentDate === lastDate) {
@@ -1634,6 +1669,60 @@ export function getDateChangeAttachments(
   }
 
   return [{ type: 'date_change', newDate: currentDate }]
+}
+
+/**
+ * A conversation that was opened again keeps the git status and instructions
+ * it started with in its prompt (see conversationOpening.ts). This tells the
+ * model what is different now. It is compared with what the history already
+ * says, so a change is told once, and once more after a compaction dropped it.
+ */
+async function getOpeningChangeAttachments(
+  messages: Message[],
+  { options, getAppState }: ToolUseContext,
+): Promise<Attachment[]> {
+  // The environment section also outlives a compaction, which takes away what
+  // the conversation said about it since.
+  if (!wasOpenedAgain() && findLastCompactBoundaryIndex(messages) === -1) {
+    return []
+  }
+  const { composeEnvironment } = await import('../constants/prompts.js')
+  const { additionalWorkingDirectories } = getAppState().toolPermissionContext
+  const [user, system, { section, text: environment }] = await Promise.all([
+    getUserContext(),
+    getSystemContextFor(options),
+    composeEnvironment(
+      options.mainLoopModel,
+      Array.from(additionalWorkingDirectories.keys()),
+    ),
+  ])
+  const known = {
+    claudeMd: user.claudeMd ?? '',
+    gitStatus: system.gitStatus,
+    environment: keptEnvironment(section, options.mainLoopModel) ?? environment,
+  }
+  for (const { type, attachment } of getMessagesAfterCompactBoundary(messages) as AttachmentMessage[]) {
+    if (type !== 'attachment' || attachment.type !== 'opening_change') continue
+    known.claudeMd = attachment.claudeMd ?? known.claudeMd
+    known.gitStatus = attachment.gitStatus ?? known.gitStatus
+    known.environment = attachment.environment ?? known.environment
+  }
+  const claudeMd = currentContext(user).claudeMd ?? ''
+  const { gitStatus } = currentContext(system)
+  const changed = {
+    ...(gitStatus && gitStatus !== known.gitStatus && { gitStatus }),
+    ...(claudeMd !== known.claudeMd && { claudeMd }),
+    ...(environment !== known.environment && { environment }),
+  }
+  return Object.keys(changed).length === 0
+    ? []
+    : [
+        {
+          type: 'opening_change',
+          content: describeOpeningChange(known, changed),
+          ...changed,
+        },
+      ]
 }
 
 function getUltrathinkEffortAttachment(input: string | null): Attachment[] {

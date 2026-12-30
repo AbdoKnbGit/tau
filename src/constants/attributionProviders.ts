@@ -5,11 +5,15 @@
  */
 
 /**
- * Providers whose request terminates at an Anthropic-operated API that actually
- * parses this header: billing attribution, the `cch` attestation placeholder,
- * and the fingerprint the 1P / Bedrock / Vertex / Azure backends validate (see
- * utils/fingerprint.ts — "do not change this method without careful
- * coordination with 1P and 3P APIs").
+ * Cloud providers whose request terminates at an Anthropic-operated API that
+ * actually parses this header: billing attribution, the `cch` attestation
+ * placeholder, and the fingerprint the Bedrock / Vertex / Azure backends
+ * validate (see utils/fingerprint.ts — "do not change this method without
+ * careful coordination with 1P and 3P APIs").
+ *
+ * The Claude API itself is not one of them: it reads the header as Claude Code
+ * and holds Tau's version against Claude Code's, while Tau calls it under its
+ * own name with the user's API key.
  *
  * Everywhere else the header is inert text that the model tokenizes and nothing
  * reads — and it is a prompt-cache hazard, not merely dead weight. It is
@@ -29,7 +33,6 @@
  *     that turn and again when it flips back.
  */
 export const ATTRIBUTION_HEADER_PROVIDERS: ReadonlySet<string> = new Set([
-  'firstParty',
   'bedrock',
   'vertex',
   'foundry',

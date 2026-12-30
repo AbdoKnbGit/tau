@@ -188,6 +188,10 @@ export const scenarios = [
     { persist: true, args: ['--resume', SESSION], prompt: 'LAB-PROMPT second question', steps: oneByOne(read('second.txt')) },
     { persist: true, args: ['--resume', SESSION], prompt: 'LAB-PROMPT third question' },
   ] },
+  { id: 'cache-resume-changed-project', group: 'cache', title: '--resume keeps the cache after the project changed, and says what changed', setup: { git: true, files: { 'CLAUDE.md': 'LAB-RULE answer briefly.\n' } }, continues: true, compare: 'same', runs: [
+    { persist: true, args: ['--session-id', SESSION, '--allowedTools', 'Write,Edit'], steps: oneByOne(write('made.txt'), read('CLAUDE.md'), edit('CLAUDE.md', 'LAB-RULE answer briefly.', 'LAB-CHANGED-RULE use tabs.')) },
+    { persist: true, args: ['--resume', SESSION], prompt: 'LAB-PROMPT second question', expect: { ...DONE, sentOnce: ['?? made.txt', '+LAB-CHANGED-RULE use tabs.'] } },
+  ] },
   { id: 'cache-continue', group: 'cache', title: '-c sends the history it already sent, byte for byte', continues: true, runs: [
     { persist: true, args: ['--session-id', SESSION], steps: oneByOne(read('notes.txt')) },
     { persist: true, args: ['-c'], prompt: 'LAB-PROMPT second question' },
@@ -226,14 +230,15 @@ export const scenarios = [
   ] },
   { id: 'cache-markers', group: 'cache', title: 'Cache markers stay the same size each turn', only: ['anthropic'], steps: oneByOne(read('notes.txt'), read('second.txt')), expect: { ...DONE, cacheMarkers: 3 } },
 
-  // ── Which sign-in -p uses (Anthropic) ──
-  { id: 'signin-refused-login', group: 'sign-in', title: 'Refused key and a login: uses the login', only: ['anthropic'], setup: { key: 'rejected', login: true }, expect: { ...DONE, credential: 'login' } },
-  { id: 'signin-refused-no-login', group: 'sign-in', title: 'Refused key and no login: still uses the key', only: ['anthropic'], setup: { key: 'rejected' }, expect: { ...DONE, credential: 'key' } },
-  { id: 'signin-new-key-login', group: 'sign-in', title: 'A key never answered and a login: uses the key', note: 'This is what CI relies on. Remove the variable, or refuse the key in interactive mode, to use the login.', only: ['anthropic'], setup: { key: 'new', login: true }, expect: { ...DONE, credential: 'key' } },
-  { id: 'signin-approved-login', group: 'sign-in', title: 'An approved key and a login: uses the key', only: ['anthropic'], setup: { key: 'approved', login: true }, expect: { ...DONE, credential: 'key' } },
-  { id: 'signin-login-only', group: 'sign-in', title: 'No key at all: uses the login', only: ['anthropic'], setup: { key: 'none', login: true }, expect: { ...DONE, credential: 'login' } },
-  { id: 'signin-stable', group: 'sign-in', title: 'The login stays in use, and the prefix stable, across turns', only: ['anthropic'], setup: { key: 'rejected', login: true }, steps: oneByOne(read('notes.txt'), read('second.txt')), expect: { ...DONE, credential: 'login', stable: true } },
-  { id: 'identity-anthropic', group: 'sign-in', title: '-p on Anthropic keeps its own identity line', only: ['anthropic'], expect: { ...DONE, systemHas: SDK_IDENTITY } },
+  // ── Which key -p uses (Anthropic) ──
+  { id: 'signin-refused-saved', group: 'sign-in', title: 'Refused key and a saved one: uses the saved one', only: ['anthropic'], setup: { key: 'rejected', saved: true }, expect: { ...DONE, credential: 'saved' } },
+  { id: 'signin-refused-only', group: 'sign-in', title: 'Refused key and no saved one: still uses the key', only: ['anthropic'], setup: { key: 'rejected' }, expect: { ...DONE, credential: 'key' } },
+  { id: 'signin-new-key-saved', group: 'sign-in', title: 'A key never answered and a saved one: uses the key', note: 'This is what CI relies on. Remove the variable, or refuse the key in interactive mode, to use the saved one.', only: ['anthropic'], setup: { key: 'new', saved: true }, expect: { ...DONE, credential: 'key' } },
+  { id: 'signin-approved-saved', group: 'sign-in', title: 'An approved key and a saved one: uses the key', only: ['anthropic'], setup: { key: 'approved', saved: true }, expect: { ...DONE, credential: 'key' } },
+  { id: 'signin-saved-only', group: 'sign-in', title: 'No key in the environment: uses the saved one', only: ['anthropic'], setup: { key: 'none', saved: true }, expect: { ...DONE, credential: 'saved' } },
+  { id: 'signin-plan-login', group: 'sign-in', title: "Only Claude Code's own plan login: asks for a key and sends nothing", only: ['anthropic'], setup: { key: 'none', planLogin: true }, expect: { exit: 1, printed: /run \/login/, requests: 0 } },
+  { id: 'signin-stable', group: 'sign-in', title: 'The saved key stays in use, and the prefix stable, across turns', only: ['anthropic'], setup: { key: 'rejected', saved: true }, steps: oneByOne(read('notes.txt'), read('second.txt')), expect: { ...DONE, credential: 'saved', stable: true } },
+  { id: 'identity-anthropic', group: 'sign-in', title: '-p on Anthropic sends the Tau identity too', only: ['anthropic'], expect: { ...DONE, systemHas: TAU_IDENTITY, systemLacks: SDK_IDENTITY } },
 
   // ── The Antigravity 429 ──
   { id: 'agy-identity', group: 'antigravity', title: '-p sends the Tau identity, not the one Google refuses', only: ['agy'], expect: { ...DONE, systemHas: TAU_IDENTITY, systemLacks: SDK_IDENTITY } },
@@ -265,5 +270,5 @@ export const realScenarios = [
     { persist: true, prompt: 'Now answer with only the word done.', args: ['--resume', SESSION], pauseMs: 30_000 },
   ] },
   { id: 'real-clean-json', group: 'real: output', title: 'JSON output can be piped into another program', prompt: 'Answer with only the word ok.', expect: { printed: /ok/i, cleanOutput: true } },
-  { id: 'real-sign-in', group: 'real: sign-in', title: 'Which credential -p uses (none means your login or provider sign-in)', prompt: 'Answer with only the word ok.', format: 'stream-json', reportSignIn: true, expect: { printed: /ok/i } },
+  { id: 'real-sign-in', group: 'real: sign-in', title: 'Which credential -p uses (none means the sign-in of another provider)', prompt: 'Answer with only the word ok.', format: 'stream-json', reportSignIn: true, expect: { printed: /ok/i } },
 ]
