@@ -62,6 +62,7 @@ import {
   type OpenAIChatCompletionChunk,
 } from '../../services/api/adapters/openai_to_anthropic.js'
 import { loadProviderKey } from '../../services/api/auth/api_key_manager.js'
+import { trackedFetch } from '../../services/api/requestActivity.js'
 import {
   appendStrictParamsHint,
   buildOpenAICompatToolUsageRules,
@@ -323,12 +324,12 @@ export class KiloLane implements Lane {
 
     let response: Response
     try {
-      response = await fetch(`${KILO_API_BASE}/api/openrouter/chat/completions`, {
+      response = await trackedFetch(`${KILO_API_BASE}/api/openrouter/chat/completions`, {
         method: 'POST',
         headers: this._buildHeaders(auth),
         body: JSON.stringify(body),
         signal: params.signal,
-      })
+      }, params.activity)
     } catch (error: unknown) {
       if (isAbortError(error, params.signal)) throw error
       throw createRetryableConnectionError('kilo API connection error', error)
@@ -353,7 +354,7 @@ export class KiloLane implements Lane {
     }
 
     let finalUsage = blankUsage()
-    const chunkStream = this._normalizeChunkStream(this._parseSSE(response.body))
+    const chunkStream = this._normalizeChunkStream(this._parseSSE(response.body, params.activity))
 
     for await (const event of openAIStreamToAnthropicEvents(chunkStream)) {
       if (event.type === 'message_delta' && event.usage) {
@@ -574,6 +575,7 @@ export class KiloLane implements Lane {
 
   private async *_parseSSE(
     body: ReadableStream<Uint8Array>,
+    activity?: LaneProviderCallParams['activity'],
   ): AsyncGenerator<OpenAIChatCompletionChunk> {
     const reader = body.getReader()
     const decoder = new TextDecoder()
@@ -583,6 +585,7 @@ export class KiloLane implements Lane {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        activity?.heard(value)
         buffer += decoder.decode(value, { stream: true })
 
         const lines = buffer.split('\n')

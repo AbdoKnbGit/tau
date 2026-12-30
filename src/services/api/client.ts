@@ -21,6 +21,7 @@ import {
   isThirdPartyProvider,
 } from 'src/utils/model/providers.js'
 import { createProviderShim } from './providers/providerShim.js'
+import { AgentRouterClient } from './agentRouterClient.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
 import { getTauUserAgent } from 'src/utils/userAgent.js'
 import {
@@ -222,7 +223,7 @@ export async function getAnthropicClient({
         throw new Error('No credentials found for agentrouter. Set AGENT_ROUTER_TOKEN or run `/login`.')
       }
       const baseURL = getProviderBaseUrl('agentrouter').replace(/\/v1\/?$/i, '/')
-      return new Anthropic({
+      return new AgentRouterClient({
         // The SDK takes one credential and sends it as a bearer token, and this gateway
         // expects the token in both headers.
         apiKey: agentRouterKey,

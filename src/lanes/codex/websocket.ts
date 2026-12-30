@@ -19,6 +19,7 @@
  */
 
 import WebSocket from 'ws'
+import type { RequestActivity } from '../../services/api/requestActivity.js'
 
 const OPENAI_BETA = 'responses_websockets=2026-02-06'
 const CONNECT_TIMEOUT_MS = 15_000
@@ -197,6 +198,23 @@ class ResponsesSocket {
     this.socket.terminate()
   }
 
+  /**
+   * Has the system drop what it still holds of a request before the close. A
+   * normal close sends all of it first: after Escape the rest of a long
+   * conversation went on next to the request that followed. Node offers this
+   * for a socket without TLS only, so it is asked of the handle below; where
+   * there is none, the close is the normal one.
+   */
+  private dropUnsent(): void {
+    type Handle = { _parent?: Handle; reset?: (closed: () => void) => number }
+    const handle = (this.socket as unknown as { _socket?: { _handle?: Handle } })._socket?._handle
+    try {
+      (handle?._parent ?? handle)?.reset?.(() => {})
+    } catch {
+      // The normal close follows.
+    }
+  }
+
   /** A connection serving a request keeps the process alive; an idle one must not. */
   private hold(active: boolean): void {
     const raw = (this.socket as unknown as { _socket?: { ref?: () => void; unref?: () => void } })._socket
@@ -207,12 +225,16 @@ class ResponsesSocket {
   /**
    * Send one request and wait for its first event. A wrapped HTTP error as
    * the first event throws, so callers can retry it exactly like the HTTP
-   * path's initial request. The rest of the events come from `rest`.
+   * path's initial request. The rest of the events come from `rest`. With an
+   * `activity` the clock that reads it (claude.ts) ends a silent request: the
+   * limit here starts before the request is out, and a long conversation can
+   * take longer than that to send.
    */
-  async start(payload: string, signal?: AbortSignal): Promise<CodexSocketResponse> {
+  async start(payload: string, signal?: AbortSignal, activity?: RequestActivity): Promise<CodexSocketResponse> {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.hold(true)
     const frames: string[] = []
+    let unanswered = activity !== undefined
     let failure: Error | null = null
     let wake: (() => void) | null = null
     const notify = (): void => {
@@ -221,6 +243,8 @@ class ResponsesSocket {
       resume?.()
     }
     this.onFrame = text => {
+      unanswered = false
+      activity?.heard()
       frames.push(text)
       notify()
     }
@@ -244,8 +268,10 @@ class ResponsesSocket {
       this.hold(false)
       // Frames of an unfinished response could still arrive and would be
       // read as the next request's: only a clean finish keeps the socket.
-      if (!clean) this.close()
-      else if (!this.closed) {
+      if (!clean) {
+        if (unanswered) this.dropUnsent()
+        this.close()
+      } else if (!this.closed) {
         this.idleTimer = setTimeout(() => this.close(), IDLE_CLOSE_MS)
         this.idleTimer.unref?.()
       }
@@ -266,11 +292,11 @@ class ResponsesSocket {
         }
         if (failure) throw failure
         await new Promise<void>(resolve => {
-          const timer = setTimeout(() => {
+          const timer = activity ? undefined : setTimeout(() => {
             failure ??= connectionReset('websocket idle timeout waiting for the next event')
             resolve()
           }, EVENT_TIMEOUT_MS)
-          timer.unref?.()
+          timer?.unref?.()
           wake = () => {
             clearTimeout(timer)
             resolve()
@@ -284,8 +310,12 @@ class ResponsesSocket {
       if (signal?.aborted) throw abortError()
       if (this.closed || this.socket.readyState !== WebSocket.OPEN) throw connectionReset('websocket closed before the request was sent')
       try {
+        activity?.sending(Buffer.byteLength(payload), false)
+        const wire = (this.socket as unknown as { _socket?: { bytesWritten?: number } })._socket
+        const before = wire?.bytesWritten ?? 0
         this.socket.send(payload, error => {
           if (error) this.onEnd?.(connectionReset(`websocket send failed: ${error.message}`))
+          else activity?.sizeOnTheWire((wire?.bytesWritten ?? 0) - before)
         })
       } catch (error) {
         throw connectionReset(`websocket send failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -360,6 +390,7 @@ export class CodexResponsesSockets {
     key: string,
     signal?: AbortSignal,
     onHandshakeHeaders?: (headers: Record<string, unknown>) => void,
+    activity?: RequestActivity,
   ): Promise<CodexSocketResponse> {
     if (signal?.aborted) throw abortError()
     let socket = this.sockets.get(key)
@@ -399,13 +430,13 @@ export class CodexResponsesSockets {
     }
     const payload = JSON.stringify({ type: 'response.create', ...body, include: Array.isArray(body.include) ? body.include : [] })
     try {
-      return await socket.start(payload, signal)
+      return await socket.start(payload, signal, activity)
     } catch (error) {
       if (!socket.usable) this.sockets.delete(key)
       // A kept connection the server dropped while idle fails before any
       // event: open a fresh one now instead of waiting out a retry backoff.
       if (reused && (error as { code?: string })?.code === 'ECONNRESET' && !signal?.aborted) {
-        return this.start(url, headers, body, key, signal, onHandshakeHeaders)
+        return this.start(url, headers, body, key, signal, onHandshakeHeaders, activity)
       }
       throw error
     }

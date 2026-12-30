@@ -21,6 +21,7 @@ import {
   recordCommandCodeCatalog,
 } from '../src/utils/model/commandCodeRegistry.js'
 import { resetCatalogForTests } from '../src/utils/modelPricingCatalog.js'
+import { RequestActivity } from '../src/services/api/requestActivity.js'
 import { getSessionId } from '../src/bootstrap/state.js'
 import {
   _resetMediaExtractionForTest,
@@ -498,6 +499,29 @@ async function runTests() {
       }
     }
     console.log('✓ Plan and credit refusals read as such, once, with their status')
+
+    // While its answer has not begun, a request ends when its caller gives it
+    // up. Neither that signal nor what reports on the request is sent.
+    for (const model of ['gpt-6-luna', 'deepseek/deepseek-v4-flash-fast', 'claude-opus-5-5']) {
+      for (const how of ['stream', 'create'] as const) {
+        const params = { model, messages: [{ role: 'user' as const, content: 'hi' }], max_tokens: 100, effortValue: null }
+        sent.length = 0
+        globalThis.fetch = capture(sent, () => new Response('', { status: 500 }))
+        await assert.rejects(provider[how](params))
+        let body = ''
+        globalThis.fetch = ((_url: unknown, init?: RequestInit) => new Promise((_, reject) => {
+          body = String(init?.body)
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+        })) as typeof fetch
+        const givenUp = new AbortController()
+        const asked = assert.rejects(provider[how]({ ...params, signal: givenUp.signal, activity: new RequestActivity() }), { name: 'AbortError' })
+        for (let i = 0; i < 100 && !body; i++) await new Promise(done => setTimeout(done, 10))
+        assert.deepEqual(JSON.parse(body), sent[0]!.body, `${model}: ${how}`)
+        givenUp.abort()
+        await asked
+      }
+    }
+    console.log('✓ A request that is given up ends on every route, and sends nothing else than before')
   } finally {
     globalThis.fetch = origFetch
   }

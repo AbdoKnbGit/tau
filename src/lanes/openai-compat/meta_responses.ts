@@ -78,6 +78,7 @@ import { isOutputCapTruncation, laneStopReason } from '../shared/truncation.js'
 import { decideImageSupport, recordModelVision } from '../shared/vision_capability.js'
 import { freezeSessionVolatileText, volatileFreezeKey } from '../shared/volatile_freeze.js'
 import type { LaneProviderCallParams, NormalizedUsage } from '../types.js'
+import { trackedFetch } from '../../services/api/requestActivity.js'
 import { readSseDataPayloads } from './sse_payloads.js'
 
 const PROVIDER = 'meta'
@@ -1102,12 +1103,12 @@ export async function* streamMetaResponses(
 
   let response: Response
   try {
-    response = await fetch(`${baseUrl}/responses`, {
+    response = await trackedFetch(`${baseUrl}/responses`, {
       method: 'POST',
       headers: metaRequestHeaders(cfg.apiKey),
       body: JSON.stringify(request.body),
       signal: params.signal,
-    })
+    }, params.activity)
   } catch (error) {
     // Nothing reached the model: the shared controller retries, and no
     // assistant turn is written that would shift the cached prefix.
@@ -1146,7 +1147,7 @@ export async function* streamMetaResponses(
   const stream = new MetaResponsesStream(params.model, `meta-${Date.now()}`)
   const responseBody = response.body
   try {
-    for await (const payload of readSseDataPayloads(responseBody)) {
+    for await (const payload of readSseDataPayloads(responseBody, params.activity)) {
       let parsed: unknown
       try {
         parsed = JSON.parse(payload)

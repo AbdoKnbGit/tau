@@ -10,6 +10,7 @@ import type { QuerySource } from '../../../constants/querySource.js'
 import type { OpenRouterReasoning } from '../../../lanes/openai-compat/openrouter_reasoning.js'
 import type { CodexReasoningState } from '../../../lanes/codex/reasoning.js'
 import type { WordingChange } from '../../../utils/plugins/mods/heldAnswers.js'
+import type { RequestActivity } from '../requestActivity.js'
 
 export interface ProviderStreamResult {
   [Symbol.asyncIterator](): AsyncIterator<AnthropicStreamEvent>
@@ -158,6 +159,8 @@ export interface ProviderRequestParams {
   stream?: boolean
   /** Cancels request setup as well as iteration of a streaming response. */
   signal?: AbortSignal
+  /** Where the transport reports what the request is doing (requestActivity.ts). Never part of a body. */
+  activity?: RequestActivity
   /** Provider-side cache/session affinity key. Used by native lanes that can
    * route repeated requests to the same prompt-cache backend. */
   sessionId?: string

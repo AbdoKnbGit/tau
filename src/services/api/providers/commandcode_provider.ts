@@ -56,6 +56,7 @@ import {
   recordCommandCodeCatalog,
 } from '../../../utils/model/commandCodeRegistry.js'
 import { getSessionId } from '../../../bootstrap/state.js'
+import { trackedFetch } from '../requestActivity.js'
 import { toCodexToolParameters } from '../../../lanes/codex/tool_schema.js'
 import { OpenCodeResponsesStream } from '../../../lanes/openai-compat/opencode_responses.js'
 import { isOpenAIReasoningModel } from '../../../lanes/openai-compat/opencode_anthropic_route.js'
@@ -318,12 +319,12 @@ export class CommandCodeProvider extends OpenAIProvider {
   ): Promise<ProviderStreamResult> {
     const body = await this._commandCodeResponsesBody(params, model)
     const ac = new AbortController()
-    const response = await fetch(`${this.baseUrl}/responses`, {
+    const response = await trackedFetch(`${this.baseUrl}/responses`, {
       method: 'POST',
       headers: this._headers(model),
       body: JSON.stringify(body),
-      signal: ac.signal,
-    })
+      signal: endedBy(ac, params),
+    }, params.activity)
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
@@ -335,7 +336,7 @@ export class CommandCodeProvider extends OpenAIProvider {
     }
 
     this._extractRateLimits(response.headers)
-    return buildProviderStreamResult(parseCommandCodeResponsesStream(response.body, model), ac)
+    return buildProviderStreamResult(parseCommandCodeResponsesStream(response.body, model, params.activity), ac)
   }
 
   /**
@@ -391,12 +392,12 @@ export class CommandCodeProvider extends OpenAIProvider {
   ): Promise<ProviderStreamResult> {
     const body = this._anthropicBody(params, model, true)
     const ac = new AbortController()
-    const response = await fetch(this._messagesUrl(), {
+    const response = await trackedFetch(this._messagesUrl(), {
       method: 'POST',
       headers: this._anthropicHeaders(),
       body: JSON.stringify(body),
-      signal: ac.signal,
-    })
+      signal: endedBy(ac, params),
+    }, params.activity)
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
@@ -408,18 +409,19 @@ export class CommandCodeProvider extends OpenAIProvider {
     }
 
     this._extractRateLimits(response.headers)
-    return buildProviderStreamResult(this._parseAnthropicSSE(response.body), ac)
+    return buildProviderStreamResult(this._parseAnthropicSSE(response.body, params.activity), ac)
   }
 
   private async _createAnthropicMessage(
     params: ProviderRequestParams,
     model: string,
   ): Promise<AnthropicMessage> {
-    const response = await fetch(this._messagesUrl(), {
+    const response = await trackedFetch(this._messagesUrl(), {
       method: 'POST',
       headers: this._anthropicHeaders(),
       body: JSON.stringify(this._anthropicBody(params, model, false)),
-    })
+      signal: params.signal,
+    }, params.activity)
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
@@ -499,6 +501,7 @@ export class CommandCodeProvider extends OpenAIProvider {
 
   private async *_parseAnthropicSSE(
     body: ReadableStream<Uint8Array>,
+    activity: ProviderRequestParams['activity'],
   ): AsyncGenerator<AnthropicStreamEvent> {
     const reader = body.getReader()
     const decoder = new TextDecoder()
@@ -508,6 +511,7 @@ export class CommandCodeProvider extends OpenAIProvider {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        activity?.heard(value)
 
         buffer += decoder.decode(value, { stream: true })
         let boundary: number
@@ -556,6 +560,11 @@ export class CommandCodeProvider extends OpenAIProvider {
       return null
     }
   }
+}
+
+/** A request ends with its stream, and before that when its caller gives it up. */
+function endedBy(stream: AbortController, params: ProviderRequestParams): AbortSignal {
+  return params.signal ? AbortSignal.any([stream.signal, params.signal]) : stream.signal
 }
 
 /** The route this process sends the model to; see commandCodeWires. */
@@ -981,11 +990,12 @@ function toCommandCodeResponsesInput(
 async function* parseCommandCodeResponsesStream(
   body: ReadableStream<Uint8Array>,
   model: string,
+  activity: ProviderRequestParams['activity'],
 ): AsyncGenerator<AnthropicStreamEvent> {
   const translator = new OpenCodeResponsesStream(model, `msg_${randomUUID()}`)
   let complete = false
   try {
-    for await (const payload of readSseDataPayloads(body)) {
+    for await (const payload of readSseDataPayloads(body, activity)) {
       let event: unknown
       try {
         event = JSON.parse(payload)

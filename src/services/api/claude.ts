@@ -29,6 +29,7 @@ import {
   isAnthropicNativeProvider,
   isFirstPartyAnthropicBaseUrl,
   isThirdPartyProvider,
+  PROVIDER_DISPLAY_NAMES,
   usesAnthropicMessagesWire,
 } from 'src/utils/model/providers.js'
 import type { AgentCacheTtl } from '../../tools/AgentTool/agentFrontmatterFields.js'
@@ -301,6 +302,7 @@ import {
   type RetryContext,
   withRetry,
 } from './withRetry.js'
+import { RequestActivity, SLOW_SENDING_MS } from './requestActivity.js'
 import { shouldSuppressAntigravityReplay } from './antigravityReplayGuard.js'
 
 // Define a type that represents valid JSON values
@@ -1005,6 +1007,49 @@ function getNonstreamingFallbackTimeoutMs(): number {
 }
 
 /**
+ * How long a streamed answer may stay silent before the request is given up
+ * on, in milliseconds; undefined when no clock runs.
+ *
+ * The clock runs by default for third-party gateway/compat providers
+ * (opencode, opencodego, openrouter, …), where a silent mid-stream connection
+ * drop otherwise hangs the turn forever. Anthropic-native routes
+ * (firstParty/bedrock/vertex/foundry) stay opt-in so the default path is
+ * unchanged. Kill-switches: the global CLAUDE_DISABLE_STREAM_WATCHDOG and the
+ * agentrouter-specific AGENTROUTER_DISABLE_STREAM_WATCHDOG.
+ *
+ * The default matches the request timeout (~300s) rather than an aggressive
+ * SLA: this clock exists only to bound a genuinely dead stream (which
+ * otherwise hangs forever — the streaming body has no other timeout), NOT to
+ * kill slow-but-alive streams. It starts again on every event, so a shorter
+ * default false-positives on legitimate long gaps: slow time-to-first-token on
+ * a busy gateway, or a compat lane that buffers the thinking phase before
+ * emitting the answer. Lower it via CLAUDE_STREAM_IDLE_TIMEOUT_MS if you want
+ * faster dead-stream detection and accept the false-positive risk.
+ */
+function getStreamIdleTimeoutMs(provider: APIProvider): number | undefined {
+  const isAgentRouterRequest = provider === 'agentrouter'
+  const isThirdPartyStreamProvider = isThirdPartyProvider(provider)
+  const disabledByEnv =
+    isEnvTruthy(process.env.CLAUDE_DISABLE_STREAM_WATCHDOG) ||
+    (isAgentRouterRequest &&
+      isEnvTruthy(process.env.AGENTROUTER_DISABLE_STREAM_WATCHDOG))
+  const enabled =
+    isEnvTruthy(process.env.CLAUDE_ENABLE_STREAM_WATCHDOG) ||
+    (isThirdPartyStreamProvider && !disabledByEnv)
+  if (!enabled) return undefined
+  const configuredMs = parseInt(
+    (isAgentRouterRequest
+      ? process.env.AGENTROUTER_STREAM_IDLE_TIMEOUT_MS
+      : undefined) ||
+      process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS ||
+      '',
+    10,
+  )
+  if (Number.isFinite(configuredMs) && configuredMs > 0) return configuredMs
+  return isThirdPartyStreamProvider ? 300_000 : 90_000
+}
+
+/**
  * When a gateway drops a `content_block_start` frame but keeps streaming that
  * block's deltas (observed on flaky OpenAI-compat gateways as an orphan
  * `content_block_delta` whose index was never opened), synthesize the missing
@@ -1064,6 +1109,8 @@ export async function* executeNonStreamingRequest(
    * from. Emitted in tengu_nonstreaming_fallback_error for funnel correlation.
    */
   originatingRequestId?: string | null,
+  /** Where the transport reports; the time limit then leaves out the sending. */
+  activity?: RequestActivity,
 ): AsyncGenerator<SystemAPIErrorMessage, BetaMessage> {
   const fallbackTimeoutMs = getNonstreamingFallbackTimeoutMs()
   const generator = withRetry(
@@ -1095,6 +1142,7 @@ export async function* executeNonStreamingRequest(
           {
             signal: retryOptions.signal,
             timeout: fallbackTimeoutMs,
+            ...(activity && { activity }),
           },
         )
         return normalizeNonStreamingMessageResponse(response, adjustedParams.model)
@@ -2454,12 +2502,41 @@ async function* queryModel(
   let isAdvisorInProgress = false
   const useAgentRouterPrimaryNonStreaming =
     shouldUseAgentRouterPrimaryNonStreaming(options.model)
+  const streamIdleTimeoutMs = getStreamIdleTimeoutMs(requestProvider)
+  // What the request of the current attempt is doing, for the clock below.
+  // Without the clock nobody would ask, and the transports keep their own limits.
+  const newActivity = (): RequestActivity | undefined =>
+    streamIdleTimeoutMs !== undefined && !isAnthropicNativeProvider(requestProvider)
+      ? new RequestActivity()
+      : undefined
+  let activity: RequestActivity | undefined
+  let slowSendingTimer: ReturnType<typeof setTimeout> | undefined
+  // Minutes of sending look like a hang: say what is going on.
+  function noticeSlowSending(afterMs: number): void {
+    if (!activity || !options.addNotification) return
+    slowSendingTimer = setTimeout(() => {
+      const text = activity?.slowSending()
+      if (text) {
+        options.addNotification?.({
+          key: 'slow-sending',
+          text,
+          priority: 'high',
+          color: 'warning',
+          timeoutMs: 15_000,
+          fold: (_older, newer) => newer,
+        })
+      }
+      noticeSlowSending(10_000)
+    }, afterMs)
+  }
 
   try {
     if (useAgentRouterPrimaryNonStreaming) {
       logForDebugging(
         'AgentRouter: using non-streaming Messages path for Claude model to avoid slow stream TTFB. Set AGENTROUTER_ENABLE_STREAMING=1 to opt back into streaming.',
       )
+      activity = newActivity()
+      noticeSlowSending(SLOW_SENDING_MS)
       const result = yield* executeNonStreamingRequest(
         { model: options.model, source: options.querySource },
         {
@@ -2479,6 +2556,7 @@ async function* queryModel(
         },
         params => captureAPIRequest(params, options.querySource),
         null,
+        activity,
       )
 
       const m: AssistantMessage = {
@@ -2551,6 +2629,10 @@ async function* queryModel(
               ? randomUUID()
               : undefined
 
+          activity = newActivity()
+          // Some providers hand their stream over only once the answer begins.
+          noticeSlowSending(SLOW_SENDING_MS)
+
           // Use raw stream instead of BetaMessageStream to avoid O(n²) partial JSON parsing
           // BetaMessageStream calls partialParse() on every input_json_delta, which we don't need
           // since we handle tool input accumulation ourselves
@@ -2560,12 +2642,14 @@ async function* queryModel(
               { ...params, stream: true },
               {
                 signal,
+                ...(activity && { activity }),
                 ...(clientRequestId && {
                   headers: { [CLIENT_REQUEST_ID_HEADER]: clientRequestId },
                 }),
               },
             )
             .withResponse()
+            .finally(() => clearTimeout(slowSendingTimer))
           queryCheckpoint('query_response_headers_received')
           streamRequestId = result.request_id
           streamResponse = result.response
@@ -2603,56 +2687,7 @@ async function* queryModel(
     stopReason = null
     isAdvisorInProgress = false
 
-    // Streaming idle timeout watchdog: abort the stream if no chunks arrive
-    // for STREAM_IDLE_TIMEOUT_MS. Unlike the stall detection below (which only
-    // fires when the *next* chunk arrives), this uses setTimeout to actively
-    // kill hung streams. Without this, a silently dropped connection can hang
-    // the session indefinitely since the SDK's request timeout only covers the
-    // initial fetch(), not the streaming body.
     const streamProvider = requestProvider
-    const isAgentRouterRequest = streamProvider === 'agentrouter'
-    // Enable the idle watchdog by default for third-party gateway/compat
-    // providers (opencode, opencodego, openrouter, …), where a silent
-    // mid-stream connection drop otherwise hangs the turn forever. Anthropic-
-    // native routes (firstParty/bedrock/vertex/foundry) stay opt-in so the
-    // default path is unchanged. Kill-switches preserved: the global
-    // CLAUDE_DISABLE_STREAM_WATCHDOG and the agentrouter-specific
-    // AGENTROUTER_DISABLE_STREAM_WATCHDOG.
-    const isThirdPartyStreamProvider = isThirdPartyProvider(streamProvider)
-    const streamWatchdogDisabledByEnv =
-      isEnvTruthy(process.env.CLAUDE_DISABLE_STREAM_WATCHDOG) ||
-      (isAgentRouterRequest &&
-        isEnvTruthy(process.env.AGENTROUTER_DISABLE_STREAM_WATCHDOG))
-    const streamWatchdogEnabled =
-      isEnvTruthy(process.env.CLAUDE_ENABLE_STREAM_WATCHDOG) ||
-      (isThirdPartyStreamProvider && !streamWatchdogDisabledByEnv)
-    const configuredStreamIdleTimeoutMs = parseInt(
-      (isAgentRouterRequest
-        ? process.env.AGENTROUTER_STREAM_IDLE_TIMEOUT_MS
-        : undefined) ||
-        process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS ||
-        '',
-      10,
-    )
-    // Default idle budget matches the request timeout (~300s) rather than an
-    // aggressive SLA: this watchdog exists only to bound a genuinely dead
-    // stream (which otherwise hangs forever — the streaming body has no other
-    // timeout), NOT to kill slow-but-alive streams. Since the timer resets on
-    // every chunk (see the for-await below), a shorter default false-positives
-    // on legitimate long gaps: slow time-to-first-token on a busy gateway, or a
-    // compat lane that buffers the thinking phase before emitting the answer.
-    // Lower it via CLAUDE_STREAM_IDLE_TIMEOUT_MS if you want faster dead-stream
-    // detection and accept the false-positive risk.
-    const STREAM_IDLE_TIMEOUT_MS =
-      Number.isFinite(configuredStreamIdleTimeoutMs) &&
-      configuredStreamIdleTimeoutMs > 0
-        ? configuredStreamIdleTimeoutMs
-        : isAgentRouterRequest
-          ? 300_000
-          : isThirdPartyStreamProvider
-            ? 300_000
-            : 90_000
-    const STREAM_IDLE_WARNING_MS = STREAM_IDLE_TIMEOUT_MS / 2
 
     // Degenerate output-loop guard. The idle watchdog above bounds a stream
     // that stopped saying anything; this one bounds a stream that will not
@@ -2684,7 +2719,15 @@ async function* queryModel(
       detection: RepetitionDetection
     } | null = null
 
+    // Streaming idle timeout watchdog: abort the stream when it stays silent
+    // for streamIdleTimeoutMs. Unlike the stall detection below (which only
+    // fires when the *next* chunk arrives), this uses setTimeout to actively
+    // kill hung streams. Without this, a silently dropped connection can hang
+    // the session indefinitely since the SDK's request timeout only covers the
+    // initial fetch(), not the streaming body.
     let streamIdleAborted = false
+    let streamIdleReason: string | undefined
+    let endedByEscape = false
     // performance.now() snapshot when watchdog fires, for measuring abort propagation delay
     let streamWatchdogFiredAt: number | null = null
     let streamIdleWarningTimer: ReturnType<typeof setTimeout> | null = null
@@ -2698,12 +2741,15 @@ async function* queryModel(
         clearTimeout(streamIdleTimer)
         streamIdleTimer = null
       }
+      clearTimeout(slowSendingTimer)
     }
     function resetStreamIdleTimer(): void {
       clearStreamIdleTimers()
-      if (!streamWatchdogEnabled) {
+      if (streamIdleTimeoutMs === undefined) {
         return
       }
+      activity?.event()
+      const streamIdleWarningMs = streamIdleTimeoutMs / 2
       streamIdleWarningTimer = setTimeout(
         warnMs => {
           logForDebugging(
@@ -2712,27 +2758,45 @@ async function* queryModel(
           )
           logForDiagnosticsNoPII('warn', 'cli_streaming_idle_warning')
         },
-        STREAM_IDLE_WARNING_MS,
-        STREAM_IDLE_WARNING_MS,
+        streamIdleWarningMs,
+        streamIdleWarningMs,
       )
-      streamIdleTimer = setTimeout(() => {
-        streamIdleAborted = true
-        streamWatchdogFiredAt = performance.now()
-        logForDebugging(
-          `Streaming idle timeout: no chunks received for ${STREAM_IDLE_TIMEOUT_MS / 1000}s, aborting stream`,
-          { level: 'error' },
-        )
-        logForDiagnosticsNoPII('error', 'cli_streaming_idle_timeout')
-        logEvent('tengu_streaming_idle_timeout', {
-          model:
-            options.model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          request_id: (streamRequestId ??
-            'unknown') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          timeout_ms: STREAM_IDLE_TIMEOUT_MS,
-        })
-        releaseStreamResources()
-      }, STREAM_IDLE_TIMEOUT_MS)
+      streamIdleTimer = setTimeout(onStreamSilent, streamIdleTimeoutMs, streamIdleTimeoutMs)
+      noticeSlowSending(SLOW_SENDING_MS)
     }
+    function onStreamSilent(limitMs: number): void {
+      // Sending a long conversation makes no event, but it is no silence.
+      const msLeft = activity?.msLeft(limitMs) ?? 0
+      if (msLeft > 0) {
+        streamIdleTimer = setTimeout(onStreamSilent, msLeft, limitMs)
+        return
+      }
+      clearStreamIdleTimers()
+      streamIdleAborted = true
+      streamIdleReason = activity?.explain(PROVIDER_DISPLAY_NAMES[streamProvider], limitMs)
+      streamWatchdogFiredAt = performance.now()
+      logForDebugging(
+        `Streaming idle timeout: ${streamIdleReason ?? `no chunks received for ${limitMs / 1000}s`}, aborting stream`,
+        { level: 'error' },
+      )
+      logForDiagnosticsNoPII('error', 'cli_streaming_idle_timeout')
+      logEvent('tengu_streaming_idle_timeout', {
+        model:
+          options.model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+        request_id: (streamRequestId ??
+          'unknown') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+        timeout_ms: limitMs,
+      })
+      releaseStreamResources()
+    }
+    // Left alone, a request that is still going out goes on next to the one
+    // the user types next, and is answered and paid for.
+    function endOnEscape(): void {
+      if (!activity?.stillSending()) return
+      endedByEscape = true
+      releaseStreamResources()
+    }
+    if (activity) signal.addEventListener('abort', endOnEscape, { once: true })
     resetStreamIdleTimer()
 
     startSessionActivity('api_call')
@@ -2753,6 +2817,8 @@ async function* queryModel(
 
       for await (const part of streamEvents) {
         resetStreamIdleTimer()
+        // The SDK hands over events, where a lane reports every read.
+        if (usesAnthropicMessagesWire(streamProvider)) activity?.heard()
         // OpenRouter buffers a preamble until its tool batch is complete.
         // Network progress resets the watchdog without leaking partial output
         // into the transcript, UI or public SDK stream.
@@ -3251,6 +3317,8 @@ async function* queryModel(
       // Clear the idle timeout watchdog now that the stream loop has exited
       clearStreamIdleTimers()
 
+      if (endedByEscape) throw new APIUserAbortError()
+
       // If the stream was aborted by our idle timeout watchdog, fall back to
       // non-streaming retry rather than treating it as a completed stream.
       if (streamIdleAborted) {
@@ -3277,7 +3345,9 @@ async function* queryModel(
         // Prevent double-emit: this throw lands in the catch block below,
         // whose exit_path='error' probe guards on streamWatchdogFiredAt.
         streamWatchdogFiredAt = null
-        throw new Error('Stream idle timeout - no chunks received')
+        // The old wording stays recognizable, also for /fallback (detect.ts).
+        const idleTimeout = 'Stream idle timeout - no chunks received'
+        throw new Error(streamIdleReason ? `${streamIdleReason} (${idleTimeout})` : idleTimeout)
       }
 
       // Detect when the stream completed without producing any assistant messages.
@@ -3529,6 +3599,8 @@ async function* queryModel(
           ? 'watchdog'
           : 'other') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
+      // This sends the whole chat once more.
+      noticeSlowSending(SLOW_SENDING_MS)
       const result = yield* executeNonStreamingRequest(
         { model: options.model, source: options.querySource },
         {
@@ -3547,6 +3619,7 @@ async function* queryModel(
         },
         params => captureAPIRequest(params, options.querySource),
         streamRequestId,
+        activity,
       )
 
       const m: AssistantMessage = {
@@ -3575,6 +3648,7 @@ async function* queryModel(
       yield m
     } finally {
       clearStreamIdleTimers()
+      signal.removeEventListener('abort', endOnEscape)
     }
     }
   } catch (errorFromRetry) {
@@ -3789,6 +3863,7 @@ async function* queryModel(
       return
     }
   } finally {
+    clearTimeout(slowSendingTimer)
     stopSessionActivity('api_call')
     // Must be in the finally block: if the generator is terminated early
     // via .return() (e.g. consumer breaks out of for-await-of, or query.ts

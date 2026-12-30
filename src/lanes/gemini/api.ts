@@ -78,6 +78,7 @@ import {
 import { parseGeminiApiSSE as parseGeminiApiSSEEvent } from './api_sse.js'
 import { markAntigravityRetryHandled, retryAntigravityRequest } from './antigravity_retry.js'
 import { reportProviderRetry } from '../../services/api/providerRetryBudget.js'
+import { trackedFetch, type RequestActivity } from '../../services/api/requestActivity.js'
 import { isCertificateError } from '../../services/api/errorUtils.js'
 import { hasLongProviderCooldown } from '../../services/api/transport_error.js'
 
@@ -307,13 +308,14 @@ async function fetchCodeAssistEndpoint(
   opts: {
     timeoutMs: number
     signal?: AbortSignal
+    activity?: RequestActivity
   },
 ): Promise<Response> {
   if (opts.timeoutMs <= 0) {
-    return fetch(url, {
+    return trackedFetch(url, {
       ...init,
       signal: opts.signal ?? init.signal,
-    })
+    }, opts.activity)
   }
 
   if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -569,10 +571,13 @@ class GeminiApiClient {
    * with exponential backoff + jitter, mirroring gemini-cli's retry.ts.
    * Once the stream starts yielding chunks we can't rewind, so mid-stream
    * errors surface to the caller.
+   *
+   * `activity` is told what an Antigravity request is doing (requestActivity.ts).
    */
   async *streamGenerateContent(
     request: Record<string, unknown>,
     signal?: AbortSignal,
+    activity?: RequestActivity,
   ): AsyncGenerator<GeminiStreamChunk> {
     const model = (request as any).model ?? 'gemini-2.5-pro'
     const body = { ...request }
@@ -673,6 +678,7 @@ class GeminiApiClient {
                 timeoutMs: fastAntigravityGemini
                   ? antigravityGeminiEndpointTimeoutMs(i, urls.length, i === 0 && onPinnedHost)
                   : 0,
+                activity,
               },
             )
             try {
@@ -849,7 +855,7 @@ class GeminiApiClient {
           if (executor === 'antigravity') {
             // A 200 header is not output. Recover a connection dropped before
             // the first SSE chunk under the same budget and identical envelope.
-            const iterator = parseCodeAssistSSE(resp.body, envelope => dispatch?.envelope(envelope))
+            const iterator = parseCodeAssistSSE(resp.body, envelope => dispatch?.envelope(envelope), activity)
             try {
               const first = await iterator.next()
               if (first.done) {

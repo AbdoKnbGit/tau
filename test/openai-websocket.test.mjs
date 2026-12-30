@@ -368,6 +368,58 @@ test('a hook keeps a socket of its own, so the conversation\'s request keeps its
   assert.equal(seen.socketRequests.length, 4)
 })
 
+// What Tau asks for after a stream broke off: the whole answer in one piece,
+// with a time limit.
+function askWithoutStreaming({ signal, timeout, activity }) {
+  return r.createProviderShim('openai', 'repl_main_thread').beta.messages.create({
+    model: 'gpt-5.6-luna', messages: [{ role: 'user', content: 'hello' }],
+    system: 'Fixture instructions', tools: conversationTools, max_tokens: 64, sessionId: 'conversation-fixture',
+  }, { signal, timeout, activity })
+}
+const reports = answers => ({ sending() {}, sizeOnTheWire() {}, heard() {}, msLeft: () => 0, stillSending: () => true, ...answers })
+const waitUntil = async done => {
+  for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 25))
+}
+
+test('a request given up at its limit does not go on next to the one that follows', async () => {
+  seen.answerDelayMs = 1500
+  const msLeft = () => (seen.socketRequests.length ? 0 : 50)
+  await assert.rejects(askWithoutStreaming({ timeout: 300, activity: reports({ msLeft }) }), /error 408: Request timed out after 300ms/)
+  await waitUntil(() => wss.clients.size === 0)
+  assert.equal(wss.clients.size, 0)
+  seen.answerDelayMs = 0
+  const answer = await askWithoutStreaming({ timeout: 5000, activity: reports() })
+  assert.equal(answer.usage.output_tokens, 2)
+  assert.equal(seen.httpRequests.length, 0, 'the follower has a socket again')
+  assert.equal(seen.connections.length, 2)
+})
+
+test('the limit of a request does not count its sending', async () => {
+  seen.answerDelayMs = 700
+  let asked = 0
+  const answer = await askWithoutStreaming({ timeout: 200, activity: reports({ msLeft: () => (asked++, 200) }) })
+  assert.equal(answer.usage.output_tokens, 2)
+  assert.ok(asked >= 2, `asked ${asked} times`)
+})
+
+test('Escape ends a request that is still going out, and no other', async () => {
+  seen.answerDelayMs = 1500
+  const escape = new AbortController()
+  const sending = assert.rejects(askWithoutStreaming({ signal: escape.signal, timeout: 5000, activity: reports() }), { name: 'AbortError' })
+  await waitUntil(() => seen.socketRequests.length === 1)
+  escape.abort()
+  await sending
+  await waitUntil(() => wss.clients.size === 0)
+  assert.equal(wss.clients.size, 0)
+  // One the provider has goes on: its connection keeps the prompt cache.
+  const later = new AbortController()
+  const received = askWithoutStreaming({ signal: later.signal, timeout: 5000, activity: reports({ stillSending: () => false }) })
+  await waitUntil(() => seen.socketRequests.length === 2)
+  later.abort()
+  assert.equal((await received).usage.output_tokens, 2)
+  assert.equal(wss.clients.size, 1)
+})
+
 test('a refused upgrade sends the request over HTTP', async () => {
   seen.refuse = true
   await send()

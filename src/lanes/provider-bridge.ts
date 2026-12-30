@@ -46,6 +46,7 @@ import { isProviderFailureBlock } from './shared/provider_failure.js'
 import { servedDefaultModel } from './shared/served_default.js'
 import { isAntigravityModelId, isAntigravityGeminiModel } from '../services/api/providers/gemini_code_assist.js'
 import { getProviderSetupWindow, ProviderSetupTimeoutError } from '../services/api/providerRetryBudget.js'
+import { whenDue } from '../services/api/requestActivity.js'
 
 /**
  * Lanes whose wire format always carries attachments natively. Their
@@ -129,6 +130,7 @@ async function primeFirstProviderEvent(
   providerHint: string | undefined,
   callerSignal?: AbortSignal,
   resolvedModel?: string,
+  activity?: ProviderRequestParams['activity'],
 ): Promise<IteratorResult<AnthropicStreamEvent>> {
   const timeoutMs = nativeFirstEventTimeoutMs(providerHint)
   // A slow warm Gemini host may need more than 30s before sending headers.
@@ -142,7 +144,7 @@ async function primeFirstProviderEvent(
   if (remainingMs !== null && remainingMs <= 0) {
     throw new ProviderSetupTimeoutError('Antigravity Gemini', setupWindow!.timeoutMs)
   }
-  let timeout: ReturnType<typeof setTimeout> | undefined
+  let endWatch: (() => void) | undefined
   let abortListener: (() => void) | undefined
   const callerAbort = new Promise<never>((_, reject) => {
     if (!callerSignal) return
@@ -153,26 +155,37 @@ async function primeFirstProviderEvent(
       callerSignal.addEventListener('abort', abortListener, { once: true })
     }
   })
+  const startedAt = Date.now()
+  const sentBeforeMs = activity?.sendingMs() ?? 0
+  const sendingMs = (): number => (activity?.sendingMs() ?? 0) - sentBeforeMs
   const firstEvent = iterator.next()
   const watchdog = new Promise<never>((_, reject) => {
-    if (remainingMs === null) return
-    timeout = setTimeout(() => {
+    if (remainingMs === null || timeoutMs === null) return
+    // The window is for the answer. The time the request takes to get out does
+    // not count, as long as the line takes more of it (requestActivity.ts).
+    const msLeft = (): number => activity
+      ? Math.min(startedAt + remainingMs + sendingMs() - Date.now(), activity.msLeft(timeoutMs))
+      : 0
+    endWatch = whenDue(remainingMs, msLeft, () => {
       const timeoutError = new Error(
         `Stream idle timeout - no chunks received for ${timeoutMs}ms`,
       )
       reject(
-        setupWindow ? new ProviderSetupTimeoutError('Antigravity Gemini', setupWindow.timeoutMs) : createRetryableConnectionError(
+        setupWindow ? new ProviderSetupTimeoutError(
+          'Antigravity Gemini', setupWindow.timeoutMs, activity?.explain('Antigravity', timeoutMs),
+        ) : createRetryableConnectionError(
           'Native provider stream setup timed out',
           timeoutError,
         ),
       )
       controller.abort()
-    }, remainingMs)
+    })
   })
   try {
     return await Promise.race([firstEvent, callerAbort, watchdog])
   } finally {
-    if (timeout !== undefined) clearTimeout(timeout)
+    endWatch?.()
+    if (setupWindow) setupWindow.deadlineAt += sendingMs()
     if (callerSignal && abortListener) {
       callerSignal.removeEventListener('abort', abortListener)
     }
@@ -308,6 +321,7 @@ export class LaneBackedProvider implements BaseProvider {
         thinking: params.thinking,
         effortValue: params.effortValue,
         signal: controller.signal,
+        ...(params.activity ? { activity: params.activity } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(lane.name === 'codex' && params.turnId ? { turnId: params.turnId } : {}),
         ...(params.querySource ? { querySource: params.querySource } : {}),
@@ -352,6 +366,7 @@ export class LaneBackedProvider implements BaseProvider {
         providerHint,
         callerSignal,
         resolvedModel,
+        params.activity,
       )
     } catch (error) {
       controller.abort()
@@ -391,9 +406,12 @@ export class LaneBackedProvider implements BaseProvider {
     return providerStream
   }
 
-  async create(params: ProviderRequestParams): Promise<AnthropicMessage> {
+  /** `givenUp` ends the request once nobody waits for its answer any more. */
+  async create(params: ProviderRequestParams, givenUp?: AbortSignal): Promise<AnthropicMessage> {
     // Non-streaming path: drain the stream and build the final message.
     const streamResult = await this.stream({ ...params, stream: false })
+    givenUp?.addEventListener('abort', () => streamResult.abort(), { once: true })
+    if (givenUp?.aborted) streamResult.abort()
     return assembleFinalMessage(streamResult, await servedDefaultModel(this.lane, this.providerHint, this.lane.resolveModel(params.model)))
   }
 

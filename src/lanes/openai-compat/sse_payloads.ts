@@ -1,3 +1,5 @@
+import type { RequestActivity } from '../../services/api/requestActivity.js'
+
 /**
  * The `data:` payload of each server-sent event in a response body, in order.
  * Events split on a blank line; multi-line data joins with '\n'; `[DONE]` and
@@ -5,6 +7,7 @@
  */
 export async function* readSseDataPayloads(
   body: ReadableStream<Uint8Array>,
+  activity?: RequestActivity,
 ): AsyncGenerator<string> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -20,6 +23,7 @@ export async function* readSseDataPayloads(
   try {
     while (true) {
       const { done, value } = await reader.read()
+      if (value) activity?.heard(value)
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
       buffer = buffer.replace(/\r\n/g, '\n')
 

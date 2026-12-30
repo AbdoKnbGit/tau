@@ -10,6 +10,7 @@
  */
 
 import type { AnthropicStreamEvent } from '../../services/api/providers/base_provider.js'
+import type { RequestActivity } from '../../services/api/requestActivity.js'
 import {
   openAIStreamToAnthropicEvents,
   type OpenAIChatCompletionChunk,
@@ -57,6 +58,8 @@ const RAW_PAYLOAD_LIMIT = 2_000
 
 export async function collectClineStream(
   body: ReadableStream<Uint8Array>,
+  /** Told of every read: the answer is collected whole, so none of it is an event before its end. */
+  activity?: RequestActivity,
 ): Promise<ClineCollectedStream> {
   const state: ClineStreamState = {
     dataEvents: 0,
@@ -66,7 +69,7 @@ export async function collectClineStream(
     nonSseText: '',
   }
   const events: AnthropicStreamEvent[] = []
-  const chunks = normalizeClineChunks(readClineSse(body, state), state)
+  const chunks = normalizeClineChunks(readClineSse(body, state, activity), state)
   for await (const event of openAIStreamToAnthropicEvents(chunks)) {
     events.push(event)
   }
@@ -274,6 +277,7 @@ function takeData(
 async function* readClineSse(
   body: ReadableStream<Uint8Array>,
   state: ClineStreamState,
+  activity: RequestActivity | undefined,
 ): AsyncGenerator<OpenAIChatCompletionChunk> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -303,6 +307,7 @@ async function* readClineSse(
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
+      activity?.heard(value)
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
       buffer = lines.pop() ?? ''

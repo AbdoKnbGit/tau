@@ -35,6 +35,7 @@ import {
 import { getProviderBaseUrl } from '../../utils/auth.js'
 import { loadProviderKey } from '../../services/api/auth/api_key_manager.js'
 import { refreshClineOAuth } from '../../services/api/auth/oauth_services.js'
+import { trackedFetch } from '../../services/api/requestActivity.js'
 import {
   buildOpenAICompatToolUsageRules,
 } from '../shared/mcp_bridge.js'
@@ -561,7 +562,7 @@ export class ClineLane implements Lane {
       return blankUsage()
     }
 
-    let collected = await this._collectResponseEvents(response)
+    let collected = await this._collectResponseEvents(response, params.activity)
     if (collected.failure) {
       yield* emitStreamFailure(collected.failure, model)
       return collected.usage
@@ -596,7 +597,7 @@ export class ClineLane implements Lane {
         return blankUsage()
       }
 
-      collected = await this._collectResponseEvents(response)
+      collected = await this._collectResponseEvents(response, params.activity)
       if (collected.failure) {
         yield* emitStreamFailure(collected.failure, model)
         return collected.usage
@@ -672,12 +673,12 @@ export class ClineLane implements Lane {
         promptCache: cacheShape !== null,
       })
 
-      response = await fetch(`${this._apiRoot(params.providerHint)}/chat/completions`, {
+      response = await trackedFetch(`${this._apiRoot(params.providerHint)}/chat/completions`, {
         method: 'POST',
         headers: this._buildHeaders(auth, params.sessionId),
         body: JSON.stringify(body),
         signal: params.signal,
-      })
+      }, params.activity)
       if (response.ok) return response
 
       const errText = await response.clone().text().catch(() => '')
@@ -704,7 +705,10 @@ export class ClineLane implements Lane {
     return response!
   }
 
-  private async _collectResponseEvents(response: Response): Promise<ClineCollectedStream> {
+  private async _collectResponseEvents(
+    response: Response,
+    activity: LaneProviderCallParams['activity'],
+  ): Promise<ClineCollectedStream> {
     if (!response.body) {
       return {
         events: [],
@@ -712,7 +716,7 @@ export class ClineLane implements Lane {
         failure: { kind: 'empty', message: 'no response body', raw: '' },
       }
     }
-    return collectClineStream(response.body)
+    return collectClineStream(response.body, activity)
   }
 
   private _buildRequestBody(opts: {

@@ -43,6 +43,7 @@ import type {
   GeminiStreamChunk,
 } from '../adapters/gemini_to_anthropic.js'
 import type { ModelInfo } from './base_provider.js'
+import type { RequestActivity } from '../requestActivity.js'
 import {
   ANTIGRAVITY_API_VERSION,
   ANTIGRAVITY_ENDPOINT_DAILY,
@@ -1727,10 +1728,12 @@ export function warmupCodeAssist(
  *
  * `onEnvelope` sees each parsed event before unwrapping, for diagnostics
  * that need its `traceId` or an in-band `error`. It cannot change the chunks.
+ * `activity` hears of every read, also of those that complete no event.
  */
 export async function* parseCodeAssistSSE(
   body: ReadableStream<Uint8Array>,
   onEnvelope?: (envelope: object) => void,
+  activity?: RequestActivity,
 ): AsyncGenerator<GeminiStreamChunk> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -1799,6 +1802,7 @@ export async function* parseCodeAssistSSE(
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
+      activity?.heard(value)
 
       buffer += decoder.decode(value, { stream: true })
 

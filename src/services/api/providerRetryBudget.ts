@@ -35,8 +35,9 @@ export function getProviderSetupWindow(key: string, timeoutMs: number): Provider
 export class ProviderSetupTimeoutError extends Error {
   readonly isRetryable = false
 
-  constructor(provider: string, timeoutMs: number) {
-    super(`${provider} response timed out after ${timeoutMs}ms before any output`)
+  constructor(provider: string, timeoutMs: number, reason?: string) {
+    const limit = `${provider} response timed out after ${timeoutMs}ms before any output`
+    super(reason ? `${reason} (${limit})` : limit)
     this.name = 'ProviderSetupTimeoutError'
   }
 }

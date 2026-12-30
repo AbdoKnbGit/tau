@@ -117,6 +117,7 @@ import {
   OPENCODE_MAX_OUTPUT_TOKENS,
   OpenCodeResponsesStream,
 } from './opencode_responses.js'
+import { trackedFetch } from '../../services/api/requestActivity.js'
 import { readSseDataPayloads } from './sse_payloads.js'
 import { listXaiModels, streamXaiResponses } from './xai_responses.js'
 import { listMetaModels, streamMetaResponses } from './meta_responses.js'
@@ -686,6 +687,7 @@ export class OpenAICompatLane implements Lane {
         signal,
         thinking,
         effortValue: params.effortValue,
+        activity: params.activity,
       }
       if (route === 'messages') {
         return yield* streamOpenCodeAnthropicRoute(provider, cfg, routeParams, cacheSessionId)
@@ -883,7 +885,7 @@ export class OpenAICompatLane implements Lane {
     // unchanged.
     if (provider === 'ollama') {
       const ollamaUsage = yield* streamOllamaNative(
-        cfg, body, model, signal, isLocalRequest, !!thinking && thinking.type !== 'disabled', preload, params.effortValue,
+        cfg, body, model, signal, isLocalRequest, !!thinking && thinking.type !== 'disabled', preload, params.effortValue, params.activity,
       )
       return ollamaUsage
     }
@@ -1040,12 +1042,12 @@ export class OpenAICompatLane implements Lane {
     let answerRoomRetried = false
     for (;;) {
       try {
-        response = await fetch(url, {
+        response = await trackedFetch(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
           signal,
-        })
+        }, params.activity)
       } catch (err: any) {
         mistralCacheDebug?.finish(isAbortError(err, signal) ? 'aborted' : 'transport_error', diagnosticUsage())
         // A request that never received a response produced nothing durable.
@@ -1272,6 +1274,8 @@ export class OpenAICompatLane implements Lane {
     try {
       reading: while (true) {
         const { done, value } = await reader.read()
+        // Keep-alive lines and the pieces of a tool call make no event of their own.
+        if (value) params.activity?.heard(value)
         const decodedText = done ? decoder.decode() : decoder.decode(value, { stream: true })
         let lines: string[]
         if (openRouterFrames) {
@@ -2301,7 +2305,7 @@ type OpenCodeRouteParams = Pick<
   LaneProviderCallParams,
   'model' | 'messages' | 'system' | 'tools' | 'max_tokens'
   | 'temperature' | 'stop_sequences' | 'signal' | 'thinking'
-  | 'effortValue'
+  | 'effortValue' | 'activity'
 >
 
 /** The session's own thinking level, when its thinking is on. */
@@ -2462,7 +2466,7 @@ async function postOpenCodeRoute(
   url: string,
   headers: Record<string, string>,
   body: unknown,
-  signal: AbortSignal | undefined,
+  { signal, activity }: Pick<OpenCodeRouteParams, 'signal' | 'activity'>,
 ): Promise<Response> {
   const RETRYABLE_STATUSES = new Set([500, 502, 503, 504, 529])
   const MAX_STATUS_RETRIES = 3
@@ -2474,12 +2478,12 @@ async function postOpenCodeRoute(
       if (signal?.aborted) break
     }
     try {
-      response = await fetch(url, {
+      response = await trackedFetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
         signal,
-      })
+      }, activity)
       connectionError = null
     } catch (error) {
       connectionError = error
@@ -2565,7 +2569,7 @@ async function* streamOpenCodeAnthropicRoute(
     },
   })
 
-  const response = await postOpenCodeRoute(provider, url, headers, body, params.signal)
+  const response = await postOpenCodeRoute(provider, url, headers, body, params)
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '')
@@ -2603,6 +2607,7 @@ async function* streamOpenCodeAnthropicRoute(
   try {
     while (true) {
       const { done, value } = await reader.read()
+      if (value) params.activity?.heard(value)
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
       buffer = buffer.replace(/\r\n/g, '\n')
 
@@ -2753,10 +2758,10 @@ async function* runOpenCodeRouteStream(
   url: string,
   headers: Record<string, string>,
   body: unknown,
-  params: Pick<OpenCodeRouteParams, 'model' | 'signal'>,
+  params: Pick<OpenCodeRouteParams, 'model' | 'signal' | 'activity'>,
   stream: OpenCodeRouteStream,
 ): AsyncGenerator<AnthropicStreamEvent, NormalizedUsage> {
-  const response = await postOpenCodeRoute(provider, url, headers, body, params.signal)
+  const response = await postOpenCodeRoute(provider, url, headers, body, params)
   if (!response.ok) {
     const errText = await response.text().catch(() => '')
     throwRetryableProviderHttpError(provider, response, errText)
@@ -2770,7 +2775,7 @@ async function* runOpenCodeRouteStream(
   }
 
   const responseBody = response.body
-  for await (const payload of readSseDataPayloads(responseBody)) {
+  for await (const payload of readSseDataPayloads(responseBody, params.activity)) {
     let parsed: unknown
     try {
       parsed = JSON.parse(payload)
@@ -3889,6 +3894,7 @@ async function* streamOllamaNative(
   preload = false,
   /** The session's effort, which an Ollama Cloud model inherits when it has that level. */
   effortValue?: LaneProviderCallParams['effortValue'],
+  activity?: LaneProviderCallParams['activity'],
 ): AsyncGenerator<AnthropicStreamEvent, NormalizedUsage> {
   // An Ollama Cloud model goes to ollama.com with the saved API key, or
   // through the signed-in Ollama app when there is none (ollamaCloudRoute).
@@ -4025,12 +4031,12 @@ async function* streamOllamaNative(
 
   const send = async (payload: Record<string, unknown>): Promise<Response> => {
     try {
-      return await fetch(url, {
+      return await trackedFetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
         signal,
-      })
+      }, activity)
     } catch (err: any) {
       if (isAbortError(err, signal)) throw err
       throw createProviderConnectionError('ollama', err)
@@ -4114,6 +4120,7 @@ async function* streamOllamaNative(
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
+      activity?.heard(value)
       buffer += decoder.decode(value, { stream: true })
 
       // /api/chat is NDJSON: each line is a complete JSON object.

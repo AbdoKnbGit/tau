@@ -610,7 +610,9 @@ export class GeminiLane implements Lane {
     if (querySource === 'repl_main_thread') cancelAntigravityClaudeKeepAlive()
 
     try {
-      const stream = geminiApi.streamGenerateContent(request, signal)
+      const stream = geminiApi.streamGenerateContent(
+        request, signal, isAntigravityRequest ? params.activity : undefined,
+      )
 
       for await (const chunk of stream) {
         if (signal.aborted) break

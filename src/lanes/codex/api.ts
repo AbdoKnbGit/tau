@@ -33,6 +33,7 @@
 
 import { isCertificateError } from '../../services/api/errorUtils.js'
 import { getProviderRetryBudget, reportProviderRetry } from '../../services/api/providerRetryBudget.js'
+import { trackedFetch, type RequestActivity } from '../../services/api/requestActivity.js'
 import {
   isTerminalProviderQuotaText,
   LONG_PROVIDER_COOLDOWN_MS,
@@ -612,6 +613,7 @@ export class CodexApiClient {
     signal?: AbortSignal,
     turnId?: string,
     querySource?: string,
+    activity?: RequestActivity,
   ): AsyncGenerator<CodexStreamEvent> {
     const sessionId = request.prompt_cache_key?.trim() || this.sessionCacheKey
     const turnState = this.turnStates.get(sessionId, turnId)
@@ -669,6 +671,7 @@ export class CodexApiClient {
               socketKey,
               signal,
               headers => turnState.captureHeaders(headers),
+              activity,
             )
           } catch (error) {
             if (error instanceof CodexWebSocketHttpError) throw new CodexApiError(error.status, error.body, parseRetryAfterMs(error.retryAfter ?? null))
@@ -703,7 +706,7 @@ export class CodexApiClient {
     cacheCapture = this.cacheDiagnostics.capture(body, cacheCapture, sessionId)
     const response = await retryWithBackoff(
       async () => {
-        const resp = await fetch(`${this.baseUrl}/responses`, {
+        const resp = await trackedFetch(`${this.baseUrl}/responses`, {
           method: 'POST',
           // The request captured its session before any await. Use that same
           // key for headers so concurrent side requests cannot race the
@@ -711,7 +714,7 @@ export class CodexApiClient {
           headers: this.buildHeaders(sessionId, turnState.value),
           body: JSON.stringify(body),
           signal,
-        })
+        }, activity)
         if (!resp.ok) {
           const errText = await resp.text().catch(() => '')
           const retryAfterMs = parseRetryAfterMs(resp.headers.get('retry-after'))
@@ -733,6 +736,7 @@ export class CodexApiClient {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        activity?.heard(value)
         buffer += decoder.decode(value, { stream: true })
 
         const lines = buffer.split('\n')

@@ -48,6 +48,7 @@ import {
   type OpenAIChatCompletionChunk,
 } from '../adapters/openai_to_anthropic.js'
 import { parseOpenRouterSSE } from '../../../lanes/openai-compat/openrouter_sse.js'
+import { trackedFetch } from '../requestActivity.js'
 import {
   anthropicToResponsesInput,
   anthropicToolsToResponsesTools,
@@ -309,13 +310,13 @@ export class OpenAIProvider extends BaseProvider {
     this.finalizeChatCompletionsBody(body, model, optimized, messages, tools)
 
     const ac = new AbortController()
-    const response = await fetch(`${this.baseUrl}/chat/completions`, {
+    const response = await trackedFetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: this._headers(model),
       body: JSON.stringify(body),
-      signal: this.name === 'openrouter' && optimized.signal
+      signal: (this.name === 'openrouter' || this.name === 'commandcode') && optimized.signal
         ? AbortSignal.any([ac.signal, optimized.signal]) : ac.signal,
-    })
+    }, optimized.activity)
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
@@ -391,11 +392,12 @@ export class OpenAIProvider extends BaseProvider {
     if (effort) body.reasoning_effort = effort
     this.finalizeChatCompletionsBody(body, model, optimized, messages, tools)
 
-    const response = await fetch(`${this.baseUrl}/chat/completions`, {
+    const response = await trackedFetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: this._headers(model),
       body: JSON.stringify(body),
-    })
+      ...(this.name === 'commandcode' && { signal: optimized.signal }),
+    }, optimized.activity)
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '')
@@ -409,9 +411,9 @@ export class OpenAIProvider extends BaseProvider {
   }
 
   protected parseChatCompletionStream(
-    response: Response, _params: ProviderRequestParams,
+    response: Response, params: ProviderRequestParams,
   ): AsyncIterable<OpenAIChatCompletionChunk> {
-    return this._parseSSE(response.body!)
+    return this._parseSSE(response.body!, params.activity)
   }
 
   protected transformChatCompletionStream(
@@ -830,6 +832,7 @@ export class OpenAIProvider extends BaseProvider {
 
   protected async *_parseSSE(
     body: ReadableStream<Uint8Array>,
+    activity?: ProviderRequestParams['activity'],
   ): AsyncGenerator<OpenAIChatCompletionChunk> {
     if (this.name === 'openrouter') {
       yield* parseOpenRouterSSE(body)
@@ -843,6 +846,7 @@ export class OpenAIProvider extends BaseProvider {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        activity?.heard(value)
 
         buffer += decoder.decode(value, { stream: true })
 

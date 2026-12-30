@@ -26,9 +26,10 @@ const { geminiApi } = await import('./api.js')
 const { GeminiLane } = await import('./loop.js')
 const { LaneBackedProvider } = await import('../provider-bridge.js')
 const { withProviderRetryState, ProviderSetupTimeoutError } = await import('../../services/api/providerRetryBudget.js')
+const { RequestActivity } = await import('../../services/api/requestActivity.js')
 const cache = await import('./antigravity_cache.js')
 
-const original = { fetch: globalThis.fetch, setTimeout, clearTimeout, now: Date.now }
+const original = { fetch: globalThis.fetch, setTimeout, clearTimeout, now: Date.now, performanceNow: performance.now }
 const envKeys = ['TAU_CACHE_DEBUG', 'TAU_ANTIGRAVITY_GEMINI_STICKY_TIMEOUT_MS', 'CLAUDE_STREAM_IDLE_TIMEOUT_MS', 'CLAUDE_DISABLE_STREAM_WATCHDOG', 'CLAUDE_ENABLE_STREAM_WATCHDOG']
 const env = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
 const timers = new Map<number, { at: number; callback: () => void }>()
@@ -77,6 +78,16 @@ function delayedHeaders(ms: number, signal?: AbortSignal | null): Promise<Respon
   })
 }
 
+/** A slow line: a piece of the request every ten seconds. Bun's fetch shows none of it, so this reports. */
+async function goesOut(activity: InstanceType<typeof RequestActivity>, ms: number): Promise<void> {
+  const pieces = ms / 10_000
+  activity.sending(pieces)
+  for (let piece = 0; piece < pieces; piece++) {
+    await new Promise<void>(done => { setTimeout(done, 10_000) })
+    activity.handedOver(1)
+  }
+}
+
 function track<T>(promise: Promise<T>) {
   const result: { done: boolean; value?: T; error?: unknown } = { done: false }
   void promise.then(value => { result.done = true; result.value = value }, error => { result.done = true; result.error = error })
@@ -101,6 +112,7 @@ async function test(name: string, run: () => Promise<void>) {
 try {
   geminiApi.configure({ antigravityOAuthToken: 'local-test-token', cliOAuthToken: undefined, apiKey: undefined })
   Date.now = () => time
+  performance.now = () => time
   globalThis.setTimeout = ((callback: (...args: any[]) => void, ms = 0, ...args: any[]) => {
     const id = ++sequence
     timers.set(id, { at: time + ms, callback: () => callback(...args) })
@@ -239,6 +251,62 @@ try {
     assert.equal(sent.length, 1)
   })
 
+  await test('the time a request takes to get out does not use up the 5 minutes', async () => {
+    const activity = new RequestActivity()
+    respond = async (_url, init) => {
+      await goesOut(activity, 400000)
+      return delayedHeaders(600000, init.signal)
+    }
+    const result = track(withProviderRetryState(new Map(), () => provider.stream({ ...params, activity })))
+    await tick(699999)
+    assert.equal(result.done, false)
+    await tick(1)
+    assert.ok(result.error instanceof ProviderSetupTimeoutError)
+    assert.match(result.error.message, /^Antigravity did not answer: the whole request went out, then nothing came back for 5 minutes\. .* \(Antigravity Gemini response timed out after 300000ms before any output\)$/)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0]!.signal?.aborted, true)
+  })
+
+  await test('a line that takes nothing more ends the request after 5 minutes', async () => {
+    const activity = new RequestActivity()
+    respond = async (_url, init) => {
+      await goesOut(activity, 200000)
+      activity.sending(3_000_000)
+      return delayedHeaders(600000, init.signal)
+    }
+    const result = track(withProviderRetryState(new Map(), () => provider.stream({ ...params, activity })))
+    await tick(499999)
+    assert.equal(result.done, false)
+    await tick(1)
+    assert.match((result.error as Error).message, /^This chat could not be sent: after 5 minutes only 0 KB of 3\.0 MB were out/)
+    assert.equal(sent.length, 1)
+  })
+
+  await test('the next attempt gets what the last one left, and its own sending does not count either', async () => {
+    const state = new Map()
+    const lane = { name: 'gemini', resolveModel: (model: string) => model,
+      async *streamAsProvider({ signal, activity }: any): AsyncGenerator<any> {
+        await goesOut(activity, 100000)
+        await delayedHeaders(200000, signal)
+        throw Object.assign(new Error('Gemini API error 429: temporary'), { status: 429, isRetryable: true })
+      } }
+    const failing = new LaneBackedProvider(lane as any, 'antigravity')
+    const first = track(withProviderRetryState(state, () => failing.stream({ ...params, activity: new RequestActivity() })))
+    await tick(300000)
+    assert.match((first.error as Error).message, /429/)
+    const activity = new RequestActivity()
+    respond = async (_url, init) => {
+      await goesOut(activity, 50000)
+      return delayedHeaders(200000, init.signal)
+    }
+    const second = track(withProviderRetryState(state, () => provider.stream({ ...params, activity })))
+    await tick(149999)
+    assert.equal(second.done, false)
+    await tick(1)
+    assert.ok(second.error instanceof ProviderSetupTimeoutError)
+    assert.equal(sent.length, 1)
+  })
+
   await test('transient HTTP errors recover on daily with the same request bytes', async () => {
     let refusals = 0
     respond = () => ++refusals < 4
@@ -258,6 +326,7 @@ try {
   globalThis.setTimeout = original.setTimeout
   globalThis.clearTimeout = original.clearTimeout
   Date.now = original.now
+  performance.now = original.performanceNow
   for (const key of envKeys) {
     if (env[key] === undefined) delete process.env[key]
     else process.env[key] = env[key]

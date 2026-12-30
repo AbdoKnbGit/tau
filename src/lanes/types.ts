@@ -135,6 +135,8 @@ export interface LaneProviderCallParams {
   thinking?: ProviderRequestParams['thinking']
   effortValue?: ProviderRequestParams['effortValue']
   signal: AbortSignal
+  /** The lane's transport reports the sending and the bytes heard here (requestActivity.ts). */
+  activity?: ProviderRequestParams['activity']
   /** Stable claudex session id for provider-side prompt-cache affinity. */
   sessionId?: string
   /** Internal OpenAI turn identity; never serialized as a Responses body field. */

@@ -1,5 +1,6 @@
 import { codexApi, CodexApiError, type CodexResponsesRequest, type CodexStreamEvent } from './api.js'
 import { isAbortError, isRetryableNetworkError, isRetryableProviderError } from '../../services/api/transport_error.js'
+import type { RequestActivity } from '../../services/api/requestActivity.js'
 import { logForDebugging } from '../../utils/debug.js'
 
 function isDisconnectedStream(error: unknown): boolean {
@@ -50,6 +51,7 @@ export async function* streamCodexWithNoOutputRetry(
   signal: AbortSignal,
   turnId?: string,
   querySource?: string,
+  activity?: RequestActivity,
 ): AsyncGenerator<CodexStreamEvent> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const pending: CodexStreamEvent[] = []
@@ -57,7 +59,7 @@ export async function* streamCodexWithNoOutputRetry(
     let started = false
     let completed = false
     try {
-      for await (const event of codexApi.streamResponses(request, signal, turnId, querySource)) {
+      for await (const event of codexApi.streamResponses(request, signal, turnId, querySource, activity)) {
         if (signal.aborted) return
         started = true
         const failure = transientStreamFailure(event)
