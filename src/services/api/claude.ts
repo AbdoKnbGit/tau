@@ -237,6 +237,7 @@ import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
 import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
+import { isLocalContextProvider } from '../../utils/model/localModelContext.js'
 import {
   normalizeModelStringForAPI,
   parseUserSpecifiedModel,
@@ -302,7 +303,8 @@ import {
   type RetryContext,
   withRetry,
 } from './withRetry.js'
-import { RequestActivity, SLOW_SENDING_MS } from './requestActivity.js'
+import { EndableEvents } from './endableEvents.js'
+import { endsOnEscape, RequestActivity, SLOW_SENDING_MS } from './requestActivity.js'
 import { shouldSuppressAntigravityReplay } from './antigravityReplayGuard.js'
 
 // Define a type that represents valid JSON values
@@ -989,6 +991,16 @@ export async function* queryModelWithStreaming({
 }
 
 /**
+ * How long a model on the user's own machine (Ollama, LM Studio, llama.cpp,
+ * vLLM) may take to say something. A slow one reads a long conversation for
+ * more than the five minutes that show a hosted provider is gone, and is silent
+ * meanwhile. Little speaks for a short limit there: a server that stops closes
+ * its connection, and Escape ends the wait. Only one that hangs must not hold
+ * a run that nobody watches forever.
+ */
+const LOCAL_MODEL_LIMIT_MS = 60 * 60_000
+
+/**
  * Per-attempt timeout for non-streaming fallback requests, in milliseconds.
  * Reads API_TIMEOUT_MS when set so slow backends and the streaming path
  * share the same ceiling.
@@ -1000,9 +1012,10 @@ export async function* queryModelWithStreaming({
  * Otherwise defaults to 300s — long enough for slow backends without
  * approaching the API's 10-minute non-streaming boundary.
  */
-function getNonstreamingFallbackTimeoutMs(): number {
+function getNonstreamingFallbackTimeoutMs(model: string): number {
   const override = parseInt(process.env.API_TIMEOUT_MS || '', 10)
   if (override) return override
+  if (isLocalContextProvider(resolveEffectiveAPIProvider(getAPIProvider(), model), model)) return LOCAL_MODEL_LIMIT_MS
   return isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) ? 120_000 : 300_000
 }
 
@@ -1025,8 +1038,10 @@ function getNonstreamingFallbackTimeoutMs(): number {
  * a busy gateway, or a compat lane that buffers the thinking phase before
  * emitting the answer. Lower it via CLAUDE_STREAM_IDLE_TIMEOUT_MS if you want
  * faster dead-stream detection and accept the false-positive risk.
+ *
+ * A model on the user's own machine gets LOCAL_MODEL_LIMIT_MS.
  */
-function getStreamIdleTimeoutMs(provider: APIProvider): number | undefined {
+function getStreamIdleTimeoutMs(provider: APIProvider, model: string): number | undefined {
   const isAgentRouterRequest = provider === 'agentrouter'
   const isThirdPartyStreamProvider = isThirdPartyProvider(provider)
   const disabledByEnv =
@@ -1046,6 +1061,7 @@ function getStreamIdleTimeoutMs(provider: APIProvider): number | undefined {
     10,
   )
   if (Number.isFinite(configuredMs) && configuredMs > 0) return configuredMs
+  if (isLocalContextProvider(provider, model)) return LOCAL_MODEL_LIMIT_MS
   return isThirdPartyStreamProvider ? 300_000 : 90_000
 }
 
@@ -1112,7 +1128,7 @@ export async function* executeNonStreamingRequest(
   /** Where the transport reports; the time limit then leaves out the sending. */
   activity?: RequestActivity,
 ): AsyncGenerator<SystemAPIErrorMessage, BetaMessage> {
-  const fallbackTimeoutMs = getNonstreamingFallbackTimeoutMs()
+  const fallbackTimeoutMs = getNonstreamingFallbackTimeoutMs(clientOptions.model)
   const generator = withRetry(
     () =>
       getAnthropicClient({
@@ -2502,7 +2518,7 @@ async function* queryModel(
   let isAdvisorInProgress = false
   const useAgentRouterPrimaryNonStreaming =
     shouldUseAgentRouterPrimaryNonStreaming(options.model)
-  const streamIdleTimeoutMs = getStreamIdleTimeoutMs(requestProvider)
+  const streamIdleTimeoutMs = getStreamIdleTimeoutMs(requestProvider, options.model)
   // What the request of the current attempt is doing, for the clock below.
   // Without the clock nobody would ask, and the transports keep their own limits.
   const newActivity = (): RequestActivity | undefined =>
@@ -2789,14 +2805,22 @@ async function* queryModel(
       })
       releaseStreamResources()
     }
-    // Left alone, a request that is still going out goes on next to the one
-    // the user types next, and is answered and paid for.
+    // The Anthropic SDK takes the signal and ends its own request on Escape.
+    // Any other request ends here: left alone it is answered to the last word
+    // and paid for, and its turn keeps the message typed next from being sent.
+    const lane = usesAnthropicMessagesWire(streamProvider)
+      ? undefined
+      : new EndableEvents(stream)
     function endOnEscape(): void {
-      if (!activity?.stillSending()) return
+      if (!endsOnEscape(options.querySource, activity)) return
       endedByEscape = true
       releaseStreamResources()
+      lane?.end(new APIUserAbortError())
     }
-    if (activity) signal.addEventListener('abort', endOnEscape, { once: true })
+    if (lane) {
+      signal.addEventListener('abort', endOnEscape, { once: true })
+      if (signal.aborted) endOnEscape()
+    }
     resetStreamIdleTimer()
 
     startSessionActivity('api_call')
@@ -2811,9 +2835,7 @@ async function* queryModel(
       // A tool call with no arguments arrives as an empty tool_use block. On
       // the Messages wire it is delivered as `{}` once the reply shows the
       // block was finished; see emptyToolInput.ts.
-      const streamEvents = usesAnthropicMessagesWire(streamProvider)
-        ? settleEmptyToolInputs(stream)
-        : stream
+      const streamEvents = lane ?? settleEmptyToolInputs(stream)
 
       for await (const part of streamEvents) {
         resetStreamIdleTimer()

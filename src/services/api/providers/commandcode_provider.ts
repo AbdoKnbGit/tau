@@ -64,7 +64,7 @@ import { readSseDataPayloads } from '../../../lanes/openai-compat/sse_payloads.j
 import { isMediaBlock } from '../../../lanes/shared/media_blocks.js'
 import { prefetchMediaText, renderMediaForTextLane } from '../../../lanes/shared/media_extract.js'
 import { decideImageSupport, prepareImageSupport } from '../../../lanes/shared/vision_capability.js'
-import { ProviderHttpError } from '../transport_error.js'
+import { ProviderHttpError, saysConversationTooLong } from '../transport_error.js'
 
 const COMMAND_CODE_PROVIDER_BASE_URL = 'https://api.commandcode.ai/provider/v1'
 // Overflow wording relayed from the upstreams: the OpenRouter transformer's
@@ -1171,7 +1171,7 @@ async function* withCommandCodeChatUsage(
 
 function isCommandCodeContextOverflow(detail: string): boolean {
   const lower = detail.toLowerCase()
-  return COMMAND_CODE_CONTEXT_EXCEEDED_MARKERS.some(marker => lower.includes(marker))
+  return saysConversationTooLong(detail) || COMMAND_CODE_CONTEXT_EXCEEDED_MARKERS.some(marker => lower.includes(marker))
 }
 
 /**

@@ -120,6 +120,16 @@ function main(): void {
     assert(cls.kind === 'prompt-too-long', `wanted prompt-too-long, got ${cls.kind}`)
   })
 
+  test("400 in Google's own words → prompt-too-long", () => {
+    for (const message of [
+      'The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).',
+      'Unable to submit request because the input token count is 1200000 but model only supports up to 1048576. Reduce the input token count and try again.',
+    ]) {
+      const cls = classifyGeminiError(400, JSON.stringify({ error: { code: 400, message, status: 'INVALID_ARGUMENT' } }))
+      assert(cls.kind === 'prompt-too-long', `wanted prompt-too-long, got ${cls.kind}`)
+    }
+  })
+
   // ── 400 generic → non-retryable ─────────────────────────────────
   test('400 malformed request → non-retryable', () => {
     const body = '{"error":{"code":400,"message":"Invalid request: missing field"}}'

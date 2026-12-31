@@ -183,3 +183,18 @@ test('busy state includes prompt processing and overlapping main turns are refus
   end()
   assert.equal(r.isModSessionBusy(), false)
 })
+
+test('a cancelled turn that takes a while to end gives way to the next one', () => {
+  bind(base())
+  const cancelled = new AbortController(), endCancelled = r.beginModMainTurn('cancelled-turn', cancelled)
+  cancelled.abort('user-cancel')
+  r.resumeModSessionOnUserInput()
+  const endNext = r.beginModMainTurn('next-turn', new AbortController())
+  assert.equal(r.getModMainTurn().turnId, 'next-turn')
+  assert.equal(r.isModSessionStopped(), false)
+  endCancelled()
+  assert.equal(r.getModMainTurn().turnId, 'next-turn', 'the late end belongs to the cancelled turn')
+  assert.throws(() => r.beginModMainTurn('overlap', new AbortController()), /next-turn.*already running/)
+  endNext()
+  assert.equal(r.getModMainTurn(), undefined)
+})

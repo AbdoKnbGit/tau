@@ -216,6 +216,26 @@ async function main(): Promise<void> {
     assert(input.run_in_background === true, 'adaptInput must forward run_in_background')
   })
 
+  await test('Codex gets each call of a native tool back as it wrote it', () => {
+    const written: Record<string, Record<string, unknown>> = {
+      shell: { command: 'python calc.py', run_in_background: false },
+      read_file: { file_path: 'a.py', offset: 1, limit: 20, include_source_maps: false, skeleton: false },
+      write_file: { file_path: 'a.py', content: '' },
+      search_files: { pattern: '*.py', path: 'src', include_ignored: false },
+      search_code: { pattern: 'total', path: 'src', include: '*.py', include_ignored: false, output_mode: 'content' },
+      web_search: { query: 'tau' },
+    }
+    for (const [name, input] of Object.entries(written)) {
+      const reg = getCodexRegistrationByNativeName(name)!
+      const properties = Object.keys((reg.nativeSchema.properties ?? {}) as Record<string, unknown>)
+      assert(JSON.stringify(properties) === JSON.stringify(Object.keys(input)), `${name}: the test must write every argument in the schema's order`)
+      const [call] = convertHistoryToCodex([
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: reg.implId, input: reg.adaptInput(input) }] },
+      ] as any, new Map()) as any[]
+      assert(call.name === name && call.arguments === JSON.stringify(input), `${name} went back as ${call.name} ${call.arguments}`)
+    }
+  })
+
   await test('Codex sends every native registry tool non-strict with its own schema, as native Codex does', () => {
     const providerTools = CODEX_TOOL_REGISTRY.map(reg => ({
       name: reg.implId,

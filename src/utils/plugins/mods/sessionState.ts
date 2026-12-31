@@ -249,9 +249,15 @@ export function markModSessionStopped(): void {
   dropAllQueuedModPrompts()
 }
 
-/** Track every main turn even when nobody subscribes to turn.start. */
+/**
+ * Track every main turn even when nobody subscribes to turn.start. One that was
+ * cancelled can take a while to end (a tool that stops late): it gives way, or
+ * the message typed after Escape would be refused.
+ */
 export function beginModMainTurn(turnId: string, abortController: AbortController): () => void {
-  if (mainTurn) throw new Error(`Main turn ${mainTurn.turnId} is already running`)
+  if (mainTurn && !mainTurn.abortController.signal.aborted)
+    throw new Error(`Main turn ${mainTurn.turnId} is already running`)
+  mainTurn?.detach()
   pendingCompact?.abort(new Error('A turn started during compaction'))
   const owner = Symbol('mod main turn')
   const onAbort = () => {

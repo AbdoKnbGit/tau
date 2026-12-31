@@ -53,7 +53,9 @@ export const CODEX_TOOL_REGISTRY: LaneToolRegistration[] = [
     },
     adaptInput(native) {
       const input: Record<string, unknown> = { command: native.command }
-      if (native.run_in_background) input.run_in_background = native.run_in_background
+      // GPT often writes `false`. Dropped, the call would go back to it
+      // changed, and a changed chat has to be sent whole (continuation.ts).
+      if (native.run_in_background != null) input.run_in_background = native.run_in_background
       return applyShellWorkdir(input, native)
     },
     adaptOutput(output) {

@@ -129,6 +129,7 @@ import {
   getPartialCompactPrompt,
 } from './prompt.js'
 import { prepareRecentContext } from './recentContext.js'
+import { afterFailedSummary } from './summaryFailure.js'
 
 export const POST_COMPACT_MAX_FILES_TO_RESTORE = 5
 export const POST_COMPACT_TOKEN_BUDGET = 50_000
@@ -140,6 +141,8 @@ export const POST_COMPACT_MAX_TOKENS_PER_FILE = 5_000
 export const POST_COMPACT_MAX_TOKENS_PER_SKILL = 5_000
 export const POST_COMPACT_SKILLS_TOKEN_BUDGET = 25_000
 const MAX_COMPACT_STREAMING_RETRIES = 2
+/** How often the summary is asked for on top of the cached conversation. Each time withRetry repeats it too. */
+const MAX_CACHED_SUMMARY_ATTEMPTS = 2
 // A small working set, scaled down for smaller configured/model windows.
 // Leave additional room for estimation error and the next tool exchange.
 const MAX_RECENT_CONTEXT_TOKENS = 10_000
@@ -338,6 +341,8 @@ export type RecompactionInfo = {
   previousCompactTurnId?: string
   autoCompactThreshold: number
   querySource?: QuerySource
+  /** The provider refused the conversation as it is, so a request on top of it would be refused too. */
+  refusedAsTooLong?: true
 }
 
 /**
@@ -482,6 +487,7 @@ export async function compactConversation(
         context,
         preCompactTokenCount,
         cacheSafeParams: retryCacheSafeParams,
+        refusedAsTooLong: recompactionInfo?.refusedAsTooLong,
       })
       summary = getAssistantMessageText(summaryResponse)
       if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
@@ -1272,6 +1278,7 @@ async function streamCompactSummary({
   context,
   preCompactTokenCount,
   cacheSafeParams,
+  refusedAsTooLong,
 }: {
   messages: Message[]
   summaryRequest: UserMessage
@@ -1279,10 +1286,12 @@ async function streamCompactSummary({
   context: ToolUseContext
   preCompactTokenCount: number
   cacheSafeParams: CacheSafeParams
+  refusedAsTooLong?: boolean
 }): Promise<AssistantMessage> {
   // When prompt cache sharing is enabled, use forked agent to reuse the
   // main conversation's cached prefix (system prompt, tools, context messages).
-  // Falls back to regular streaming path on failure.
+  // Falls back to regular streaming path only when the provider refuses that
+  // request itself (summaryFailure.ts).
   // 3P default: true — see comment at the other tengu_compact_cache_prefix read above.
   const promptCacheSharingEnabled = getFeatureValue_CACHED_MAY_BE_STALE(
     'tengu_compact_cache_prefix',
@@ -1331,7 +1340,8 @@ async function streamCompactSummary({
   }
 
   try {
-    if (promptCacheSharingEnabled) {
+    for (let attempt = 1; promptCacheSharingEnabled && !refusedAsTooLong; attempt++) {
+      let failed: AssistantMessage | undefined
       try {
         // DO NOT set maxOutputTokens here. The fork piggybacks on the main thread's
         // prompt cache by sending identical cache-key params (system, tools, model,
@@ -1384,8 +1394,9 @@ async function streamCompactSummary({
           }
           return assistantMsg
         }
+        failed = assistantMsg
         logForDebugging(
-          `Compact cache sharing: no text in response, falling back. Response: ${jsonStringify(assistantMsg)}`,
+          `Compact cache sharing: no text in response. Response: ${jsonStringify(assistantMsg)}`,
           { level: 'warn' },
         )
         logEvent('tengu_compact_cache_sharing_fallback', {
@@ -1401,9 +1412,17 @@ async function streamCompactSummary({
           preCompactTokenCount,
         })
       }
+      context.abortController.signal.throwIfAborted()
+      const next = afterFailedSummary(failed)
+      if (next === 'ask differently') break
+      if (next === 'repeat' && attempt < MAX_CACHED_SUMMARY_ATTEMPTS) continue
+      // A picture can be what a provider keeps failing on, and the request below leaves pictures out.
+      if (next === 'repeat' && stripImagesFromMessages(messages).some((message, i) => message !== messages[i])) break
+      return failed!
     }
 
-    // Regular streaming path (fallback when cache sharing fails or is disabled)
+    // Regular streaming path, for a request the provider would not take as it
+    // is. It shares no cache: the whole conversation is sent at full price.
     context.abortController.signal.throwIfAborted()
     const retryEnabled = getFeatureValue_CACHED_MAY_BE_STALE(
       'tengu_compact_streaming_retry',

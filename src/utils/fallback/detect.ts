@@ -60,7 +60,7 @@ function hasProviderAuthContext(text: string): boolean {
   )
 }
 
-function extractFallbackStatusFromText(text: string): number | null {
+export function extractFallbackStatusFromText(text: string): number | null {
   const patterns = [
     /\bAPI\s+(?:error|Error)\s*(?:[:#]|\s)\s*(\d{3})\b/i,
     /\bHTTP\s+(?:status\s*)?(?:code\s*)?(?:[:#]|\s)\s*(\d{3})\b/i,

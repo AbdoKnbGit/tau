@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
+import { Duplex } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import { loadMcpRuntime } from './helpers/mcp-built-runtime.mjs'
 
@@ -66,6 +67,39 @@ const server = createServer((req, res) => {
 })
 const wss = new WebSocketServer({ noServer: true })
 const deflatingWss = new WebSocketServer({ noServer: true, perMessageDeflate: true })
+const pongless = new WebSocketServer({ noServer: true, autoPong: false })
+
+/** A line that takes in everything at once, as Windows does, and lets `bytesPerSecond` of it out. */
+function slowLine(socket, bytesPerSecond) {
+  const line = new Duplex({
+    read() {},
+    write(chunk, _encoding, done) { socket.write(chunk, done) },
+    final(done) { socket.end(done) },
+    destroy(error, done) { clearInterval(timer); socket.destroy(); done(error) },
+  })
+  let waiting = Buffer.alloc(0), last = Date.now()
+  const timer = setInterval(() => {
+    const size = Math.min(waiting.length, Math.round(bytesPerSecond * (Date.now() - last) / 1000))
+    last = Date.now()
+    if (size) line.push(waiting.subarray(0, size))
+    waiting = waiting.subarray(size)
+  }, 20)
+  socket.on('data', chunk => { seen.handedOver += chunk.length; waiting = Buffer.concat([waiting, chunk]) })
+  socket.on('error', () => line.destroy())
+  socket.on('close', () => line.destroy())
+  return line
+}
+
+/** OpenAI's keep-alive on a scale of 1 to 20: a ping every second, and the end when the reply to one takes 4.5. */
+function keepAlive(ws) {
+  const timer = setInterval(() => {
+    const limit = setTimeout(() => ws.close(1011, 'keepalive ping timeout'), 4500)
+    ws.once('pong', () => clearTimeout(limit))
+    ws.once('close', () => clearTimeout(limit))
+    ws.ping()
+  }, 1000)
+  ws.once('close', () => clearInterval(timer))
+}
 server.on('upgrade', (req, socket, head) => {
   if (seen.refuse) {
     // The client drops the connection as soon as it reads the refusal.
@@ -73,7 +107,9 @@ server.on('upgrade', (req, socket, head) => {
     socket.end('HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n')
     return
   }
-  ;(seen.deflate ? deflatingWss : wss).handleUpgrade(req, socket, head, ws => {
+  const line = seen.bytesPerSecond ? slowLine(socket, seen.bytesPerSecond) : socket
+  ;(seen.pongless ? pongless : seen.deflate ? deflatingWss : wss).handleUpgrade(req, line, head, ws => {
+    if (seen.bytesPerSecond) keepAlive(ws)
     seen.connections.push(req.headers)
     seen.extensions.push(ws.extensions)
     let readBefore = socket.bytesRead
@@ -89,7 +125,11 @@ server.on('upgrade', (req, socket, head) => {
           return
         }
         if (seen.turnState) ws.send(JSON.stringify({ type: 'response.metadata', headers: { 'x-codex-turn-state': 'routing-fixture' } }))
-        for (const event of events(`resp-ws-${count}`)) ws.send(JSON.stringify(event))
+        const [start, ...rest] = events(`resp-ws-${count}`)
+        ws.send(JSON.stringify(start))
+        const sendRest = () => { for (const event of rest) ws.send(JSON.stringify(event)) }
+        if (seen.heldBack) seen.heldBack.then(sendRest)
+        else sendRest()
       }, seen.answerDelayMs)
     })
   })
@@ -99,9 +139,10 @@ const baseUrl = `http://127.0.0.1:${server.address().port}`
 
 test.after(async () => {
   r.codexApi.clearChain()
-  for (const client of [...wss.clients, ...deflatingWss.clients]) client.terminate()
+  for (const client of [...wss.clients, ...deflatingWss.clients, ...pongless.clients]) client.terminate()
   wss.close()
   deflatingWss.close()
+  pongless.close()
   await new Promise(resolve => server.close(resolve))
   const resolved = realpathSync(fixtureDirectory)
   const child = relative(tempRoot, resolved)
@@ -120,7 +161,11 @@ test.beforeEach(() => {
   seen.firstEvent = null
   seen.firstEventTimes = Infinity
   seen.answerDelayMs = 0
+  seen.heldBack = undefined
   seen.deflate = false
+  seen.pongless = false
+  seen.bytesPerSecond = 0
+  seen.handedOver = 0
   seen.extensions.length = 0
   seen.wire.length = 0
   r.codexApi.clearChain()
@@ -370,13 +415,13 @@ test('a hook keeps a socket of its own, so the conversation\'s request keeps its
 
 // What Tau asks for after a stream broke off: the whole answer in one piece,
 // with a time limit.
-function askWithoutStreaming({ signal, timeout, activity }) {
-  return r.createProviderShim('openai', 'repl_main_thread').beta.messages.create({
-    model: 'gpt-5.6-luna', messages: [{ role: 'user', content: 'hello' }],
+function askWithoutStreaming({ signal, timeout, activity, source = 'repl_main_thread', messages = [{ role: 'user', content: 'hello' }] }) {
+  return r.createProviderShim('openai', source).beta.messages.create({
+    model: 'gpt-5.6-luna', messages,
     system: 'Fixture instructions', tools: conversationTools, max_tokens: 64, sessionId: 'conversation-fixture',
   }, { signal, timeout, activity })
 }
-const reports = answers => ({ sending() {}, sizeOnTheWire() {}, heard() {}, msLeft: () => 0, stillSending: () => true, ...answers })
+const reports = answers => ({ sending() {}, handedOver() {}, sizeOnTheWire() {}, heard() {}, msLeft: () => 0, stillSending: () => true, ...answers })
 const waitUntil = async done => {
   for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 25))
 }
@@ -402,7 +447,48 @@ test('the limit of a request does not count its sending', async () => {
   assert.ok(asked >= 2, `asked ${asked} times`)
 })
 
-test('Escape ends a request that is still going out, and no other', async () => {
+// 2 MB of a conversation, with characters of several bytes, so that pieces also end inside one.
+const LONG = Array.from({ length: 20_000 }, (_, i) => `line ${i}: où est la réponse ${i % 97} → 漢字 "quoted" and a tail that fills it up to a hundred.`).join('\n')
+const longChat = [{ role: 'user', content: LONG }]
+
+for (const deflate of [false, true])
+  test(`a long conversation gets through a slow line, and the server's pings are answered meanwhile (${deflate ? 'compressed' : 'plain'})`, async () => {
+    // Behind one frame with all of it, the reply to the first ping would come after 6 seconds.
+    seen.deflate = deflate
+    seen.bytesPerSecond = deflate ? 12_000 : 280_000
+    let size, progress, taken = 0
+    const answer = await askWithoutStreaming({ timeout: 60_000, messages: longChat,
+      activity: reports({ msLeft: () => 60_000, sending(bytes, seesPieces = true) { size = bytes; progress = seesPieces }, handedOver(bytes) { taken += bytes } }) })
+    assert.equal(answer.usage.output_tokens, 2)
+    assert.equal(seen.connections.length, 1, 'the server never closed the connection')
+    assert.equal(seen.httpRequests.length, 0)
+    assert.equal(seen.socketRequests.length, 1, 'the pieces are one message')
+    assert.equal(seen.socketRequests[0].input.at(-1).content[0].text, LONG)
+    assert.ok(progress && taken > size - 256 * 1024 && taken <= size, `${taken} of ${size} bytes confirmed`)
+  })
+
+test('a long conversation goes out all the same when the server answers no pings', async () => {
+  seen.pongless = true
+  await send('conversation-fixture', { messages: longChat })
+  assert.equal(seen.connections.length, 1)
+  assert.equal(seen.socketRequests[0].input.at(-1).content[0].text, LONG)
+})
+
+test('Escape stops a long conversation that is still going out', async () => {
+  seen.bytesPerSecond = 100_000
+  const escape = new AbortController()
+  const sending = assert.rejects(askWithoutStreaming({ signal: escape.signal, timeout: 60_000, messages: longChat, activity: reports({ msLeft: () => 60_000 }) }), { name: 'AbortError' })
+  await waitUntil(() => seen.handedOver > 0)
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  escape.abort()
+  await sending
+  await waitUntil(() => wss.clients.size === 0)
+  assert.equal(wss.clients.size, 0)
+  assert.ok(seen.handedOver < 600_000, `${seen.handedOver} bytes were handed over in a second`)
+  assert.equal(seen.socketRequests.length, 0)
+})
+
+test('Escape ends a request that OpenAI has not begun to answer', async () => {
   seen.answerDelayMs = 1500
   const escape = new AbortController()
   const sending = assert.rejects(askWithoutStreaming({ signal: escape.signal, timeout: 5000, activity: reports() }), { name: 'AbortError' })
@@ -411,13 +497,63 @@ test('Escape ends a request that is still going out, and no other', async () => 
   await sending
   await waitUntil(() => wss.clients.size === 0)
   assert.equal(wss.clients.size, 0)
-  // One the provider has goes on: its connection keeps the prompt cache.
+  // Also one that is out already.
   const later = new AbortController()
-  const received = askWithoutStreaming({ signal: later.signal, timeout: 5000, activity: reports({ stillSending: () => false }) })
+  const received = assert.rejects(askWithoutStreaming({ signal: later.signal, timeout: 5000, activity: reports({ stillSending: () => false }) }), { name: 'AbortError' })
   await waitUntil(() => seen.socketRequests.length === 2)
   later.abort()
-  assert.equal((await received).usage.output_tokens, 2)
-  assert.equal(wss.clients.size, 1)
+  await received
+  await waitUntil(() => wss.clients.size === 0)
+  assert.equal(wss.clients.size, 0)
+})
+
+test('the time limit of a prompt hook leaves its request alone once OpenAI has it', async () => {
+  seen.answerDelayMs = 400
+  const limit = new AbortController()
+  const verdict = askWithoutStreaming({ signal: limit.signal, timeout: 5000, activity: reports({ stillSending: () => false }), source: 'hook_prompt' })
+  await waitUntil(() => seen.socketRequests.length === 1)
+  limit.abort()
+  assert.equal((await verdict).usage.output_tokens, 2)
+})
+
+// One request read event by event, as claude.ts reads it. The server answers
+// the start of it at once and the rest when the test says so.
+async function askAndStop(eventsRead = 1) {
+  seen.heldBack = new Promise(resolve => { seen.sendRest = resolve })
+  const { data } = await r.createProviderShim('openai', 'repl_main_thread').beta.messages.create({
+    model: 'gpt-5.6-luna', messages: [{ role: 'user', content: 'hello' }], system: 'Fixture instructions',
+    tools: conversationTools, max_tokens: 64, sessionId: 'conversation-fixture', stream: true,
+  }, { signal: new AbortController().signal }).withResponse()
+  const reader = data[Symbol.asyncIterator]()
+  for (let i = 0; i < eventsRead; i++) await reader.next()
+  data.controller.abort()
+  await reader.return()
+}
+
+test('after Escape the connection is kept once the old answer is over', async () => {
+  await askAndStop()
+  assert.equal(wss.clients.size, 1, 'the rest of the answer is still to come')
+  seen.sendRest()
+  await new Promise(resolve => setTimeout(resolve, 200))
+  seen.heldBack = undefined
+  await send()
+  assert.equal(seen.connections.length, 1, 'the next message uses the connection that holds the cache')
+  assert.equal(seen.socketRequests.length, 2)
+  assert.equal(seen.httpRequests.length, 0)
+})
+
+test('a message typed before the old answer is over gets a connection of its own at once', async () => {
+  await askAndStop()
+  seen.heldBack = undefined
+  const before = Date.now()
+  await send()
+  assert.ok(Date.now() - before < 3000, 'it does not wait for the old answer')
+  assert.equal(seen.connections.length, 2)
+  assert.equal(seen.httpRequests.length, 0, 'and does not go over HTTP')
+  await waitUntil(() => wss.clients.size === 1)
+  assert.equal(wss.clients.size, 1, 'the old connection is closed')
+  await send()
+  assert.equal(seen.connections.length, 2, 'later messages stay on the new one')
 })
 
 test('a refused upgrade sends the request over HTTP', async () => {

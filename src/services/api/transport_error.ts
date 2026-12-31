@@ -19,6 +19,24 @@ const RETRYABLE_NETWORK_CODES = new Set([
 const TERMINAL_QUOTA_PATTERN =
   /quota (?:exhausted|exceeded)|exceeded (?:its|your) (?:usage |current )?quota|insufficient_quota|exhausted your capacity|quota will reset after \d+h|FreeUsageLimitError|usage_limit_reached|usage_not_included/i
 
+/**
+ * How providers say that a conversation does not fit the model, in words that
+ * no other refusal uses. Each lane knows its own provider's; these cover what
+ * those lists lacked, and the routers, which pass on what any provider said.
+ */
+const CONVERSATION_TOO_LONG_PATTERN = new RegExp([
+  'input token count', // Google
+  'exceeds the context window', // OpenAI
+  'prompt token count of', // GitHub Copilot
+  'maximum prompt length', // xAI
+  'prompt exceeds max length', // Z.ai
+  'prompt 超长', // Z.ai
+  'context window exceeds limit', // MiniMax
+  'exceeded this model context window limit', // Cloudflare
+  'range of input length', // Alibaba
+  'exceeded model token limit', // Moonshot
+].join('|'), 'i')
+
 export const MAX_TYPED_PROVIDER_RETRY_AFTER_MS = 32_000
 // A rate limit of a minute or two is worth waiting for. Past this, it is a limit
 // on the account, and the next request will not be the one that gets through.
@@ -166,6 +184,11 @@ export function isRetryableProviderError(error: unknown): boolean {
 /** Does this response body name a limit that waiting seconds cannot lift? */
 export function isTerminalProviderQuotaText(text: string): boolean {
   return TERMINAL_QUOTA_PATTERN.test(text)
+}
+
+/** Does this refusal say that the conversation is too long for the model? */
+export function saysConversationTooLong(text: string): boolean {
+  return CONVERSATION_TOO_LONG_PATTERN.test(text)
 }
 
 /**

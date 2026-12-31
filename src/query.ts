@@ -51,6 +51,7 @@ import type {
 import { logError } from './utils/log.js'
 import {
   PROMPT_TOO_LONG_ERROR_MESSAGE,
+  isConversationTooLongMessage,
   isPromptTooLongMessage,
 } from './services/api/errors.js'
 import { logAntError, logForDebugging } from './utils/debug.js'
@@ -142,7 +143,7 @@ import {
   finalContextTokensFromLastResponse,
   tokenCountWithEstimation,
 } from './utils/tokens.js'
-import { ESCALATED_MAX_TOKENS } from './utils/context.js'
+import { ESCALATED_MAX_TOKENS, getContextWindowForModel } from './utils/context.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from './services/analytics/growthbook.js'
 import { SLEEP_TOOL_NAME } from './tools/SleepTool/prompt.js'
 import { executePostSamplingHooks } from './utils/hooks/postSamplingHooks.js'
@@ -171,6 +172,7 @@ import type { Terminal, Continue } from './query/transitions.js'
 import { feature } from 'bun:bundle'
 import {
   getCurrentTurnTokenBudget,
+  getSdkBetas,
   getTurnOutputTokens,
   incrementBudgetContinuationCount,
 } from './bootstrap/state.js'
@@ -637,6 +639,11 @@ async function* queryLoop(
       appendSystemContext(systemPrompt, systemContext),
     )
 
+    // The provider refused this conversation as too long a moment ago (below),
+    // so it is compacted now, whatever Tau counts.
+    const refusal: AssistantMessage | undefined =
+      state.transition?.reason === 'too_long_compact_retry' ? state.transition.refusal : undefined
+
     queryCheckpoint('query_autocompact_start')
     const { compactionResult, consecutiveFailures, skipReason } = await deps.autocompact(
       messagesForQuery,
@@ -651,10 +658,19 @@ async function* queryLoop(
       querySource,
       tracking,
       snipTokensFreed,
+      refusal !== undefined,
     )
     queryCheckpoint('query_autocompact_end')
 
     if (skipReason) yield createSystemMessage(`Automatic compaction skipped: ${skipReason}`, 'warning')
+
+    if (refusal && !compactionResult && !toolUseContext.abortController.signal.aborted) {
+      // It got no shorter, so the user reads what the provider said.
+      yield refusal
+      void executeStopFailureHooks(refusal, toolUseContext)
+      yield* pauseGoalOnTurnError(toolUseContext, 'a prompt that is too long')
+      return { reason: 'prompt_too_long' }
+    }
 
     if (compactionResult) {
       const {
@@ -972,6 +988,14 @@ async function* queryLoop(
     // it predates the experiment and is already the control-arm baseline.
     const mediaRecoveryEnabled =
       reactiveCompact?.isReactiveCompactEnabled() ?? false
+    // Tau compacts before the limit it knows. A provider can have a lower one,
+    // or count more tokens, and refuse the conversation as too long: then it is
+    // compacted and sent again, once. The refusal is held back meanwhile.
+    const compactsWhenRefused =
+      !hasAttemptedReactiveCompact &&
+      !compactionResult &&
+      isConversationQuerySource(querySource) &&
+      isAutoCompactEnabled()
     if (
       !compactionResult &&
       querySource !== 'compact' &&
@@ -1181,6 +1205,13 @@ async function* queryLoop(
               withheld = true
             }
             if (isWithheldMaxOutputTokens(message)) {
+              withheld = true
+            }
+            if (
+              compactsWhenRefused &&
+              message.type === 'assistant' &&
+              isConversationTooLongMessage(message)
+            ) {
               withheld = true
             }
             // Withhold eligible provider errors so the user sees the
@@ -1540,6 +1571,28 @@ async function* queryLoop(
             continue
           }
         }
+      }
+      if (isWithheld413 && compactsWhenRefused && isConversationTooLongMessage(lastMessage)) {
+        // Less than half of the model's window: that is more likely a slip of
+        // the provider than its limit. Google has refused such requests with a
+        // limit of 32,768 tokens and taken them seconds later. Ask once more
+        // before the chat is cut down for nothing.
+        const tokens = tokenCountWithEstimation(messagesForQuery) - snipTokensFreed
+        if (state.transition?.reason !== 'too_long_repeat' && tokens < getContextWindowForModel(currentModel, getSdkBetas()) / 2) {
+          logForDebugging(`Refused as too long at ${tokens} tokens; asking once more`, { level: 'warn' })
+          state = { ...buildFallbackRetryState(), transition: { reason: 'too_long_repeat' } }
+          continue
+        }
+        yield createSystemMessage(
+          'The provider refused this chat as too long. Compacting it and sending it again.',
+          'warning',
+        )
+        state = {
+          ...buildFallbackRetryState(),
+          hasAttemptedReactiveCompact: true,
+          transition: { reason: 'too_long_compact_retry', refusal: lastMessage },
+        }
+        continue
       }
       if ((isWithheld413 || isWithheldMedia) && reactiveCompact) {
         const compacted = await reactiveCompact.tryReactiveCompact({

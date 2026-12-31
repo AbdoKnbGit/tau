@@ -10,9 +10,9 @@
  * on with "no chunks received" while the request was still on its way
  * (2026-12-29: 3.4 MB, during a Docker build).
  *
- * The transports report here; the clock asks here how long to wait, and Escape
- * whether there is a sending to end. What is sent stays the same. A transport
- * that reports nothing keeps the plain five minutes.
+ * The transports report here, and the clock asks here how long to wait. What is
+ * sent stays the same. A transport that reports nothing keeps the plain five
+ * minutes.
  */
 
 /** The slowest line a request is given time for, where its progress cannot be seen. */
@@ -48,9 +48,9 @@ export class RequestActivity {
 
   /**
    * A request of this size starts to go out, and `handedOver` follows for every
-   * piece. A WebSocket hands its message over in one go, and Windows calls all
-   * of it sent at once (1.1 MB after 0.1 s; it needed 11.5 s to get out). There
-   * the size stands for the time (`seesPieces` false).
+   * piece. A WebSocket hands a short message over in one go, and Windows calls
+   * all of it sent at once (1.1 MB after 0.1 s; it needed 11.5 s to get out).
+   * There the size stands for the time (`seesPieces` false).
    */
   sending(bytes: number, seesPieces = true): void {
     this.bytes = bytes
@@ -107,12 +107,7 @@ export class RequestActivity {
     return this.sentForMs + (this.stillSending() ? performance.now() - this.lastSign : 0)
   }
 
-  /**
-   * Whether the request is still going out. Escape ends it only then: nobody
-   * has read it yet, so it costs nothing, and the line is free for the next
-   * one. Once the provider has it, ending it would cost the connection that
-   * OpenAI's prompt cache depends on.
-   */
+  /** Whether the request is still going out: nobody has read it yet, and nothing was paid for. */
   stillSending(): boolean {
     if (this.sendingSince === undefined || this.answerBegan) return false
     return this.seesPieces
@@ -155,6 +150,15 @@ export class RequestActivity {
   private slowestSendingMs(): number {
     return (this.bytes / SLOWEST_LINE_BYTES_PER_SECOND) * 1000
   }
+}
+
+/**
+ * Whether Escape ends a request. It does, but for a prompt hook's the provider
+ * already has: the hook's time limit comes in the same signal, and the verdict
+ * of a slow model may be late.
+ */
+export function endsOnEscape(querySource: string | undefined, activity: RequestActivity | undefined): boolean {
+  return querySource !== 'hook_prompt' || activity?.stillSending() === true
 }
 
 /** Nothing but blank and comment lines, which a provider sends to say it is still there. */

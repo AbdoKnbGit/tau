@@ -213,6 +213,7 @@ import { providerUsesStableRequestSession } from '../../services/api/cacheAffini
 import {
   createRetryableConnectionError,
   isAbortError,
+  saysConversationTooLong,
   throwRetryableProviderHttpError,
 } from '../../services/api/transport_error.js'
 import { getCompatEffort } from '../../utils/model/compatEffort.js'
@@ -1168,11 +1169,8 @@ export class OpenAICompatLane implements Lane {
         // saved as the model's own words and replayed on every later turn.
         // The stream wrapper retries what waiting can fix; the rest surfaces
         // as an API error, which never re-enters the conversation.
-        const lowered = errText.toLowerCase()
-        const isPromptTooLong = getTransformer(provider).contextExceededMarkers()
-          .some(m => lowered.includes(m.toLowerCase()))
         const error = openRouterHttpError(response.status, errText, response.headers,
-          formatProviderHttpError(provider, response.status, errText, isPromptTooLong, model))
+          formatProviderHttpError(provider, response.status, errText, isContextExceeded(provider, errText), model))
         if (error.canRetryBeforeOutput) forgetOpenRouterServedProvider(cacheSessionId, model, error.provider)
         throw error
       }
@@ -1227,16 +1225,10 @@ export class OpenAICompatLane implements Lane {
         }
       }
 
-      // Detect prompt-too-long / context-window-exceeded per the
-      // transformer's known markers. Emit with the "Prompt is too long"
-      // prefix claude.ts reactive-compact text-matches against —
-      // otherwise Flash / smaller models 400 on oversized turns and
-      // the user has to `/compact` manually.
-      const transformer = getTransformer(provider as ProviderId)
-      const markers = transformer.contextExceededMarkers()
-      const lowered = errText.toLowerCase()
-      const isPromptTooLong = markers.some(m => lowered.includes(m.toLowerCase()))
-      yield* emitErrorText(formatProviderHttpError(provider, response.status, errText, isPromptTooLong, model))
+      // Emit with the "Prompt is too long" prefix that query.ts matches
+      // against — otherwise Flash / smaller models 400 on oversized turns
+      // and the user has to `/compact` manually.
+      yield* emitErrorText(formatProviderHttpError(provider, response.status, errText, isContextExceeded(provider as ProviderId, errText), model))
       yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: outputTokens } }
       yield { type: 'message_stop' }
       return blankUsage(inputTokens, outputTokens, cacheReadTokens(), reasoningTokens)
@@ -2871,6 +2863,13 @@ async function* streamOpenCodeGoogleRoute(
 interface ProviderErrorPayload {
   code?: string
   message?: string
+}
+
+/** Whether a refusal says that the conversation is too long, in the provider's own words or in those of one it routes to. */
+function isContextExceeded(provider: ProviderId, errText: string): boolean {
+  const lowered = errText.toLowerCase()
+  return saysConversationTooLong(errText)
+    || getTransformer(provider).contextExceededMarkers().some(marker => lowered.includes(marker.toLowerCase()))
 }
 
 function formatProviderHttpError(

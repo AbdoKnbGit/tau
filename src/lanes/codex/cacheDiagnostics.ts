@@ -182,6 +182,8 @@ export class CodexCacheDiagnostics {
     transport: 'websocket' | 'http',
     usage: unknown,
     connection?: number,
+    /** Only the new part went out; the connection held the rest. */
+    continued?: boolean,
   ): void {
     if (!capture || capture.completed || !process.env.TAU_CODEX_CACHE_LOG) return
     capture.completed = true
@@ -193,6 +195,7 @@ export class CodexCacheDiagnostics {
         at: new Date().toISOString(),
         transport,
         ...(connection !== undefined ? { connection } : {}),
+        ...(continued !== undefined ? { continued } : {}),
         prompt: tokenCount(counts.input_tokens, counts.prompt_tokens),
         cached: tokenCount(
           inputDetails.cached_tokens, promptDetails.cached_tokens,

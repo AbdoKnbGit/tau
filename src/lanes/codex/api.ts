@@ -26,7 +26,8 @@
  *
  * With a ChatGPT login, requests go over codex-rs's Responses WebSocket
  * instead (websocket.ts): the same body on one kept connection per
- * conversation, preserving connection affinity. Server-issued turn state is
+ * conversation, preserving connection affinity, or only its new part where
+ * the connection holds the rest (continuation.ts). Server-issued turn state is
  * replayed within each turn; neither hint guarantees a cache hit. HTTP stays
  * the fallback and the API-key/Azure path.
  */
@@ -685,11 +686,11 @@ export class CodexApiClient {
       if (started) {
         try {
           turnState.captureEvent(started.first)
-          this.logCacheCompletion(cacheCapture, 'websocket', started.first, started.connection)
+          this.logCacheCompletion(cacheCapture, 'websocket', started.first, started.connection, started.continued)
           yield started.first as CodexStreamEvent
           for await (const event of started.rest) {
             turnState.captureEvent(event)
-            this.logCacheCompletion(cacheCapture, 'websocket', event, started.connection)
+            this.logCacheCompletion(cacheCapture, 'websocket', event, started.connection, started.continued)
             yield event as CodexStreamEvent
           }
         } catch (error) {
@@ -817,10 +818,11 @@ export class CodexApiClient {
     transport: 'websocket' | 'http',
     event: { type?: unknown; response?: unknown },
     connection?: number,
+    continued?: boolean,
   ): void {
     if (event.type !== 'response.completed') return
     const usage = (event.response as { usage?: unknown } | undefined)?.usage
-    this.cacheDiagnostics.logCompletion(capture, transport, usage, connection)
+    this.cacheDiagnostics.logCompletion(capture, transport, usage, connection, continued)
   }
 
   private buildHeaders(requestSessionId?: string, turnState?: string): Record<string, string> {

@@ -49,6 +49,7 @@ import type {
 import {
   createRetryableConnectionError,
   isAbortError,
+  saysConversationTooLong,
   throwRetryableProviderHttpError,
 } from '../../services/api/transport_error.js'
 import {
@@ -339,7 +340,7 @@ export class KiloLane implements Lane {
       const errText = await response.text().catch(() => '')
       throwRetryableProviderHttpError('kilo', response, errText)
       const lowered = errText.toLowerCase()
-      const isPromptTooLong = KILO_CONTEXT_EXCEEDED_MARKERS.some((marker) => lowered.includes(marker))
+      const isPromptTooLong = saysConversationTooLong(errText) || KILO_CONTEXT_EXCEEDED_MARKERS.some((marker) => lowered.includes(marker))
       const headline = isPromptTooLong
         ? `Prompt is too long (kilo ${response.status})`
         : response.status === 401 || response.status === 403

@@ -23,6 +23,8 @@
  * Reference: reference/gemini-cli-main/packages/core/src/utils/googleQuotaErrors.ts
  */
 
+import { saysConversationTooLong } from '../../services/api/transport_error.js'
+
 export type GeminiErrorKind =
   | 'transient'
   | 'retryable-quota'
@@ -377,6 +379,7 @@ export function classifyGeminiError(
     || (lowered.includes('token limit') && status !== 429 && !details.terminalQuota)
     || lowered.includes('context window')
     || lowered.includes('context length')
+    || (status !== 429 && saysConversationTooLong(body))
     || details.reason === 'PROMPT_TOO_LONG'
   ) {
     return { kind: 'prompt-too-long', details }

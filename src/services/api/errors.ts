@@ -78,6 +78,17 @@ export function isPromptTooLongMessage(msg: AssistantMessage): boolean {
 }
 
 /**
+ * Whether the provider would take this conversation if it were shorter. The
+ * lanes' lists also catch one field that is too long (a tool's name, a call's
+ * id) and an account over its limit, and compacting helps neither.
+ */
+export function isConversationTooLongMessage(msg: AssistantMessage): boolean {
+  if (!isPromptTooLongMessage(msg)) return false
+  const said = [msg.errorDetails, ...msg.message.content.map(block => (block.type === 'text' ? block.text : ''))].join(' ')
+  return !/string too long|string_above_max_length|\((?:[\w-]+ )?(?:401|402|403|429)\)/i.test(said)
+}
+
+/**
  * Parse actual/limit token counts from a raw prompt-too-long API error
  * message like "prompt is too long: 137500 tokens > 135000 maximum".
  * The raw string may be wrapped in SDK prefixes or JSON envelopes, or

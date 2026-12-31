@@ -579,9 +579,11 @@ export class CodexLane implements Lane {
         if (ev.type === 'response.failed' || ev.type === 'error') {
           const failure = codexStreamFailure(ev)
           // A tool-schema rejection can also arrive as a stream event rather
-          // than the HTTP response; it goes to the same backstop.
+          // than the HTTP response; it goes to the same backstop. So does a
+          // conversation that is too long, which ChatGPT reports only here.
           if (
             failure.code === 'invalid_function_parameters'
+            || failure.code === 'context_length_exceeded'
             || /Invalid schema for function '/.test(failure.message)
           ) {
             throw new CodexApiError(400, JSON.stringify({ error: failure }))
@@ -918,6 +920,10 @@ export function convertHistoryToCodex(
     // Split the content blocks into message parts and tool-call items —
     // Responses API expects tool_use / function_call_output at the
     // top-level input array, not nested inside a message item.
+    // An answer keeps the order in which the model gave it, reasoning before
+    // the text or call it led to: the server remembers it that way, and a
+    // request that continues there must not differ from a whole one
+    // (continuation.ts).
     const textParts: CodexContentPart[] = []
     const tailItems: CodexInputItem[] = []
     // Images pulled out of tool results. `function_call_output.output` is a
@@ -926,12 +932,14 @@ export function convertHistoryToCodex(
     const trailingImageParts: CodexContentPart[] = []
 
     for (const block of msg.content) {
+      if (msg.role === 'assistant') tailItems.push(...codexReasoningForBlocks([block], replayModel, replayedReasoning))
       switch (block.type) {
         case 'text':
-          if (block.text) {
-            textParts.push(msg.role === 'assistant'
-              ? { type: 'output_text', text: block.text }
-              : { type: 'input_text', text: block.text })
+          if (!block.text) break
+          if (msg.role === 'assistant') {
+            tailItems.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: block.text }] })
+          } else {
+            textParts.push({ type: 'input_text', text: block.text })
           }
           break
         case 'tool_use': {
@@ -1009,9 +1017,6 @@ export function convertHistoryToCodex(
 
     if (textParts.length > 0) {
       out.push({ type: 'message', role: msg.role, content: textParts })
-    }
-    if (msg.role === 'assistant') {
-      out.push(...codexReasoningForBlocks(msg.content, replayModel, replayedReasoning))
     }
     out.push(...tailItems)
     if (trailingImageParts.length > 0) {

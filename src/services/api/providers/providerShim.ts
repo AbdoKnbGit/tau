@@ -46,7 +46,7 @@ import type {
   ProviderRequestParams,
   ProviderStreamResult,
 } from './base_provider.js'
-import { ANSWER_LIMIT_MS, whenDue, type RequestActivity } from '../requestActivity.js'
+import { ANSWER_LIMIT_MS, endsOnEscape, whenDue, type RequestActivity } from '../requestActivity.js'
 import { CompatChatProvider } from './compat_chat_provider.js'
 import { CommandCodeProvider } from './commandcode_provider.js'
 import { GeminiProvider } from './gemini_provider.js'
@@ -502,10 +502,9 @@ function wrapAsAnthropicStream(
 /**
  * A request that no clock of claude.ts watches yet, or none at all without
  * streaming. It is ended when Tau gives it up: at its time limit, which does
- * not count the sending (requestActivity.ts), or at Escape while it is still
- * going out. Left alone it went on next to the one that followed: on a slow
- * line four uploads of the same chat ran at once, and each that got through
- * was answered and paid for.
+ * not count the sending (requestActivity.ts), or at Escape. Left alone it went
+ * on next to the one that followed: on a slow line four uploads of the same
+ * chat ran at once, and each that got through was answered and paid for.
  */
 function whileAwaited<T>(
   request: (givenUp: AbortSignal) => Promise<T>,
@@ -513,6 +512,7 @@ function whileAwaited<T>(
   limitMs: number,
   escape: AbortSignal | undefined,
   tooLate: () => Error,
+  source: string | undefined,
 ): Promise<T> {
   const givenUp = new AbortController()
   return new Promise((resolve, reject) => {
@@ -521,7 +521,7 @@ function whileAwaited<T>(
       givenUp.abort()
     }
     const onEscape = (): void => {
-      if (activity.stillSending()) giveUp(new DOMException('Aborted', 'AbortError'))
+      if (endsOnEscape(source, activity)) giveUp(new DOMException('Aborted', 'AbortError'))
     }
     const endWatch = whenDue(limitMs, () => activity.msLeft(limitMs), () => giveUp(tooLate()))
     escape?.addEventListener('abort', onEscape, { once: true })
@@ -529,6 +529,23 @@ function whileAwaited<T>(
       endWatch()
       escape?.removeEventListener('abort', onEscape)
     })
+  })
+}
+
+/** A provider outside the lanes may hand its stream over late. After Escape nobody waits for it, and it is ended unread. */
+function unlessEscaped(
+  started: Promise<ProviderStreamResult>,
+  escape: AbortSignal | undefined,
+  source: string | undefined,
+): Promise<ProviderStreamResult> {
+  if (!escape || !endsOnEscape(source, undefined)) return started
+  return new Promise((resolve, reject) => {
+    const onEscape = (): void => {
+      reject(new DOMException('Aborted', 'AbortError'))
+      void started.then(stream => stream.abort(), () => {})
+    }
+    escape.addEventListener('abort', onEscape, { once: true })
+    void started.then(resolve, reject).finally(() => escape.removeEventListener('abort', onEscape))
   })
 }
 
@@ -597,17 +614,19 @@ function createMethod(p: BaseProvider, source?: string) {
     } else if (isStreaming && activity && p instanceof CommandCodeProvider) {
       basePromise = whileAwaited(
         givenUp => p.stream({ ...requestParams, signal: givenUp } as unknown as ProviderRequestParams),
-        activity, ANSWER_LIMIT_MS, externalSignal, () => commandCodeTooLate(activity),
+        activity, ANSWER_LIMIT_MS, externalSignal, () => commandCodeTooLate(activity), source,
       )
     } else if (isStreaming) {
-      basePromise = p.stream(requestParams as any)
+      const started = p.stream(requestParams as any)
+      // Antigravity ends its setup by the signal it was given above.
+      basePromise = primesSetup ? started : unlessEscaped(started, externalSignal, source)
     } else if (activity && timeoutMs) {
       basePromise = whileAwaited(
         givenUp => p instanceof LaneBackedProvider
           ? p.create(requestParams as unknown as ProviderRequestParams, givenUp)
           : p.create({ ...requestParams, signal: givenUp } as unknown as ProviderRequestParams),
         activity, timeoutMs, externalSignal,
-        () => new Error(`Gemini API error 408: Request timed out after ${timeoutMs}ms`),
+        () => new Error(`Gemini API error 408: Request timed out after ${timeoutMs}ms`), source,
       )
     } else {
       basePromise = p.create(requestParams as any)

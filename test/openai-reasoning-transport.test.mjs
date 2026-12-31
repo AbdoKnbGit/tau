@@ -12,6 +12,9 @@ const config = mkdtempSync(join(tempRoot, 'tau-reasoning-transport-'))
 process.env.CLAUDE_CONFIG_DIR = config
 process.env.DISABLE_TELEMETRY = '1'
 process.env.NODE_ENV = 'test'
+// Every request whole, to read what a chat is rebuilt from. That a socket gets
+// only the new part is the matter of openai-new-part-cli.test.mjs.
+process.env.TAU_CODEX_CONTINUE = '0'
 for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_CHATGPT_ACCESS_TOKEN',
   'OPENAI_CHATGPT_ACCOUNT_ID', 'OPENAI_CHATGPT_ID_TOKEN', 'TAU_CODEX_WEBSOCKET',
   'OPENAI_REASONING_EFFORT', 'CLAUDE_CODE_EFFORT_LEVEL']) delete process.env[key]

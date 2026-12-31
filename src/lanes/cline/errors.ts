@@ -7,6 +7,8 @@
  * decoding JSON.
  */
 
+import { saysConversationTooLong } from '../../services/api/transport_error.js'
+
 const CONTEXT_EXCEEDED_MARKERS = [
   'context length',
   'context_length_exceeded',
@@ -37,7 +39,7 @@ export interface ClineErrorInput {
 export function describeClineError({ status, body, model }: ClineErrorInput): string {
   const text = body.slice(0, BODY_LIMIT)
   const lowered = body.toLowerCase()
-  if (CONTEXT_EXCEEDED_MARKERS.some(marker => lowered.includes(marker))) {
+  if (saysConversationTooLong(body) || CONTEXT_EXCEEDED_MARKERS.some(marker => lowered.includes(marker))) {
     // query.ts starts reactive compaction on this exact prefix.
     return `Prompt is too long (${status === undefined ? 'cline' : `cline ${status}`}): ${text}`
   }

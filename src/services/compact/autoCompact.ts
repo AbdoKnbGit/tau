@@ -401,6 +401,8 @@ export async function autoCompactIfNeeded(
   querySource?: QuerySource,
   tracking?: AutoCompactTrackingState,
   snipTokensFreed?: number,
+  /** The provider just refused this conversation as too long, whatever Tau counts. */
+  refusedAsTooLong = false,
 ): Promise<{
   wasCompacted: boolean
   compactionResult?: CompactionResult
@@ -425,7 +427,7 @@ export async function autoCompactIfNeeded(
 
   const model = toolUseContext.options.mainLoopModel
   const windowCeiling = toolUseContext.options.autoCompactWindow
-  const shouldCompact = await shouldAutoCompact(
+  const shouldCompact = refusedAsTooLong || await shouldAutoCompact(
     messages,
     model,
     querySource,
@@ -443,6 +445,7 @@ export async function autoCompactIfNeeded(
     previousCompactTurnId: tracking?.turnId,
     autoCompactThreshold: getAutoCompactThreshold(model, windowCeiling),
     querySource,
+    ...(refusedAsTooLong && { refusedAsTooLong }),
   }
 
   if (hasModEvent('session.compact') && (querySource === 'sdk' || querySource?.startsWith('repl_main_thread') || querySource?.startsWith('agent:'))) {

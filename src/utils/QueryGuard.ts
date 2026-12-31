@@ -29,6 +29,7 @@ import { createSignal } from './signal.js'
 export class QueryGuard {
   private _status: 'idle' | 'dispatching' | 'running' = 'idle'
   private _generation = 0
+  private _lastStarted = 0
   private _changed = createSignal()
 
   /**
@@ -61,7 +62,7 @@ export class QueryGuard {
   tryStart(): number | null {
     if (this._status === 'running') return null
     this._status = 'running'
-    ++this._generation
+    this._lastStarted = ++this._generation
     this._notify()
     return this._generation
   }
@@ -90,6 +91,14 @@ export class QueryGuard {
     this._status = 'idle'
     ++this._generation
     this._notify()
+  }
+
+  /**
+   * Whether another query started after this one, which was cancelled and
+   * takes a while to end.
+   */
+  isSuperseded(generation: number): boolean {
+    return this._lastStarted > generation
   }
 
   /**
