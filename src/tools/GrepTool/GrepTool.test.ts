@@ -51,6 +51,8 @@ async function loadSearchTools(replaced: Array<[RegExp, string, string]> = []) {
     [/(?:^|\/)log\.js$/, 'log', `export const logError = () => {};`],
     [/(?:^|\/)slowOperations\.js$/, 'slow', `export const slowLogging = () => ({ [Symbol.dispose]() {} }); export const jsonStringify = JSON.stringify;`],
     [/(?:^|\/)ink\.js$/, 'ink', `export const Text = () => null;`],
+    // Has its own tests, in the built program: test/conversation-search.test.mjs.
+    [/^\.\/conversationSearch\.js$/, 'conversations', `export const isConversationSearch = () => false; export const searchConversations = async () => undefined;`],
     ...replaced,
   ]
   const bundled = await build({

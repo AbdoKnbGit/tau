@@ -19,7 +19,7 @@ import type { ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
 import { recordVisitedDir } from '../../bootstrap/state.js'
-import { getMemoryIndexWarning } from '../../memdir/memoryIndexGuard.js'
+import { updateMemoryIndex } from '../../memdir/updateMemoryIndex.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { countLinesChanged, getPatchForDisplay } from '../../utils/diff.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
@@ -114,6 +114,10 @@ const outputSchema = lazySchema(() =>
       .describe(
         'Advisory note when the write introduced a named import that the Node builtin module does not export (non-blocking)',
       ),
+    memoryNote: z
+      .string()
+      .optional()
+      .describe('Set when the line of a saved memory in MEMORY.md was written'),
     noOp: z
       .boolean()
       .optional()
@@ -308,12 +312,14 @@ export const FileWriteTool = buildTool({
   },
   async call(
     { file_path, content },
-    { readFileState, updateFileHistoryState, dynamicSkillDirTriggers },
+    context,
     _,
     parentMessage,
   ) {
+    const { readFileState, updateFileHistoryState, dynamicSkillDirTriggers } =
+      context
     const fullFilePath = expandPath(file_path)
-    return withPlanFileMutation(fullFilePath, async () => {
+    const { data } = await withPlanFileMutation(fullFilePath, async () => {
       const dir = dirname(fullFilePath)
       // Remember this dir so later commands can find files here from another cwd.
       recordVisitedDir(dir)
@@ -592,12 +598,20 @@ export const FileWriteTool = buildTool({
         data,
       }
     })
+    const memoryNote = updateMemoryIndex(
+      FileWriteTool,
+      fullFilePath,
+      data.originalFile,
+      content,
+      context,
+    )
+    return { data: memoryNote ? { ...data, memoryNote } : data }
   },
   mapToolResultToToolResultBlockParam(
-    { filePath, type, syntaxWarning, importWarning, noOp },
+    { filePath, type, memoryNote, syntaxWarning, importWarning, noOp },
     toolUseID,
   ) {
-    const warnings = [getMemoryIndexWarning(filePath), syntaxWarning, importWarning]
+    const warnings = [memoryNote, syntaxWarning, importWarning]
       .filter(Boolean)
       .join('\n')
     const warningSuffix = warnings ? `\n\n${warnings}` : ''

@@ -435,7 +435,7 @@ export function getCompactUserSummaryMessage(
 ${formattedSummary}`
 
   if (transcriptPath) {
-    baseSummary += `\n\nIf you need specific details from before compaction (like exact code snippets, error messages, or content you generated), read the full transcript at: ${transcriptPath}`
+    baseSummary += `\n\nIf you need specific details from before compaction (like exact code snippets, error messages, or content you generated), look for one distinctive word in the full transcript with the search tool (it is too large to read whole): ${transcriptPath}`
   }
 
   if (recentMessagesPreserved) {

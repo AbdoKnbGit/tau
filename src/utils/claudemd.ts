@@ -61,7 +61,10 @@ import {
   getAdditionalDirectoriesForClaudeMd,
   getOriginalCwd,
 } from '../bootstrap/state.js'
-import { truncateEntrypointContent } from '../memdir/memdir.js'
+import {
+  memoryIndexView,
+  truncateEntrypointContent,
+} from '../memdir/memoryIndex.js'
 import { getAutoMemEntrypoint, isAutoMemoryEnabled } from '../memdir/paths.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import {
@@ -363,7 +366,8 @@ function stripHtmlCommentsFromTokens(tokens: ReturnType<Lexer['lex']>): {
 }
 
 /**
- * Parses raw memory file content into a MemoryFileInfo. Pure function — no I/O.
+ * Parses raw memory file content into a MemoryFileInfo. No I/O, except that
+ * MEMORY.md is compared with the notes next to it.
  *
  * When includeBasePath is given, @include paths are resolved in the same lex
  * pass and returned alongside the parsed file (so processMemoryFile doesn't
@@ -428,13 +432,14 @@ function parseMemoryFileContent(
       ? extractIncludePathsFromTokens(tokens, includeBasePath)
       : []
 
-  // Truncate MEMORY.md entrypoints to the line AND byte caps
   let finalContent = strippedContent
-  if (type === 'AutoMem' || type === 'TeamMem') {
-    finalContent = truncateEntrypointContent(strippedContent).content
+  if (type === 'AutoMem') {
+    finalContent = memoryIndexView(strippedContent, dirname(filePath))
+  } else if (type === 'TeamMem') {
+    finalContent = truncateEntrypointContent(strippedContent)
   }
 
-  // Covers frontmatter strip, HTML comment strip, and MEMORY.md truncation
+  // Covers frontmatter strip, HTML comment strip, and changes to MEMORY.md
   const contentDiffersFromDisk = finalContent !== rawContent
   return {
     info: {
@@ -1327,13 +1332,14 @@ export const getMemoryFiles = memoize(
       }
     }
 
-    // Memdir entrypoint (memory.md) - only if feature is on and file exists
+    // Memdir entrypoint (MEMORY.md) - only if feature is on and there are notes
     if (isAutoMemoryEnabled()) {
-      const { info: memdirEntry } = await safelyReadMemoryFileAsync(
-        getAutoMemEntrypoint(),
-        'AutoMem',
-      )
-      if (memdirEntry) {
+      const entrypoint = getAutoMemEntrypoint()
+      const { info } = await safelyReadMemoryFileAsync(entrypoint, 'AutoMem')
+      // Without the file, the list of the notes next to where it would be.
+      const memdirEntry =
+        info ?? parseMemoryFileContent('', entrypoint, 'AutoMem').info
+      if (memdirEntry && (info || memdirEntry.content)) {
         const normalizedPath = normalizePathForComparison(memdirEntry.path)
         if (!processedPaths.has(normalizedPath)) {
           processedPaths.add(normalizedPath)

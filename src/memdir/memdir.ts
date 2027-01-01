@@ -19,14 +19,12 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../services/analytics/index.js'
-import { GREP_TOOL_NAME } from '../tools/GrepTool/prompt.js'
 import { isReplModeEnabled } from '../tools/REPLTool/constants.js'
 import { logForDebugging } from '../utils/debug.js'
-import { hasEmbeddedSearchTools } from '../utils/embeddedTools.js'
 import { isEnvTruthy } from '../utils/envUtils.js'
-import { formatFileSize } from '../utils/format.js'
 import { getProjectDir } from '../utils/sessionStorage.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
+import { ENTRYPOINT_NAME, memoryIndexView } from './memoryIndex.js'
 import {
   MEMORY_FRONTMATTER_EXAMPLE,
   MEMORY_TYPES,
@@ -36,76 +34,8 @@ import {
   WHEN_TO_ACCESS_SECTION,
 } from './memoryTypes.js'
 
-export const ENTRYPOINT_NAME = 'MEMORY.md'
-export const MAX_ENTRYPOINT_LINES = 200
-// ~125 chars/line at 200 lines. At p97 today; catches long-line indexes that
-// slip past the line cap (p100 observed: 197KB under 200 lines).
-export const MAX_ENTRYPOINT_BYTES = 25_000
+export { ENTRYPOINT_NAME, MAX_ENTRYPOINT_LINES } from './memoryIndex.js'
 const AUTO_MEM_DISPLAY_NAME = 'auto memory'
-
-export type EntrypointTruncation = {
-  content: string
-  lineCount: number
-  byteCount: number
-  wasLineTruncated: boolean
-  wasByteTruncated: boolean
-}
-
-/**
- * Truncate MEMORY.md content to the line AND byte caps, appending a warning
- * that names which cap fired. Line-truncates first (natural boundary), then
- * byte-truncates at the last newline before the cap so we don't cut mid-line.
- *
- * Shared by buildMemoryPrompt and claudemd getMemoryFiles (previously
- * duplicated the line-only logic).
- */
-export function truncateEntrypointContent(raw: string): EntrypointTruncation {
-  const trimmed = raw.trim()
-  const contentLines = trimmed.split('\n')
-  const lineCount = contentLines.length
-  const byteCount = trimmed.length
-
-  const wasLineTruncated = lineCount > MAX_ENTRYPOINT_LINES
-  // Check original byte count — long lines are the failure mode the byte cap
-  // targets, so post-line-truncation size would understate the warning.
-  const wasByteTruncated = byteCount > MAX_ENTRYPOINT_BYTES
-
-  if (!wasLineTruncated && !wasByteTruncated) {
-    return {
-      content: trimmed,
-      lineCount,
-      byteCount,
-      wasLineTruncated,
-      wasByteTruncated,
-    }
-  }
-
-  let truncated = wasLineTruncated
-    ? contentLines.slice(0, MAX_ENTRYPOINT_LINES).join('\n')
-    : trimmed
-
-  if (truncated.length > MAX_ENTRYPOINT_BYTES) {
-    const cutAt = truncated.lastIndexOf('\n', MAX_ENTRYPOINT_BYTES)
-    truncated = truncated.slice(0, cutAt > 0 ? cutAt : MAX_ENTRYPOINT_BYTES)
-  }
-
-  const reason =
-    wasByteTruncated && !wasLineTruncated
-      ? `${formatFileSize(byteCount)} (limit: ${formatFileSize(MAX_ENTRYPOINT_BYTES)}) — index entries are too long`
-      : wasLineTruncated && !wasByteTruncated
-        ? `${lineCount} lines (limit: ${MAX_ENTRYPOINT_LINES})`
-        : `${lineCount} lines and ${formatFileSize(byteCount)}`
-
-  return {
-    content:
-      truncated +
-      `\n\n> WARNING: ${ENTRYPOINT_NAME} is ${reason}. Only part of it was loaded. Keep index entries to one line under ~200 chars; move detail into topic files.`,
-    lineCount,
-    byteCount,
-    wasLineTruncated,
-    wasByteTruncated,
-  }
-}
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const teamMemPrompts = feature('TEAMMEM')
@@ -133,7 +63,7 @@ export const DIRS_EXIST_GUIDANCE =
 export const SELF_LEARNING_OFFER_GUIDANCE = [
   '## Offering to save a lesson (self-learning)',
   'When you finish a SUBSTANTIAL, multi-step task (many steps/tool calls, not routine Q&A or a small edit) and reach a natural stopping point, judge whether it produced ONE lesson worth carrying into the NEXT project — same stack/template or a different one. A lesson is critical, general, and reusable: framework/library judgement (e.g. when to use plain HTML vs a React component, a hook/rendering pitfall, an idiom that should be the default), a whole CLASS of bug and how to avoid it, a hard-won constraint or gotcha of a tool/API/runtime, a workflow principle that clearly paid off, or a USER PREFERENCE for how they like things done.',
-  'Only if such a lesson clearly exists, use the AskUserQuestion tool (options: Approve / Edit wording / Skip — never more than 4) to ask whether to save it. Present it as a single concentrated, PORTABLE bullet — a general principle, never specific code, file paths, symbol names, or line numbers. On approve, save it to the active memory directory as a topic file with `origin: learned` and today’s `learnedAt`, and add a one-line `MEMORY.md` pointer — it becomes active from the next session (no separate promote step); on edit, save their reworded version.',
+  'Only if such a lesson clearly exists, use the AskUserQuestion tool (options: Approve / Edit wording / Skip — never more than 4) to ask whether to save it. Present it as a single concentrated, PORTABLE bullet — a general principle, never specific code, file paths, symbol names, or line numbers. On approve, save it to the active memory directory as a topic file with `origin: learned` and today’s `learnedAt` — its `MEMORY.md` line is added automatically, and it becomes active from the next session (no separate promote step); on edit, save their reworded version.',
   'Rules: never interrupt mid-task — only offer once the work is done; at most once per substantial task; if the work was routine, project-specific, or there is no general lesson, say nothing (a junk lesson is worse than none). The user can review, edit, delete, or toggle saved lessons anytime with the /learned command.',
 ].join('\n')
 
@@ -145,7 +75,7 @@ export const SELF_LEARNING_OFFER_GUIDANCE = [
 export const COMPACT_SELF_LEARNING_OFFER_GUIDANCE = [
   '## Optional learned lesson',
   'Only at the natural end of a substantial multi-step task, and at most once, decide whether there is exactly one critical, portable lesson useful beyond this project (a user preference, reusable workflow principle, tool/runtime constraint, or class of bug). Never interrupt work or offer for routine/project-specific facts.',
-  'If one clearly exists, ask with AskUserQuestion using Approve / Edit wording / Skip (at most 4 options). Present one concentrated general bullet with no project paths, symbols, or line numbers. On Approve or Edit, write the approved wording to a topic file with `origin: learned` and today\'s `learnedAt`, then add one `MEMORY.md` pointer; it becomes active next session. Otherwise save nothing. `/learned` manages saved lessons.',
+  'If one clearly exists, ask with AskUserQuestion using Approve / Edit wording / Skip (at most 4 options). Present one concentrated general bullet with no project paths, symbols, or line numbers. On Approve or Edit, write the approved wording to a topic file with `origin: learned` and today\'s `learnedAt`; its `MEMORY.md` line is added automatically, and it becomes active next session. Otherwise save nothing. `/learned` manages saved lessons.',
 ].join('\n')
 
 /**
@@ -248,19 +178,17 @@ export function buildMemoryLines(
     : [
         '## How to save memories',
         '',
-        'Saving a memory is a two-step process:',
-        '',
-        '**Step 1** — write the memory to its own file (e.g., `user_role.md`, `feedback_testing.md`) using this frontmatter format:',
+        'Write each memory to its own file (e.g., `user_role.md`, `feedback_testing.md`) using this frontmatter format:',
         '',
         ...MEMORY_FRONTMATTER_EXAMPLE,
         '',
-        `**Step 2** — add a pointer to that file in \`${ENTRYPOINT_NAME}\`. \`${ENTRYPOINT_NAME}\` is an index, not a memory — each entry should be one line, under ~150 characters: \`- [Title](file.md) — one-line hook\`. It has no frontmatter. Never write memory content directly into \`${ENTRYPOINT_NAME}\`.`,
+        `That is all. The index \`${ENTRYPOINT_NAME}\` is already in your context, unless there are no memories yet: do not read the file. It gets the line for the new memory automatically, made of its name and description. Edit it only to correct a line, or to remove the line of a memory you delete. Never write memory content directly into it.`,
         '',
-        `- \`${ENTRYPOINT_NAME}\` is always loaded into your conversation context — lines after ${MAX_ENTRYPOINT_LINES} will be truncated, so keep the index concise`,
+        "- Keep the description to one line under ~100 characters: later conversations decide by it whether to open the file.",
         "- Keep name, description, and type consistent with memory content.",
         "- Organize by topic, not chronology.",
         "- Update or remove wrong/outdated memories.",
-        "- Before writing, check for an existing memory to update; never duplicate.",
+        "- Before writing, look in that index for an existing memory to update; never duplicate.",
       ]
 
   const lines: string[] = [
@@ -290,7 +218,7 @@ export function buildMemoryLines(
     '',
   ]
 
-  lines.push(...buildSearchingPastContextSection(memoryDir))
+  if (!skipIndex) lines.push(...buildFindingPastContextSection())
 
   return lines
 }
@@ -314,7 +242,7 @@ export function buildCompactMemoryLines(
         '- Store each memory in its own topic file; this configuration does not require an index update.',
       ]
     : [
-        `- After writing a topic file, add or update one pointer in \`${ENTRYPOINT_NAME}\`: \`- [Title](file.md) — one-line hook\`. The index has no frontmatter; keep each pointer under ~150 characters, never put memory content there, and keep it within ${MAX_ENTRYPOINT_LINES} lines.`,
+        `- The index \`${ENTRYPOINT_NAME}\` is already in your context, unless there are no memories yet: do not read the file. It gets the line for a new memory automatically from its name and description. Edit it only to correct a line or to remove that of a deleted memory; never put memory content there.`,
       ]
 
   const lines = [
@@ -339,12 +267,12 @@ export function buildCompactMemoryLines(
     '```markdown',
     '---',
     'name: <specific name>',
-    'description: <one-line relevance hook>',
+    'description: <one-line relevance hook, under ~100 characters>',
     `type: <${MEMORY_TYPES.join('|')}>`,
     '---',
     '<rule or fact; for feedback/invariant/decision/project include **Why:** and **How to apply:**>',
     '```',
-    '- Search for an existing topic first: update it instead of duplicating it. Keep frontmatter accurate; update or remove stale/wrong entries.',
+    `- Look for an existing topic first${skipIndex ? '' : ' in the index'}: update it instead of duplicating it. Keep frontmatter accurate; update or remove stale/wrong entries.`,
     ...indexGuidance,
     '',
     '## Recall contract',
@@ -358,7 +286,7 @@ export function buildCompactMemoryLines(
     '',
   ]
 
-  lines.push(...buildSearchingPastContextSection(memoryDir))
+  if (!skipIndex) lines.push(...buildFindingPastContextSection(true))
   return lines
 }
 
@@ -389,18 +317,16 @@ export function buildMemoryPrompt(params: {
 
   const lines = buildMemoryLines(displayName, memoryDir, extraGuidelines)
 
-  if (entrypointContent.trim()) {
-    const t = truncateEntrypointContent(entrypointContent)
+  const index = memoryIndexView(entrypointContent, memoryDir)
+  if (index) {
     const memoryType = displayName === AUTO_MEM_DISPLAY_NAME ? 'auto' : 'agent'
     logMemoryDirCounts(memoryDir, {
-      content_length: t.byteCount,
-      line_count: t.lineCount,
-      was_truncated: t.wasLineTruncated,
-      was_byte_truncated: t.wasByteTruncated,
+      content_length: index.length,
+      line_count: index.split('\n').length,
       memory_type:
         memoryType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
-    lines.push(`## ${ENTRYPOINT_NAME}`, '', t.content)
+    lines.push(`## ${ENTRYPOINT_NAME}`, '', index)
   } else {
     lines.push(
       `## ${ENTRYPOINT_NAME}`,
@@ -444,7 +370,7 @@ function buildAssistantDailyLogPrompt(
         : [
             `\`${ENTRYPOINT_NAME}\` is the nightly distilled index: read it for orientation but do not edit it; new information goes only to today\'s log.`,
           ]),
-      ...buildSearchingPastContextSection(memoryDir),
+      ...buildFindingPastContextSection(true),
     ].join('\n')
   }
 
@@ -477,47 +403,35 @@ function buildAssistantDailyLogPrompt(
           `\`${ENTRYPOINT_NAME}\` is the distilled index (maintained nightly from your logs) and is loaded into your context automatically. Read it for orientation, but do not edit it directly — record new information in today's log instead.`,
           '',
         ]),
-    ...buildSearchingPastContextSection(memoryDir),
+    ...buildFindingPastContextSection(),
   ]
 
   return lines.join('\n')
 }
 
 /**
- * Build the "Searching past context" section if the feature gate is enabled.
+ * Where to look for what an earlier conversation knew, so that one look at the
+ * index replaces searches that cannot find more. Searching the conversations
+ * is described in tools/GrepTool/conversationSearch.ts.
  */
-export function buildSearchingPastContextSection(autoMemDir: string): string[] {
-  if (!getFeatureValue_CACHED_MAY_BE_STALE('tengu_coral_fern', false)) {
-    return []
-  }
-  const projectDir = getProjectDir(getOriginalCwd())
-  // Ant-native builds alias grep to embedded ugrep and remove the dedicated
-  // Grep tool, so give the model a real shell invocation there.
-  // In REPL mode, both Grep and Bash are hidden from direct use — the model
-  // calls them from inside REPL scripts, so the grep shell form is what it
-  // will write in the script anyway.
-  const embedded = hasEmbeddedSearchTools() || isReplModeEnabled()
-  const memSearch = embedded
-    ? `grep -rn "<search term>" ${autoMemDir} --include="*.md"`
-    : `${GREP_TOOL_NAME} with pattern="<search term>" path="${autoMemDir}" glob="*.md"`
-  const transcriptSearch = embedded
-    ? `grep -rn "<search term>" ${projectDir}/ --include="*.jsonl"`
-    : `${GREP_TOOL_NAME} with pattern="<search term>" path="${projectDir}/" glob="*.jsonl"`
-  return [
-    '## Searching past context',
-    '',
-    'When looking for past context:',
-    '1. Search topic files in your memory directory:',
-    '```',
-    memSearch,
-    '```',
-    '2. Session transcript logs (last resort — large files, slow):',
-    '```',
-    transcriptSearch,
-    '```',
-    'Use narrow search terms (error messages, file paths, function names) rather than broad keywords.',
-    '',
-  ]
+export function buildFindingPastContextSection(compact = false): string[] {
+  const conversations = getProjectDir(getOriginalCwd())
+  return compact
+    ? [
+        '## Finding past context',
+        `Stop as soon as you know: (1) the \`${ENTRYPOINT_NAME}\` index names every memory; if no line fits, do not search the directory; (2) open only the file that fits; (3) whether something is done or how code works now: check code and git; (4) only if the user refers to earlier work or a detail is missing: search the content of the earlier conversations, \`${conversations}\` (\`*.jsonl\`), for one distinctive word, with the search tool and not in the shell; never read one whole.`,
+        '',
+      ]
+    : [
+        '## Finding past context',
+        '',
+        'Look in this order, and stop as soon as you know:',
+        `1. The \`${ENTRYPOINT_NAME}\` index in your context names every memory. If no line fits, there is no memory about it; do not search the directory.`,
+        '2. Open only the file whose line fits.',
+        '3. Whether something was finished, or how the code works now, is answered by the code and git, not by a memory.',
+        `4. Earlier conversations are kept in \`${conversations}\` as \`*.jsonl\`. Only if the user refers to earlier work or a detail is still missing, search their content for one distinctive word, with the search tool and not in the shell. Never read one of these files whole.`,
+        '',
+      ]
 }
 
 /**

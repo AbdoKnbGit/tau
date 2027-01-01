@@ -7,9 +7,9 @@ import { getAutoMemLearnedPath, getAutoMemPath } from '../../memdir/paths.js'
  * prompt below so the main agent does the work with full session context.
  *
  * Save model (one-step): when the user Approves a lesson, it is written
- * straight to ACTIVE memory — a topic file marked `origin: learned` plus a
- * one-line MEMORY.md pointer — and used from the next session on. There is no
- * separate "promote" step; the interactive approval IS the gate.
+ * straight to ACTIVE memory — a topic file marked `origin: learned`, whose
+ * line in MEMORY.md is added automatically — and used from the next session
+ * on. There is no separate "promote" step; the interactive approval IS the gate.
  *
  * Lessons are ALWAYS a single bullet — critical, general, and reusable across
  * future projects. NEVER specific code, file paths, line numbers, or routine
@@ -44,15 +44,15 @@ function header(): string {
   const activeDir = getAutoMemPath()
   return `# Self-Learning
 
-Approved lessons live in the active memory dir: \`${activeDir}\` — as topic files marked \`origin: learned\` in their frontmatter, each with a one-line pointer in \`MEMORY.md\`. They are loaded and used from the NEXT session on (writing one mid-session never affects the current session's cache).
+Approved lessons live in the active memory dir: \`${activeDir}\` — as topic files marked \`origin: learned\` in their frontmatter, each with a line in \`MEMORY.md\`. They are loaded and used from the NEXT session on (writing one mid-session never affects the current session's cache).
 
 This command is **only** about managing learned lessons. Do NOT resume, continue, or offer to continue any other task from the conversation — even if one is pending. Do exactly the one action below, then stop.`
 }
 
 const SHARED_RULES = `## Rules
 - Always confirm before deleting or overwriting.
-- An approved lesson = a topic file in the active memory dir carrying \`origin: learned\` + a one-line \`MEMORY.md\` pointer (\`- [Title](file.md) — short hook\`, under ~150 chars). That pointer is what makes it active next session — never skip it.
-- Only ever touch \`origin: learned\` files and their \`MEMORY.md\` pointer lines. Never modify the user's own (non-\`origin: learned\`) memories unless they explicitly ask.`
+- An approved lesson = a topic file in the active memory dir carrying \`origin: learned\`. When you write it, its \`MEMORY.md\` line is added automatically from \`name\` and \`description\` (keep that to one line under ~100 chars); that line is what makes it active next session.
+- Only ever touch \`origin: learned\` files and their \`MEMORY.md\` lines. Never modify the user's own (non-\`origin: learned\`) memories unless they explicitly ask.`
 
 const PROMPTS: Record<LearnedAction, () => string> = {
   view: () => {
@@ -62,7 +62,7 @@ const PROMPTS: Record<LearnedAction, () => string> = {
 ## Task: show what I've learned
 List every active lesson — the \`origin: learned\` files in the active memory dir — as concise bullet points (one per lesson, its general takeaway). These are what Tau actually uses. If there are none, say so.
 
-Then check \`${stagingDir}\` for any leftover staged proposals from the old two-step flow. If any exist, list them separately under **Leftover proposals** and offer to either **activate** them (move the file into the active dir + add a \`MEMORY.md\` pointer) or **delete** them. If the dir is empty or missing, ignore it. Otherwise change nothing.
+Then check \`${stagingDir}\` for any leftover staged proposals from the old two-step flow. If any exist, list them separately under **Leftover proposals** and offer to either **activate** them (write the file into the active dir, delete the proposal) or **delete** them. If the dir is empty or missing, ignore it. Otherwise change nothing.
 
 ${SHARED_RULES}`
   },
@@ -79,14 +79,14 @@ For EACH candidate lesson, present it as a single concentrated bullet (a general
 - **Edit wording** — let me reword it before saving.
 - **Skip** — discard this one.
 
-Handle ONE lesson per AskUserQuestion call (so options never exceed 4). For each approved (or edited) lesson, save it as a topic file in the active memory dir with frontmatter \`name\`, \`description\`, \`type\` (user/feedback/project/reference), \`origin: learned\`, \`learnedAt: <today's date, YYYY-MM-DD>\`, then the general takeaway as the body — AND add its one-line \`MEMORY.md\` pointer. It is active from the next session.
+Handle ONE lesson per AskUserQuestion call (so options never exceed 4). For each approved (or edited) lesson, save it as a topic file in the active memory dir with frontmatter \`name\`, \`description\`, \`type\` (user/feedback/project/reference), \`origin: learned\`, \`learnedAt: <today's date, YYYY-MM-DD>\`, then the general takeaway as the body. It is active from the next session.
 
 ${SHARED_RULES}`,
 
   edit: () => `${header()}
 
 ## Task: edit a lesson
-List the active lessons (\`origin: learned\` files) as a **numbered list**, one bullet each. Do NOT use the AskUserQuestion tool for this list — there may be more than 4 lessons, and AskUserQuestion is capped at 4 options. Ask the user to reply with the number (or name) of the lesson to edit. Then show its current content, apply the change they describe by rewriting that file, keep its \`MEMORY.md\` pointer in sync, and keep the result a concentrated, portable bullet that still clears the bar below.
+List the active lessons (\`origin: learned\` files) as a **numbered list**, one bullet each. Do NOT use the AskUserQuestion tool for this list — there may be more than 4 lessons, and AskUserQuestion is capped at 4 options. Ask the user to reply with the number (or name) of the lesson to edit. Then show its current content, apply the change they describe by rewriting that file, correct its \`MEMORY.md\` line if that no longer fits, and keep the result a concentrated, portable bullet that still clears the bar below.
 
 ${LESSON_QUALITY_BAR}
 
@@ -95,7 +95,7 @@ ${SHARED_RULES}`,
   delete: () => `${header()}
 
 ## Task: delete a lesson
-List the active lessons (\`origin: learned\` files) as a **numbered list**, one bullet each. Do NOT use the AskUserQuestion tool for this list — there may be more than 4 lessons, and AskUserQuestion is capped at 4 options. Ask the user which one(s) are not worth keeping. Confirm, then delete the file(s) AND remove their matching \`MEMORY.md\` pointer line(s).
+List the active lessons (\`origin: learned\` files) as a **numbered list**, one bullet each. Do NOT use the AskUserQuestion tool for this list — there may be more than 4 lessons, and AskUserQuestion is capped at 4 options. Ask the user which one(s) are not worth keeping. Confirm, then delete the file(s) AND remove their matching \`MEMORY.md\` line(s).
 
 ${SHARED_RULES}`,
 }

@@ -130,11 +130,13 @@ assert.match(compactMemory, /Never save secrets or sensitive credentials/)
 assert.match(compactMemory, /code patterns\/architecture\/paths, git history, fix recipes/)
 assert.match(compactMemory, /These exclusions still apply when asked/)
 assert.match(compactMemory, /name: <specific name>/)
-assert.match(compactMemory, /description: <one-line relevance hook>/)
+assert.match(compactMemory, /description: <one-line relevance hook, under ~100 characters>/)
 assert.match(compactMemory, /update it instead of duplicating it/)
-assert.match(compactMemory, /add or update one pointer in `MEMORY\.md`/)
-assert.match(compactMemory, /under ~150 characters/)
-assert.match(compactMemory, /within 200 lines/)
+assert.match(compactMemory, /`MEMORY\.md` is already in your context.*do not read the file.*gets the line for a new memory automatically/)
+assert.match(compactMemory, /never put memory content there/)
+assert.match(compactMemory, /if no line fits, do not search the directory/)
+assert.match(compactMemory, /whether something is done.*check code and git/)
+assert.match(compactMemory, /`\*\.jsonl`.*one distinctive word, with the search tool and not in the shell; never read one whole/)
 assert.match(compactMemory, /ignore\/not use memory, act as if it were empty/)
 assert.match(compactMemory, /do not apply, cite, compare against, or mention it/)
 assert.match(compactMemory, /Current evidence wins/)
@@ -142,6 +144,10 @@ assert.match(compactMemory, /use code and git rather than a frozen memory snapsh
 assert.match(compactMemory, /plans and task tracking.*durable future context/)
 assert.match(compactMemory, /EXTRA POLICY SENTINEL/)
 assert.match(normalMemory, /<types>/)
+assert.match(normalMemory, /`MEMORY\.md` is already in your context.*do not read the file.*gets the line for the new memory automatically/)
+assert.match(normalMemory, /If no line fits, there is no memory about it/)
+assert.match(normalMemory, /answered by the code and git, not by a memory/)
+assert.match(normalMemory, /search their content for one distinctive word, with the search tool and not in the shell/)
 assert.match(normalMemory, /mocked tests passed but the prod migration failed/)
 assert.ok(
   compactMemoryBytes * 3 < normalMemoryBytes,
@@ -159,7 +165,7 @@ const skipIndexMemory = buildCompactMemoryLines(
   true,
 ).join('\n')
 assert.match(skipIndexMemory, /does not require an index update/)
-assert.doesNotMatch(skipIndexMemory, /add or update one pointer/)
+assert.doesNotMatch(skipIndexMemory, /MEMORY\.md/)
 
 const replMemory = buildCompactMemoryLines(
   'auto memory',

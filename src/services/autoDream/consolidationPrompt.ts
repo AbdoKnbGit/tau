@@ -62,7 +62,7 @@ Update \`${ENTRYPOINT_NAME}\` so it stays under ${MAX_ENTRYPOINT_LINES} lines AN
 - Remove pointers to memories that are now stale, wrong, or superseded
 - Prune low-signal **\`origin: learned\`** memories: if such an entry is vague, redundant, rarely relevant, or hasn't earned its place across multiple sessions, delete it — a small, high-signal set beats a comprehensive one (never prune the user's own unmarked memories)
 - Demote verbose entries: if an index line is over ~200 chars, it's carrying content that belongs in the topic file — shorten the line, move the detail
-- Add pointers to newly important memories
+- A memory you write gets its entry automatically, made of its name and description: do not add one yourself
 - Resolve contradictions — if two files disagree, fix the wrong one
 
 ---

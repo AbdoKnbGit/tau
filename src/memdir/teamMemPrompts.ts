@@ -1,5 +1,4 @@
 import {
-  buildSearchingPastContextSection,
   DIRS_EXIST_GUIDANCE,
   ENTRYPOINT_NAME,
   MAX_ENTRYPOINT_LINES,
@@ -95,7 +94,6 @@ export function buildCombinedMemoryPrompt(
     '- When to use or update tasks instead of memory: When you need to break your work in current conversation into discrete steps or keep track of your progress use tasks instead of saving to memory. Tasks are great for persisting information about the work that needs to be done in the current conversation, but memory should be reserved for information that will be useful in future conversations.',
     ...(extraGuidelines ?? []),
     '',
-    ...buildSearchingPastContextSection(autoDir),
   ]
 
   return lines.join('\n')
@@ -152,6 +150,5 @@ export function buildCompactCombinedMemoryPrompt(
       ? ['', ...extraGuidelines]
       : []),
     '',
-    ...buildSearchingPastContextSection(autoDir),
   ].join('\n')
 }

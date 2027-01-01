@@ -31,7 +31,7 @@ function context(agentId,rows){const messages=rows??[r.createUserMessage({conten
 }
 const auto=({c,messages,params},tracking)=>r.autoCompactIfNeeded(messages,c,params,c.options.querySource,tracking)
 afterEach(async()=>{await r.stopPluginMods();rmSync(join(project,'.claude/settings.json'),{force:true});r.resetSettingsCache();r.updateHooksConfigSnapshot()})
-after(async()=>{await r.stopPluginMods();server.closeAllConnections();await new Promise(done=>server.close(done));process.chdir(original);rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100})})
+after(async()=>{await r.stopPluginMods();await r.flushSessionStorage();server.closeAllConnections();await new Promise(done=>server.close(done));process.chdir(original);rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100})})
 
 test('automatic mod replacement receives its own agent transcript and uses the normal compact result',async()=>{
   await load(`on('session.compact',async($,e)=>{await $.fs.write('auto-input.json',JSON.stringify(e));return {messages:[{role:'user',text:'replacement',toolUses:[]}]}})`)

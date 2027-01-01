@@ -17,7 +17,7 @@ import type { ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
 import { recordVisitedDir } from '../../bootstrap/state.js'
-import { getMemoryIndexWarning } from '../../memdir/memoryIndexGuard.js'
+import { updateMemoryIndex } from '../../memdir/updateMemoryIndex.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { countLinesChanged } from '../../utils/diff.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
@@ -556,21 +556,22 @@ export const FileEditTool = buildTool({
   },
   async call(
     input: FileEditInput,
-    {
+    context,
+    _,
+    parentMessage,
+  ) {
+    const {
       readFileState,
       userModified,
       updateFileHistoryState,
       dynamicSkillDirTriggers,
-    },
-    _,
-    parentMessage,
-  ) {
+    } = context
     const { file_path, old_string, new_string, replace_all = false } = input
 
     // 1. Get current state
     const fs = getFsImplementation()
     const absoluteFilePath = expandPath(file_path)
-    return withPlanFileMutation(absoluteFilePath, async () => {
+    const { data } = await withPlanFileMutation(absoluteFilePath, async () => {
       // Remember this dir so later commands can find files here from another cwd.
       recordVisitedDir(dirname(absoluteFilePath))
 
@@ -853,20 +854,28 @@ export const FileEditTool = buildTool({
         data,
       }
     })
+    const memoryNote = updateMemoryIndex(
+      FileEditTool,
+      absoluteFilePath,
+      data.originalFile,
+      readFileState.get(absoluteFilePath)?.content ?? data.originalFile,
+      context,
+    )
+    return { data: memoryNote ? { ...data, memoryNote } : data }
   },
   mapToolResultToToolResultBlockParam(data: FileEditOutput, toolUseID) {
     const {
       filePath,
       userModified,
       replaceAll,
+      memoryNote,
       syntaxWarning,
       importWarning,
       editedSnippet,
       noOp,
     } = data
 
-    const memoryWarning = getMemoryIndexWarning(filePath)
-    const memorySuffix = memoryWarning ? `\n\n${memoryWarning}` : ''
+    const memorySuffix = memoryNote ? `\n\n${memoryNote}` : ''
 
     // No-op edit: nothing was written. Say so explicitly (and terminally) so
     // the model doesn't read "updated successfully" and loop trying to force a

@@ -4551,8 +4551,10 @@ export function REPL({
       // stripped frontmatter, MEMORY.md truncation), cache the RAW disk bytes
       // with isPartialView so Edit/Write require a real Read first while
       // getChangedFiles + nested_memory dedup still work.
+      // With the line endings a Read stores, or one changed line would be
+      // reported as a change of the whole file.
       readFileState.current.set(file.path, {
-        content: file.contentDiffersFromDisk ? file.rawContent ?? file.content : file.content,
+        content: (file.contentDiffersFromDisk ? file.rawContent ?? file.content : file.content).replaceAll('\r\n', '\n'),
         timestamp: Date.now(),
         offset: undefined,
         limit: undefined,

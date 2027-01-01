@@ -28,6 +28,7 @@ import {
 import { semanticBoolean } from '../../utils/semanticBoolean.js'
 import { semanticNumber } from '../../utils/semanticNumber.js'
 import { plural } from '../../utils/stringUtils.js'
+import { isConversationSearch, searchConversations } from './conversationSearch.js'
 import { buildGroupedGrepSummary } from './groupFlood.js'
 import { getGrepIgnoreArgs } from './grepIgnore.js'
 import { showLongLines } from './longLines.js'
@@ -314,7 +315,7 @@ export const GrepTool = buildTool({
       path,
       glob,
       type,
-      output_mode = 'files_with_matches',
+      output_mode: requested_mode,
       '-B': context_before,
       '-A': context_after,
       '-C': context_c,
@@ -326,8 +327,9 @@ export const GrepTool = buildTool({
       multiline = false,
       include_ignored = false,
     },
-    { abortController, getAppState },
+    { abortController, getAppState, messages },
   ) {
+    const output_mode = requested_mode ?? 'files_with_matches'
     const absolutePath = path ? expandPath(path) : getCwd()
     const args = ['--hidden']
     abortController.signal.throwIfAborted()
@@ -389,6 +391,9 @@ export const GrepTool = buildTool({
       args.push(pattern)
     }
 
+    const filtersStart = args.length
+    const names: string[] = type ? [`*.${type}`] : []
+
     // Add type filter if specified
     if (type) {
       args.push('--type', type)
@@ -418,14 +423,15 @@ export const GrepTool = buildTool({
       // keeps its meaning.
       const patterns = globPatterns.filter(Boolean).map(withoutDotSlash)
       const positive = patterns.filter(p => !p.startsWith('!'))
-      const names = positive.map(fileNameOnly)
+      names.push(...positive)
+      const fileNames = positive.map(fileNameOnly)
       const asType =
-        !type && names.length > 0 && names.every(name => name !== null)
+        !type && fileNames.length > 0 && fileNames.every(name => name !== null)
       for (const globPattern of asType ? patterns.filter(p => p.startsWith('!')) : patterns) {
         args.push('--glob', globPattern)
       }
       if (asType) {
-        args.push(...fileNameFilterArgs('taugrep', names as string[]))
+        args.push(...fileNameFilterArgs('taugrep', fileNames as string[]))
       }
     }
 
@@ -447,6 +453,43 @@ export const GrepTool = buildTool({
       absolutePath,
     )) {
       args.push('--glob', exclusion)
+    }
+
+    // The lines of a saved conversation say little as they are, so their hits
+    // are shown readable unless the caller wants file names or counts.
+    if (
+      (requested_mode ?? 'content') === 'content' &&
+      !multiline &&
+      isConversationSearch(absolutePath, names)
+    ) {
+      const before = context ?? context_c ?? context_before
+      const after = context ?? context_c ?? context_after
+      const found = await searchConversations({
+        pattern,
+        path: absolutePath,
+        filters: [
+          ...(names.length > 0 ? [] : ['--glob', '*.jsonl']),
+          ...args.slice(filtersStart),
+        ],
+        ...((before || after) && {
+          lines: { before: before ?? 0, after: after ?? 0 },
+        }),
+        limit: head_limit,
+        offset,
+        messages,
+        signal: abortController.signal,
+      })
+      if (found) {
+        return {
+          data: {
+            mode: 'content' as const,
+            numFiles: 0,
+            filenames: [],
+            content: found.content,
+            numLines: found.count,
+          },
+        }
+      }
     }
 
     // WSL has severe performance penalty for file reads (3-5x slower on WSL2)

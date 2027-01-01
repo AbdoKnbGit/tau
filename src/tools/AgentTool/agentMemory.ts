@@ -103,6 +103,15 @@ export function isAgentMemoryPath(absolutePath: string): boolean {
   return false
 }
 
+/** The memory directory of the agent type that a file in it belongs to. */
+export function agentMemoryDirOf(absolutePath: string): string | undefined {
+  return isAgentMemoryPath(absolutePath)
+    ? /^.*[\\/]agent-memory(?:-local)?[\\/][^\\/]+(?=[\\/])/.exec(
+        normalize(absolutePath),
+      )?.[0]
+    : undefined
+}
+
 /**
  * Returns the agent memory file path for a given agent type and scope.
  */

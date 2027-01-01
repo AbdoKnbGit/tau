@@ -94,6 +94,10 @@ const outputSchema = lazySchema(() =>
       .describe(
         'Advisory note when the edit introduced a named import that the Node builtin module does not export (non-blocking)',
       ),
+    memoryNote: z
+      .string()
+      .optional()
+      .describe('Set when the line of a saved memory in MEMORY.md was written'),
     editedSnippet: z
       .string()
       .optional()

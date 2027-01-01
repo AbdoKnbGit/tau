@@ -340,9 +340,12 @@ export async function ripGrepStream(
   onLines: (lines: string[]) => void | Promise<void>,
   {
     globsRelativeToTarget = false,
+    input,
   }: {
     /** As for {@link ripGrep}: globs with a slash are anchored at `target`. */
     globsRelativeToTarget?: boolean
+    /** Text to search instead of files, with `-` as the target. */
+    input?: Buffer
   } = {},
 ): Promise<void> {
   await ensureRipgrepReady(abortSignal)
@@ -357,8 +360,11 @@ export async function ripGrepStream(
       cwd,
       signal: abortSignal,
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: [input ? 'pipe' : 'ignore', 'pipe', 'ignore'],
     })
+    // It can stop before it has read everything; its exit status tells why.
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(input)
 
     const stripCR = (l: string) => (l.endsWith('\r') ? l.slice(0, -1) : l)
     const toLine = cwd
