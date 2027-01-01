@@ -27,12 +27,15 @@ const HEAD_BYTES = 4096
 const MAX_ADDED_LINES = 400
 const NOTICE_LENGTH = 300
 
-/** What the user said about how to work: shortened last. */
 const RULES: readonly (MemoryType | undefined)[] = [
   'user',
   'feedback',
   'invariant',
 ]
+
+/** What the user said about how to work: shortened last, and never removed. */
+export const isRule = (type: MemoryType | undefined): boolean =>
+  RULES.includes(type)
 
 /**
  * Cut a MEMORY.md that is not a list of notes to the line AND byte caps,
@@ -79,7 +82,7 @@ export function truncateEntrypointContent(raw: string): string {
 const markdown = new Marked()
 
 /** The same for two spellings of one file name where the system ignores case. */
-function noteKey(file: string): string {
+export function noteKey(file: string): string {
   return process.platform === 'linux' ? file : file.toLowerCase()
 }
 
@@ -159,7 +162,7 @@ function readLine(text: string, memoryDir: string): Line {
   return file ? { text, file, link: match[0] } : { text }
 }
 
-const withoutBom = (text: string): string =>
+export const withoutBom = (text: string): string =>
   text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 
 function readHead(path: string): string {
@@ -174,18 +177,20 @@ function readHead(path: string): string {
 }
 
 /** Claude Code, which can share the folder, puts the type under `metadata`. */
-function noteType(frontmatter: FrontmatterData): MemoryType | undefined {
+export function noteType(
+  frontmatter: FrontmatterData,
+): MemoryType | undefined {
   const metadata = frontmatter.metadata as { type?: unknown } | null | undefined
   return parseMemoryType(frontmatter.type) ?? parseMemoryType(metadata?.type)
 }
 
-function oneLine(value: unknown): string {
+export function oneLine(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number'
     ? String(value).replace(/\s+/g, ' ').trim()
     : ''
 }
 
-function cut(text: string, length: number): string {
+export function cut(text: string, length: number): string {
   const characters = [...text]
   if (characters.length <= length) return text
   const kept = characters.slice(0, length - 1).join('')
@@ -224,6 +229,61 @@ export function memoryIndexLine(file: string, note: string): string {
   return description
     ? `${link} — ${cut(description, Math.max(40, MAX_LINE_LENGTH - link.length - 3))}`
     : link
+}
+
+/**
+ * The list after `files` went, with `line` for what took their place: where the
+ * last of them was, as the list goes from old to new.
+ */
+export function replaceInIndex(
+  index: string,
+  memoryDir: string,
+  files: readonly string[],
+  line?: string,
+): string {
+  const gone = new Set(files.map(noteKey))
+  const lines = index.split('\n')
+  const isGone = lines.map(text => {
+    const { file } = readLine(text, memoryDir)
+    return file !== undefined && gone.has(noteKey(file))
+  })
+  const last = isGone.lastIndexOf(true)
+  const kept = lines.flatMap((text, at) =>
+    !isGone[at] ? [text] : at === last && line !== undefined ? [line] : [],
+  )
+  if (last !== -1 || line === undefined) return kept.join('\n')
+  const gap = index === '' || index.endsWith('\n') ? '' : '\n'
+  return `${index}${gap}${line}\n`
+}
+
+/** The list with the lines that `old` had for `files`, each behind the line it came after. */
+export function putBackInIndex(
+  index: string,
+  old: string,
+  memoryDir: string,
+  files: readonly string[],
+): string {
+  const wanted = new Set(files.map(noteKey))
+  const lines = index.split('\n')
+  let next = 0
+  for (const text of old.split('\n')) {
+    const { file } = readLine(text, memoryDir)
+    if (file !== undefined && wanted.has(noteKey(file))) {
+      lines.splice(next++, 0, text)
+    } else if (text.trim()) {
+      next = lines.indexOf(text) + 1 || next
+    }
+  }
+  return lines.join('\n')
+}
+
+/** How full the list is, as a share of what a conversation opens with. */
+export function indexFill(index: string): number {
+  const text = index.trim()
+  return Math.max(
+    text.length / MAX_ENTRYPOINT_BYTES,
+    text.split('\n').length / MAX_ENTRYPOINT_LINES,
+  )
 }
 
 /**
@@ -338,7 +398,7 @@ function shortenedList(lines: Line[], memoryDir: string): string | undefined {
   for (const line of entries) {
     if (fits()) break
     const head = withoutBom(readHead(join(memoryDir, line.file!)))
-    if (RULES.includes(noteType(parseFrontmatter(head).frontmatter))) {
+    if (isRule(noteType(parseFrontmatter(head).frontmatter))) {
       rules.push(line)
     } else {
       shorten(line)

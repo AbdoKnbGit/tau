@@ -9,6 +9,7 @@ import { getOriginalCwd } from '../../bootstrap/state.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
 import { Box, Text } from '../../ink.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
+import { notesListFill } from '../../memdir/cleanUpNotes.js';
 import { getAutoMemPath, isAutoMemoryEnabled } from '../../memdir/paths.js';
 import { logEvent } from '../../services/analytics/index.js';
 import { isAutoDreamEnabled } from '../../services/autoDream/config.js';
@@ -37,6 +38,7 @@ interface ExtendedMemoryFileInfo extends MemoryFileInfo {
 // Remember last selected path
 let lastSelectedPath: string | undefined;
 const OPEN_FOLDER_PREFIX = '__open_folder__';
+export const CLEAN_UP_NOTES = '__clean_up_notes__';
 type Props = {
   onSelect: (path: string) => void;
   onCancel: () => void;
@@ -111,6 +113,7 @@ export function MemoryFileSelector(t0) {
   });
   const folderOptions = [];
   const agentDefinitions = useAppState(_temp3);
+  const [notesFill] = useState(_temp9);
   if (isAutoMemoryEnabled()) {
     let t1;
     if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
@@ -124,6 +127,13 @@ export function MemoryFileSelector(t0) {
       t1 = $[0];
     }
     folderOptions.push(t1);
+    if (notesFill !== undefined) {
+      folderOptions.push({
+        label: "Clean up old notes",
+        value: CLEAN_UP_NOTES,
+        description: `their list is ${Math.round(notesFill * 100)}% full`
+      });
+    }
     if (feature("TEAMMEM") && teamMemPaths.isTeamMemoryEnabled()) {
       let t2;
       if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
@@ -409,6 +419,9 @@ export function MemoryFileSelector(t0) {
     t23 = $[57];
   }
   return t23;
+}
+function _temp9() {
+  return notesListFill(getAutoMemPath());
 }
 function _temp8() {}
 function _temp7(prev_0) {

@@ -56,6 +56,34 @@ function listedFolder(filePath: string): string | undefined {
 }
 
 /**
+ * For a change of the list that the conversation learns of in another way: if
+ * it knows the list as it was, it is not told of it as somebody else's change.
+ */
+export function renewKnownList(
+  readFileState: ToolUseContext['readFileState'],
+  indexPath: string,
+  before: string,
+  after: string,
+): void {
+  const known = readFileState.get(indexPath)
+  if (
+    !known ||
+    (known.offset ?? 1) > 1 ||
+    known.limit !== undefined ||
+    known.content.replaceAll('\r\n', '\n') !== before
+  ) return
+  readFileState.set(indexPath, {
+    content: after,
+    timestamp: getFileModificationTime(indexPath),
+    // As after an Edit: a Read sends the file again.
+    offset: undefined,
+    limit: undefined,
+    ...(known.isPartialView && { isPartialView: true }),
+    ...(known.seenRanges && { seenRanges: known.seenRanges }),
+  })
+}
+
+/**
  * Keeps MEMORY.md in step with a note that Write or Edit has just saved: a new
  * note gets its line, and the line that was added here is renewed when the
  * note's name or description changes. A line in anybody else's words stays.
@@ -126,23 +154,7 @@ export function updateMemoryIndex(
       )
     }
 
-    const known = readFileState.get(indexPath)
-    if (
-      known &&
-      (known.offset ?? 1) <= 1 &&
-      known.limit === undefined &&
-      known.content.replaceAll('\r\n', '\n') === text
-    ) {
-      readFileState.set(indexPath, {
-        content: updated,
-        timestamp: getFileModificationTime(indexPath),
-        // As after an Edit: a Read sends the file again.
-        offset: undefined,
-        limit: undefined,
-        ...(known.isPartialView && { isPartialView: true }),
-        ...(known.seenRanges && { seenRanges: known.seenRanges }),
-      })
-    }
+    renewKnownList(readFileState, indexPath, text, updated)
     return `Its line in ${ENTRYPOINT_NAME} was ${isListed ? 'updated' : 'added'} automatically.`
   } catch (error) {
     logForDebugging(`Could not update the memory index: ${error}`)

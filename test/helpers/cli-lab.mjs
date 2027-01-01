@@ -59,9 +59,10 @@ export const toolResults = request =>
 /**
  * @param reply answers each request that offers tools: a text, or a list of
  *   `{ name, input }` tool calls. It gets the request and how many came before.
+ * @param aside answers the requests without tools, such as the one for a title.
  * @param countTokens the size a request had for the API, when it matters.
  */
-export async function openLab(name, { reply = () => 'done', countTokens, settings = {}, state = {}, env: extra = {} } = {}) {
+export async function openLab(name, { reply = () => 'done', aside = () => JSON.stringify({ title: 'Lab', name: 'lab' }), countTokens, settings = {}, state = {}, env: extra = {} } = {}) {
   const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), `tau ${name} `)))
   const project = join(root, 'project'), config = join(root, 'config'), log = join(root, 'servers.log')
   const key = 'sk-ant-lab-fixture-' + 'x'.repeat(24)
@@ -87,11 +88,11 @@ export async function openLab(name, { reply = () => 'done', countTokens, setting
       try {
         if (!request.url.includes('/messages') || request.url.includes('count_tokens')) return response.end('{"input_tokens":1}')
         const body = JSON.parse(raw)
-        let answer = JSON.stringify({ title: 'Lab', name: 'lab' })
+        let answer
         if (body.tools?.length) {
           requests.push(body)
           answer = await reply(body, requests.length - 1)
-        }
+        } else answer = await aside(body)
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.end(anthropicReply(answer, body.model, countTokens?.(body)))
       } catch (error) {

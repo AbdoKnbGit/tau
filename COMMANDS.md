@@ -61,6 +61,18 @@ List the subagents of this session, running and finished, and open one with `o`.
 **`/files`**
 List the files Tau counts as read in this session: files the model opened, @-mentioned, edited or wrote, plus the CLAUDE.md and memory files loaded at startup. Use it when Edit says a file has not been read yet. Files read through shell commands or by subagents are not listed, and the limit is 100 files.
 
+## Memory
+
+**`/memory`**
+Open the memory files Tau reads, turn auto-memory on or off, and clean up old notes.
+
+Tau saves notes about a project as you work, and every new chat opens with a list of them. That list has room for only so many. `/memory clean` lets the current model look for notes that it can join into one or remove. You see each change first, with the new and the old text, and nothing happens without a yes. Your own rules are never removed. The model is asked beside the chat, so the chat stays in the prompt cache.
+
+```
+/memory clean     look for notes to join or remove
+/memory undo      take the last clean-up back
+```
+
 ## Usage and reports
 
 **`/usage`**
