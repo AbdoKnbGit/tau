@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test'
 import { createAssistantAPIErrorMessage } from '../../utils/messages.js'
 import { isConversationTooLongMessage } from './errors.js'
-import { saysConversationTooLong } from './transport_error.js'
+import { answerThatFits, saysConversationTooLong } from './transport_error.js'
 
 test('the words of each provider are known', () => {
   for (const said of [
@@ -29,6 +29,41 @@ test('other refusals are not taken for it', () => {
     "Invalid 'tools[0].function.name': string too long. Expected a string with maximum length 64, but got a string with length 80 instead.",
     'The model is overloaded. Please try again later.',
   ]) expect([said, saysConversationTooLong(said)]).toEqual([said, false])
+})
+
+test('a refusal that adds the answer to the prompt and says both sizes tells how long the answer can be', () => {
+  // Each is a prompt of 110,000 tokens and an answer of up to 32,000, on a window of 131,072.
+  for (const said of [
+    "This endpoint's maximum context length is 131072 tokens. However, you requested about 142000 tokens (90000 of text input, 20000 of tool input, 32000 in the output). Please reduce the length of either one, or use the \"middle-out\" transform to compress your prompt automatically.",
+    "This model's maximum context length is 131072 tokens. However, you requested 142000 tokens (110000 in the messages, 32000 in the completion). Please reduce the length of the messages or completion.",
+    "This model's maximum context length is 131072 tokens. However, you requested 142000 tokens (104000 in the messages, 6000 in the functions, and 32000 in the completion).",
+    "'max_tokens' or 'max_completion_tokens' is too large: 32000. This model's maximum context length is 131072 tokens and your request has 110000 input tokens (32000 > 131072 - 110000).",
+    "This model's maximum context length is 131072 tokens. However, you requested 32000 output tokens and your prompt contains at least 110000 input tokens, for a total of at least 142000 tokens.",
+    "Requested token count exceeds the model's maximum context length of 131072 tokens. You requested a total of 142000 tokens: 110000 tokens from the input messages and 32000 tokens for the completion.",
+    'The estimated number of input and maximum output tokens (142000) exceeded this model context window limit (131072).',
+    'Invalid request: Your request exceeded model token limit: 131072 (requested: 142000)',
+    'Input validation error: `inputs` tokens + `max_new_tokens` must be <= 131072. Given: 110000 `inputs` tokens and 32000 `max_new_tokens`',
+    "This model's maximum context length is 131,072 tokens. However, you requested 142,000 tokens.",
+  ]) {
+    // All that is left but one percent of the window.
+    expect([said, answerThatFits(said, 32_000)]).toEqual([said, 131_072 - 110_000 - 1_311])
+  }
+})
+
+test('no other refusal shortens the answer, nor one of a prompt that leaves no room for it', () => {
+  for (const said of [
+    "This model's maximum context length is 131072 tokens. However, you requested 162000 tokens (130000 in the messages, 32000 in the completion).",
+    "This model's maximum context length is 131072 tokens. However, you requested 192000 tokens (160000 in the messages, 32000 in the completion).",
+    "This model's maximum context length is 131072 tokens. However, you requested 90000 tokens.",
+    "This model's maximum context length is 131072 tokens.",
+    "This model's maximum prompt length is 131072 but the request contains 537812 tokens.",
+    'Prompt contains 140000 tokens, too large for model with 131072 maximum context length',
+    'Rate limit reached for gpt-6-luna in organization org-x on tokens per min (TPM): Limit 30000, Used 25000, Requested 10000.',
+    'max_tokens must be less than or equal to 8192',
+    'Prompt exceeds max length',
+  ]) expect([said, answerThatFits(said, 32_000)]).toEqual([said, undefined])
+  // A helper request asks for little as it is.
+  expect(answerThatFits("This model's maximum context length is 8192 tokens. However, you requested 8500 tokens.", 2_000)).toBeUndefined()
 })
 
 test('only a refusal that a shorter conversation would pass leads to compaction', () => {

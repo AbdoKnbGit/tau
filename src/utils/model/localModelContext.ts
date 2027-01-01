@@ -54,7 +54,7 @@ const MIN_PLANNED_WINDOW = roundUpToStep((LOCAL_OUTPUT_RESERVE + BLOCKING_BUFFER
 /** The least context `auto` picks: one that leaves the compaction its room. */
 const MIN_AUTO_CONTEXT = Math.max(MIN_PLANNED_WINDOW, roundUpToStep(SUMMARY_ROOM / (1 - COMPACT_TRIGGER_FRACTION)))
 /**
- * Shares of the window that files and skills may refill after compaction.
+ * Shares of a small window that files and skills may refill after compaction.
  * compact.ts never lets them pass the budgets every other model gets.
  */
 const FILE_RESTORE_FRACTION = 0.1
@@ -257,7 +257,22 @@ export function localModelContext(provider: string, model: string): number | und
   return localAutoContextRange(model)?.ceiling
 }
 
-export type LocalCompactionProfile = {
+export type RestoreBudgets = {
+  /** Most tokens of recently read files to restore after compaction. */
+  fileRestoreBudget: number
+  /** Most tokens of invoked skills to restore after compaction. */
+  skillRestoreBudget: number
+}
+
+/** The budgets of a small window, local or hosted (services/compact/windowReserves.ts). */
+export function restoreBudgets(window: number): RestoreBudgets {
+  return {
+    fileRestoreBudget: Math.floor(window * FILE_RESTORE_FRACTION),
+    skillRestoreBudget: Math.floor(window * SKILL_RESTORE_FRACTION),
+  }
+}
+
+export type LocalCompactionProfile = RestoreBudgets & {
   /** The context Tau plans for. */
   window: number
   /**
@@ -267,10 +282,6 @@ export type LocalCompactionProfile = {
   summaryReserve: number
   /** Room kept for an answer when deciding a request is too long to send. */
   outputReserve: number
-  /** Most tokens of recently read files to restore after compaction. */
-  fileRestoreBudget: number
-  /** Most tokens of invoked skills to restore after compaction. */
-  skillRestoreBudget: number
 }
 
 /**
@@ -295,8 +306,7 @@ export function localCompactionProfile(provider: string, model: string): LocalCo
     window,
     summaryReserve: window - trigger,
     outputReserve: LOCAL_OUTPUT_RESERVE,
-    fileRestoreBudget: Math.floor(window * FILE_RESTORE_FRACTION),
-    skillRestoreBudget: Math.floor(window * SKILL_RESTORE_FRACTION),
+    ...restoreBudgets(window),
   }
 }
 

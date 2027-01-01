@@ -18,6 +18,7 @@ import {
   isValidThresholdPercent,
   isValidWindowCap,
   normalizeThresholdPercent,
+  scaleReserve,
 } from './compactionSettings.js'
 
 /** The engine's real constants. */
@@ -51,6 +52,12 @@ for (const window of [128_000, 200_000, 262_144, 272_000, 1_048_576, 2_097_152])
   assert.equal(auto.usedProportionalReserve, false)
   assert.equal(auto.clampedByReserve, false)
 }
+
+// ── A window gets its share of the reserves, and all of them from 128K up ─
+assert.deepEqual(
+  [32_000, 64_000, 96_000, 127_999, 128_000, 200_000, 2_097_152].map(window => scaleReserve(RESERVE, window)),
+  [5_000, 10_000, 15_000, 20_000, 20_000, 20_000, 20_000],
+)
 
 // ── Small windows no longer produce a negative threshold ─────────────────
 // The absolute reserve exceeds an 8K window, which used to yield a negative

@@ -8,7 +8,8 @@ import { MODELS, openProviderLab } from './helpers/provider-lab.mjs'
 const input = ({ body }) => body.input ?? body.messages
 const text = request => JSON.stringify(input(request))
 const asksForSummary = request => JSON.stringify(input(request).at(-1)).includes('detailed summary')
-const TOO_LONG = { message: "This model's maximum context length is 65536 tokens. However, you requested 70000 tokens.", type: 'invalid_request_error', code: 'context_length_exceeded' }
+/** The chat alone is too long: with room left for a shorter answer, Tau would ask for that one. */
+const TOO_LONG = { message: "This model's maximum context length is 65536 tokens. However, you requested 170000 tokens.", type: 'invalid_request_error', code: 'context_length_exceeded' }
 const REFUSAL = /Prompt is too long|refused this chat as too long/
 /** An answer after which the chat fills more than half of the 200,000 tokens Tau counts on, and is not yet due for compaction. */
 const FULL = { prompt_tokens: 120_000, prompt_cache_hit_tokens: 110_000 }

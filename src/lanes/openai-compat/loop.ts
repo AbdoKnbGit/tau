@@ -93,6 +93,7 @@ import {
   type LocalServerFacts,
 } from './local_model_settings.js'
 import {
+  isLocalContextProvider,
   localAutoContextRange,
   localModelContext,
   localTokenEstimate,
@@ -211,6 +212,7 @@ import { recordProviderModelContextWindows } from '../../utils/model/contextWind
 import type { APIProvider } from '../../utils/model/providers.js'
 import { providerUsesStableRequestSession } from '../../services/api/cacheAffinity.js'
 import {
+  answerThatFits,
   createRetryableConnectionError,
   isAbortError,
   saysConversationTooLong,
@@ -1041,6 +1043,7 @@ export class OpenAICompatLane implements Lane {
     let strictToolSchemaRetried = false
     let streamOptionsRetried = false
     let answerRoomRetried = false
+    let shorterAnswers = 0
     for (;;) {
       try {
         response = await trackedFetch(url, {
@@ -1156,6 +1159,22 @@ export class OpenAICompatLane implements Lane {
             if (budget === undefined) delete fields[budgetField]
             else fields[budgetField] = budget
           }
+          continue
+        }
+      }
+      // A hosted model whose provider adds the answer to the prompt. Tau keeps
+      // room for both, but only estimates what came after the last answer, and
+      // a window it was told can be wrong. The same prompt again, so the same
+      // cache, with an answer that fits. Twice at most: a gateway and the host
+      // behind it each count.
+      if (shorterAnswers < 2 && !isLocalContextProvider(provider, model)) {
+        const limits = body as { max_tokens?: number; max_completion_tokens?: number }
+        const field = limits.max_tokens === undefined ? 'max_completion_tokens' : 'max_tokens'
+        const asked = limits[field]
+        const fits = asked === undefined ? undefined : answerThatFits(errText, asked)
+        if (fits !== undefined) {
+          shorterAnswers++
+          limits[field] = fits
           continue
         }
       }

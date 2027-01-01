@@ -26,8 +26,9 @@ function chatWriter(response, model) {
     text: content => send({ role: 'assistant', content }),
     call: (name, input, id = `call_${Date.now()}_${calls}`) =>
       send({ role: 'assistant', tool_calls: [{ index: calls++, id, type: 'function', function: { name, arguments: typeof input === 'string' ? input : JSON.stringify(input) } }] }),
-    end(usage = {}) {
-      send({}, calls ? 'tool_calls' : 'stop', { prompt_tokens: 1000, completion_tokens: 5, prompt_cache_hit_tokens: 900, ...usage })
+    /** `reason` is `length` for an answer cut off at the size the request asked for. */
+    end(usage = {}, reason = calls ? 'tool_calls' : 'stop') {
+      send({}, reason, { prompt_tokens: 1000, completion_tokens: 5, prompt_cache_hit_tokens: 900, ...usage })
       response.end('data: [DONE]\n\n')
     },
     refuse(status, error, headers = {}) {

@@ -14,6 +14,7 @@ import {
   isAutoCompactEnabled,
   MANUAL_COMPACT_BUFFER_TOKENS,
 } from '../services/compact/autoCompact.js'
+import { reserveFor } from '../services/compact/windowReserves.js'
 import {
   countMessagesTokensWithAPI,
   countTokensViaHaikuFallback,
@@ -1403,7 +1404,7 @@ export async function analyzeContextUsage(
     })
   } else if (!isAutoCompact) {
     // Compact buffer reserve (3k from actual context limit)
-    reservedTokens = MANUAL_COMPACT_BUFFER_TOKENS
+    reservedTokens = reserveFor(runtimeModel, MANUAL_COMPACT_BUFFER_TOKENS)
     cats.push({
       name: MANUAL_COMPACT_BUFFER_NAME,
       tokens: reservedTokens,

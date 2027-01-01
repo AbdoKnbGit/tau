@@ -1,10 +1,11 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { CONTEXT_1M_BETA_HEADER } from '../constants/betas.js'
 import { getGlobalConfig } from './config.js'
+import { scaleReserve } from './compactionSettings.js'
 import { isEnvTruthy } from './envUtils.js'
 import { parseAntigravityClaudeTier } from './model/antigravityClaudeTiers.js'
 import { getProviderCatalogContextWindow } from './model/contextWindows.js'
-import { localModelContextWindow } from './model/localModelContext.js'
+import { isLocalContextProvider, localModelContextWindow } from './model/localModelContext.js'
 import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
 import { getAPIProvider } from './model/providers.js'
@@ -275,6 +276,15 @@ export function getModelMaxOutputTokens(model: string): {
   if (cap?.max_tokens && cap.max_tokens >= 4_096) {
     upperLimit = cap.max_tokens
     defaultTokens = Math.min(defaultTokens, upperLimit)
+  }
+
+  // Many hosts add the longest answer asked for to the prompt and refuse what
+  // is then larger than the window: on 64K the usual 32K left the chat nothing.
+  // It is one size per model, never fitted to the chat, because a host can
+  // take the thinking budget from it, and the cache follows that. The answers
+  // of a model on the user's own machine are fitted in its lane.
+  if (!isLocalContextProvider(getAPIProvider(), model)) {
+    defaultTokens = scaleReserve(defaultTokens, getContextWindowForModel(model))
   }
 
   return { default: defaultTokens, upperLimit }

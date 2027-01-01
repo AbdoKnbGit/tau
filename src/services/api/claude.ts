@@ -893,6 +893,10 @@ export type Options = {
   fetchOverride?: ClientOptions['fetch']
   enablePromptCaching?: boolean
   skipCacheWrite?: boolean
+  /** The most this answer may take, where the usual size would not fit beside
+   * the prompt. It lowers `max_tokens` and nothing else: the thinking budget is
+   * part of what a prompt cache goes by, so it stays as in the conversation. */
+  answerRoom?: number
   temperatureOverride?: number
   effortValue?: EffortValue
   mcpTools: Tools
@@ -2432,7 +2436,16 @@ async function* queryModel(
         ? requestBetas.length > 0
         : useBetas) && { betas: requestBetas }),
       metadata: getAPIMetadata(),
-      max_tokens: maxOutputTokens,
+      max_tokens:
+        options.answerRoom === undefined
+          ? maxOutputTokens
+          : Math.min(
+              maxOutputTokens,
+              Math.max(
+                options.answerRoom,
+                thinking?.type === 'enabled' ? thinking.budget_tokens + 1 : 1,
+              ),
+            ),
       thinking,
       // Keep OpenAI effort scoped to this request (CLI, /effort, agents and
       // SDK settings already flow through options), outside prompt content.

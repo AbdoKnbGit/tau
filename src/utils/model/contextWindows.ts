@@ -7,7 +7,7 @@ import {
   lookupCatalogPromptCeiling,
   noteMissingContextWindow,
 } from '../modelPricingCatalog.js'
-import { getAlibabaModelMeta } from './alibabaCatalog.js'
+import { alibabaPromptCeiling, getAlibabaModelMeta } from './alibabaCatalog.js'
 import {
   ANTIGRAVITY_CLAUDE_EFFORTS,
   ANTIGRAVITY_CLAUDE_TIER_MODELS,
@@ -611,6 +611,7 @@ function capToPromptCeiling(
   const ceiling = lookupCatalogPromptCeiling(provider, candidates)
     ?? (provider === 'openai' && candidates.some(candidate =>
       OPENAI_FIXED_CEILING_MODELS.has(candidate)) ? 922_000 : undefined)
+    ?? (provider === 'alibaba' ? alibabaPromptCeiling(candidates[0]!) : undefined)
   return ceiling !== undefined && ceiling < window ? ceiling : window
 }
 

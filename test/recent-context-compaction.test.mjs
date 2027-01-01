@@ -159,6 +159,8 @@ function setup({
     getContextBaselineTokens: () => 0,
     // A hosted provider: no local compaction profile, the generic rules apply.
     getAPIProvider: () => 'firstParty',
+    isAnthropicNativeProvider: () => true,
+    isLocalContextProvider: () => false,
     localCompactionProfile: () => undefined,
     getSdkBetas: () => [],
     isEnvTruthy: () => false,
@@ -189,10 +191,13 @@ function setup({
   Object.assign(deps, load('src/services/compact/grouping.ts', deps))
   Object.assign(deps, load('src/services/compact/recentContext.ts', deps))
   Object.assign(deps, load('src/utils/compactionSettings.ts', deps))
+  // The window is small here only to keep the chats short: it has a large one's reserves.
+  Object.assign(deps, { FULL_RESERVE_WINDOW: 0, scaleReserve: tokens => tokens })
   const { promptTokenCount } = load('src/utils/context.ts', deps)
   const { getAnswersSinceSummary, getCurrentUsage } = load('src/utils/tokens.ts', deps)
   Object.assign(deps, { promptTokenCount, getAnswersSinceSummary, getCurrentUsage })
   Object.assign(deps, load('src/services/compact/summaryPace.ts', deps))
+  Object.assign(deps, load('src/services/compact/windowReserves.ts', deps))
   const compact = load('src/services/compact/compact.ts', deps)
   Object.assign(deps, compact)
   const auto = load('src/services/compact/autoCompact.ts', deps)

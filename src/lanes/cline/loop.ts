@@ -42,6 +42,7 @@ import {
 import { providerFailureEvents } from '../shared/provider_failure.js'
 import { TOOL_SEARCH_TOOL_NAME } from '../../tools/ToolSearchTool/constants.js'
 import {
+  answerThatFits,
   createRetryableConnectionError,
   isAbortError,
   throwRetryableProviderHttpError,
@@ -143,8 +144,9 @@ const CLINE_MODELS_DEV_LIST_WAIT_MS = 8_000
 const CLINE_REFRESH_BUFFER_MS = 5 * 60_000
 const CLINE_TOOL_ARG_REPAIR_ATTEMPTS = 2
 // The first send, plus one retry each after dropping strict tool schemas or
-// the prompt-cache markers, whichever the gateway objects to.
-const CLINE_SEND_ATTEMPTS = 3
+// the prompt-cache markers, or asking for a shorter answer, whichever the
+// gateway objects to.
+const CLINE_SEND_ATTEMPTS = 4
 
 const CLINE_FALLBACK_RECOMMENDED_MODEL_IDS = new Set([
   'minimax/minimax-m2.7',
@@ -655,6 +657,7 @@ export class ClineLane implements Lane {
     const modelKey = promptCacheKey(params.model)
     let strict = clineModelHonorsOpenAIStrict(params.model)
     let cacheShape = this.promptCacheRefused.has(modelKey) ? null : promptCache
+    let maxTokens = params.max_tokens
     let response: Response | undefined
 
     for (let attempt = 0; attempt < CLINE_SEND_ATTEMPTS; attempt += 1) {
@@ -665,7 +668,7 @@ export class ClineLane implements Lane {
         // the exact prefix the first send cached.
         messages: [...applyClinePromptCache(messages, cacheShape), ...tail],
         tools,
-        maxTokens: params.max_tokens,
+        maxTokens,
         temperature: params.temperature,
         stopSequences: params.stop_sequences,
         thinking: params.thinking,
@@ -688,10 +691,16 @@ export class ClineLane implements Lane {
         && strict
         && hasStrictClineTools(tools)
         && isClineStrictToolSchemaRejected(errText)
-      if (!dropCache && !dropStrict) return response
+      // Once: the same prompt with an answer that fits beside it.
+      const fits = !dropCache && !dropStrict && maxTokens === params.max_tokens
+        ? answerThatFits(errText, Number(body.max_tokens))
+        : undefined
+      if (!dropCache && !dropStrict && fits === undefined) return response
 
       await response.body?.cancel().catch(() => undefined)
-      if (dropCache) {
+      if (fits !== undefined) {
+        maxTokens = fits
+      } else if (dropCache) {
         // The gateway refused markers for this model: stop sending them for
         // the rest of the session instead of flip-flopping every turn.
         this.promptCacheRefused.add(modelKey)

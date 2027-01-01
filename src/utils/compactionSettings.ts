@@ -50,6 +50,22 @@ export const COMPACT_WINDOW_CAP_CHOICES: readonly number[] = [
   100_000, 200_000, 300_000, 500_000, 750_000, 1_000_000,
 ]
 
+/**
+ * The smallest window that gets Tau's reserves in full.
+ *
+ * They are token counts: 33K stay free for a summary, and an answer may take
+ * 32K of them. That is a quarter of 128K, but half of 64K, where Tau's own
+ * instructions and tools take the other half. A smaller window gets the same
+ * quarter.
+ */
+export const FULL_RESERVE_WINDOW = 128_000
+
+/** `tokens` of a reserve as `window` gets them: all from 128K up, half on 64K. */
+export function scaleReserve(tokens: number, window: number): number {
+  if (window >= FULL_RESERVE_WINDOW) return tokens
+  return Math.ceil((tokens * window) / FULL_RESERVE_WINDOW)
+}
+
 /** Clamp and round an arbitrary number to a valid threshold percentage. */
 export function normalizeThresholdPercent(value: number): number {
   if (!Number.isFinite(value)) return COMPACT_THRESHOLD_MAX_PERCENT
@@ -99,11 +115,11 @@ export type CompactionThresholdResult = {
 }
 
 /**
- * Share of the window held back when the absolute reserve cannot fit.
+ * Share of the window held back when the reserve cannot fit.
  *
- * Only consulted for windows small enough that the fixed reserve would consume
- * them (below roughly 39K with the standard 33K reserve), so every mainstream
- * model keeps the exact behaviour it had before.
+ * A model's reserves follow its window (scaleReserve above), so this is for a
+ * ceiling far below that window, and for a small local model Tau cannot plan
+ * for.
  */
 const PROPORTIONAL_RESERVE_FRACTION = 0.15
 
@@ -136,13 +152,10 @@ export function computeCompactionThreshold(input: {
       : contextWindow,
   )
 
-  // The reserve is an absolute token count sized for mainstream windows, so on
-  // a small local model (llama3 and codellama are 8K-16K) it exceeds the whole
-  // window and the derived threshold goes negative — which reads as "always
-  // over", firing compaction every single turn. Substituting a proportional
-  // reserve keeps a usable threshold on any window size. The substitution only
-  // engages when the absolute reserve genuinely cannot fit, so every model at
-  // or above roughly 39K resolves exactly as it did before.
+  // A reserve larger than the window would make the derived threshold negative,
+  // which reads as "always over" and fires compaction every single turn.
+  // Substituting a proportional reserve keeps a usable threshold on any window
+  // size. It only engages when the reserve it was given cannot fit.
   const absoluteReserve = reservedForSummary + bufferTokens
   const proportionalReserve = Math.max(
     1,

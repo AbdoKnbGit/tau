@@ -191,6 +191,37 @@ export function saysConversationTooLong(text: string): boolean {
   return CONVERSATION_TOO_LONG_PATTERN.test(text)
 }
 
+// A shorter answer than this is cut off too often to be worth asking for.
+const SHORTEST_ANSWER = 4_096
+
+/**
+ * The longest answer that fits, when a provider refused a request because its
+ * prompt and the longest answer it asked for (`asked`) are larger than the
+ * model's window together. Providers that add the two up say how large both
+ * are. Undefined for any other refusal, and when the prompt leaves no room.
+ */
+export function answerThatFits(refusal: string, asked: number): number | undefined {
+  const number = (pattern: RegExp): number | undefined => {
+    const found = pattern.exec(refusal)?.[1]
+    return found === undefined ? undefined : Number(found.replaceAll(',', ''))
+  }
+  const window = number(/maximum context length (?:is|of) ([\d,]+)/i) // OpenRouter, DeepSeek, vLLM, SGLang
+    ?? number(/context window limit \(([\d,]+)\)/i) // Cloudflare
+    ?? number(/model token limit: ([\d,]+)/i) // Kimi
+    ?? number(/`max_new_tokens` must be <= ([\d,]+)/i) // Together
+  const prompt = number(/(?:request has|prompt contains at least) ([\d,]+) input tokens/i) // vLLM
+    ?? number(/Given: ([\d,]+) `inputs` tokens/i) // Together
+  const both = prompt !== undefined
+    ? prompt + asked
+    : number(/requested (?:about |a total of )?([\d,]+) tokens/i)
+      ?? number(/maximum output tokens \(([\d,]+)\)/i) // Cloudflare
+      ?? number(/\(requested: ([\d,]+)\)/i) // Kimi
+  if (window === undefined || both === undefined || both <= window) return undefined
+  // One percent stays free: some only estimate ("about"), and a gateway's host counts again.
+  const room = Math.floor(asked - (both - window) - window / 100)
+  return room >= SHORTEST_ANSWER ? room : undefined
+}
+
 /**
  * Detect long-lived account/project quota exhaustion without overriding a
  * provider that exposes a more specific transient quota classification.

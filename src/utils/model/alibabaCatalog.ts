@@ -45,6 +45,7 @@ import {
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ModelInfo } from '../../services/api/providers/base_provider.js'
+import { FULL_RESERVE_WINDOW } from '../compactionSettings.js'
 import { isModelPricingDisabled } from '../modelPricingCatalog.js'
 
 const CONFIG_DIR = join(homedir(), '.config', 'claude-code')
@@ -307,6 +308,20 @@ export function getAlibabaModelMeta(
 /** Per-model output ceiling, or a conservative cap for an unknown row. */
 export function alibabaMaxOutputTokens(model: string): number {
   return getAlibabaModelMeta(model)?.maxOutputTokens ?? FALLBACK_OUTPUT_TOKENS
+}
+
+/**
+ * The most a prompt may hold on a small model whose input limit models.dev does
+ * not state. Alibaba takes the longest answer out of a small window, and a
+ * longer prompt is no error there: the start of the conversation is dropped
+ * without a word (qwen3-omni-flash, 2027-01-01). Larger models state their
+ * limit, or take almost the whole window as input.
+ */
+export function alibabaPromptCeiling(model: string): number | undefined {
+  const meta = getAlibabaModelMeta(model)
+  if (!meta || meta.contextWindow >= FULL_RESERVE_WINDOW) return undefined
+  const prompt = meta.contextWindow - meta.maxOutputTokens
+  return prompt > 0 ? prompt : undefined
 }
 
 // ─── Live `/models` reconciliation ───────────────────────────────────

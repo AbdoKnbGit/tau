@@ -42,6 +42,7 @@ import {
   recordAlibabaLiveModels,
   type CacheFile,
 } from '../../utils/model/alibabaCatalog.js'
+import { getProviderCatalogContextWindow } from '../../utils/model/contextWindows.js'
 import {
   _resetAlibabaThinkingForTests,
   alibabaEffortLevelsFor,
@@ -223,6 +224,29 @@ test('matches a dotted DashScope id onto a dashed models.dev id', () => {
   // undescribed and lose its real context window.
   eq(normalizeAlibabaModelId('qwen2.5-72b-instruct'), 'qwen2-5-72b-instruct', 'key')
   eq(getAlibabaModelMeta('qwen2.5-72b-instruct')?.contextWindow, 131_072, 'context')
+})
+
+test('a small window is what a prompt may hold, without the longest answer', () => {
+  const row = (context: number, output: number) => ({
+    modalities: { input: ['text'], output: ['text'] },
+    limit: { context, output },
+  })
+  _resetAlibabaCatalogForTests({
+    ...fixtureCache(),
+    regions: {
+      alibaba: deriveAlibabaRows({
+        models: {
+          'qwen3-omni-flash': row(65_536, 16_384),
+          'qwen-flash-character': row(32_768, 32_768),
+          'qwen3-32b': row(131_072, 16_384),
+        },
+      }),
+    },
+  })
+  const window = (model: string) => getProviderCatalogContextWindow(model, 'alibaba')
+  eq(window('qwen3-omni-flash'), 49_152, 'past it Alibaba drops the start of the chat')
+  eq(window('qwen-flash-character'), 32_768, 'nothing would be left')
+  eq(window('qwen3-32b'), 131_072, 'a larger one keeps its window')
 })
 
 test('orders described rows newest first', () => {

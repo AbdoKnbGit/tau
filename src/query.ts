@@ -15,6 +15,7 @@ import {
   isAutoCompactEnabled,
   type AutoCompactTrackingState,
 } from './services/compact/autoCompact.js'
+import { summaryAnswerRoom } from './services/compact/windowReserves.js'
 import { buildPostCompactMessages } from './services/compact/compact.js'
 import {
   evaluateGoalTurn,
@@ -1079,6 +1080,9 @@ async function* queryLoop(
               effortValue: currentEffortValue,
               advisorModel: appState.advisorModel,
               skipCacheWrite,
+              ...(querySource === 'compact' && {
+                answerRoom: summaryAnswerRoom(messagesForQuery, currentModel),
+              }),
               agentId: toolUseContext.agentId,
               ...(toolUseContext.options.promptCacheTtl !== undefined && {
                 promptCacheTtl: toolUseContext.options.promptCacheTtl,

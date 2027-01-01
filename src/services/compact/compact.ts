@@ -40,12 +40,7 @@ import {
   getMcpInstructionsDeltaAttachment,
 } from '../../utils/attachments.js'
 import { getMemoryPath } from '../../utils/config.js'
-import {
-  COMPACT_MAX_OUTPUT_TOKENS,
-  getContextWindowForModel,
-} from '../../utils/context.js'
-import { localCompactionProfile } from '../../utils/model/localModelContext.js'
-import { getAPIProvider } from '../../utils/model/providers.js'
+import { getContextWindowForModel } from '../../utils/context.js'
 import {
   analyzeContext,
   tokenStatsToStatsigMetrics,
@@ -66,6 +61,7 @@ import { MEMORY_TYPE_VALUES } from '../../utils/memory/types.js'
 import {
   createCompactBoundaryMessage,
   createUserMessage,
+  extractTextContent,
   getAssistantMessageText,
   getLastAssistantMessage,
   getMessagesAfterCompactBoundary,
@@ -108,10 +104,7 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../analytics/index.js'
-import {
-  getMaxOutputTokensForModel,
-  queryModelWithStreaming,
-} from '../api/claude.js'
+import { queryModelWithStreaming } from '../api/claude.js'
 import {
   getPromptTooLongTokenGap,
   PROMPT_TOO_LONG_ERROR_MESSAGE,
@@ -139,6 +132,7 @@ import {
   fitUserMessages,
   withUserMessages,
 } from './userMessages.js'
+import { restoreBudgetsFor, summaryReserve } from './windowReserves.js'
 
 export const POST_COMPACT_MAX_FILES_TO_RESTORE = 5
 export const POST_COMPACT_TOKEN_BUDGET = 50_000
@@ -584,12 +578,21 @@ export async function compactConversation(
     // with EXPERIMENTAL_SKILL_SEARCH already skip re-injection via the
     // early-return in getSkillListingAttachments.
 
+    // What the prompt holds beside the messages that the summary replaces:
+    // the provider counted all of it, and the messages can be estimated.
+    const restore = restoreBudgetsFor(
+      context.options.mainLoopModel,
+      () => preCompactTokenCount - roughTokenCountEstimationForMessages(messages),
+    )
+
     // Run async attachment generation in parallel
     const [fileAttachments, asyncAgentAttachments] = await Promise.all([
       createPostCompactFileAttachments(
         preCompactReadFileState,
         context,
         POST_COMPACT_MAX_FILES_TO_RESTORE,
+        [],
+        restore,
       ),
       createAsyncAgentAttachmentsIfNeeded(context),
     ])
@@ -611,7 +614,7 @@ export async function compactConversation(
     }
 
     // Add skill attachment if skills were invoked in this session
-    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId, context.options.mainLoopModel)
+    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId, context.options.mainLoopModel, restore)
     if (skillAttachment) {
       postCompactFileAttachments.push(skillAttachment)
     }
@@ -1088,12 +1091,18 @@ export async function partialCompactConversation(
     // Intentionally NOT resetting sentSkillNames — see compactConversation()
     // for rationale (~4K tokens saved per compact event).
 
+    // As in compactConversation(); the kept messages are part of it here.
+    const restore = restoreBudgetsFor(
+      context.options.mainLoopModel,
+      () => preCompactTokenCount - roughTokenCountEstimationForMessages(messagesToSummarize),
+    )
     const [fileAttachments, asyncAgentAttachments] = await Promise.all([
       createPostCompactFileAttachments(
         preCompactReadFileState,
         context,
         POST_COMPACT_MAX_FILES_TO_RESTORE,
         messagesToKeep,
+        restore,
       ),
       createAsyncAgentAttachmentsIfNeeded(context),
     ])
@@ -1113,7 +1122,7 @@ export async function partialCompactConversation(
       postCompactFileAttachments.push(planModeAttachment)
     }
 
-    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId, context.options.mainLoopModel)
+    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId, context.options.mainLoopModel, restore)
     if (skillAttachment) {
       postCompactFileAttachments.push(skillAttachment)
     }
@@ -1320,6 +1329,36 @@ export function createCompactCanUseTool(): CanUseToolFn {
   })
 }
 
+/**
+ * The answer to a request for a summary. One that was cut off at its size limit
+ * goes on in the next (query.ts): the summary is then all of them together.
+ */
+function joinedAnswer(messages: Message[]): AssistantMessage | undefined {
+  const last = getLastAssistantMessage(messages)
+  if (!last || last.isApiErrorMessage || !getAssistantMessageText(last)) return last
+  const answers = messages.filter(
+    (message): message is AssistantMessage => message.type === 'assistant',
+  )
+  const cut = new Set(
+    answers
+      .filter(({ message }) => message.stop_reason === 'max_tokens')
+      .map(({ message }) => message.id),
+  )
+  cut.delete(last.message.id)
+  if (cut.size === 0) return last
+  const text = answers
+    .filter(answer => answer === last || cut.has(answer.message.id))
+    .map(answer => extractTextContent(answer.message.content))
+    .join('')
+  return {
+    ...last,
+    message: {
+      ...last.message,
+      content: [{ type: 'text', text, citations: null }],
+    },
+  }
+}
+
 async function streamCompactSummary({
   messages,
   summaryRequest,
@@ -1368,11 +1407,7 @@ async function streamCompactSummary({
   // Progress denominator, shared by both paths so the bar paces identically
   // whether or not cache sharing is in play. ~4 characters per token is the
   // standard rough conversion and only needs to be good enough to pace a bar.
-  const summaryBudgetChars =
-    Math.min(
-      COMPACT_MAX_OUTPUT_TOKENS,
-      getMaxOutputTokensForModel(context.options.mainLoopModel),
-    ) * 4
+  const summaryBudgetChars = summaryReserve(context.options.mainLoopModel) * 4
   let summaryCharacters = 0
   let lastReportedProgressBucket = -1
   // Reported only when the whole-percent bucket changes, so a long summary
@@ -1397,6 +1432,8 @@ async function streamCompactSummary({
         // messages prefix, thinking config). Setting maxOutputTokens would clamp
         // budget_tokens via Math.min(budget, maxOutputTokens-1) in claude.ts,
         // creating a thinking config mismatch that invalidates the cache.
+        // An answer that would not fit beside the conversation is made shorter
+        // without that, by query.ts (summaryAnswerRoom).
         // The streaming fallback path (below) can safely set maxOutputTokensOverride
         // since it doesn't share cache with the main thread.
         const result = await runForkedAgent({
@@ -1413,7 +1450,7 @@ async function streamCompactSummary({
           overrides: { abortController: context.abortController },
           onTextDelta: reportSummaryProgress,
         })
-        const assistantMsg = getLastAssistantMessage(result.messages)
+        const assistantMsg = joinedAnswer(result.messages)
         const assistantText = assistantMsg
           ? getAssistantMessageText(assistantMsg)
           : null
@@ -1539,10 +1576,7 @@ async function streamCompactSummary({
           toolChoice: undefined,
           isNonInteractiveSession: context.options.isNonInteractiveSession,
           hasAppendSystemPrompt: !!context.options.appendSystemPrompt,
-          maxOutputTokensOverride: Math.min(
-            COMPACT_MAX_OUTPUT_TOKENS,
-            getMaxOutputTokensForModel(context.options.mainLoopModel),
-          ),
+          maxOutputTokensOverride: summaryReserve(context.options.mainLoopModel),
           querySource: 'compact',
           // Unlike the fork above, this path brings its own system prompt.
           isHelperCall: true,
@@ -1639,6 +1673,7 @@ async function streamCompactSummary({
  * @param toolUseContext The tool use context for calling FileReadTool
  * @param maxFiles Maximum number of files to restore (default: 5)
  * @param preservedMessages Messages kept post-compact; Read results here are skipped
+ * @param budgets What a small window has room for (windowReserves.ts); undefined for a large one
  * @returns Array of attachment messages for the most recently accessed files that fit within token budget
  */
 export async function createPostCompactFileAttachments(
@@ -1646,15 +1681,15 @@ export async function createPostCompactFileAttachments(
   toolUseContext: ToolUseContext,
   maxFiles: number,
   preservedMessages: Message[] = [],
+  budgets = restoreBudgetsFor(toolUseContext.options.mainLoopModel),
 ): Promise<AttachmentMessage[]> {
   const preservedReadPaths = collectReadToolFilePaths(preservedMessages)
-  // A local model's window is the context it really has, often 32K: restored
-  // files get a share of it, never more than the usual budget, or they would
-  // refill the context compaction just emptied (localModelContext.ts).
-  const localProfile = localCompactionProfile(getAPIProvider(), toolUseContext.options.mainLoopModel)
-  const tokenBudget = localProfile
-    ? Math.min(localProfile.fileRestoreBudget, POST_COMPACT_TOKEN_BUDGET)
-    : POST_COMPACT_TOKEN_BUDGET
+  // A small window gets a share of it in files, never more than the usual
+  // budget, or they would refill the context compaction just emptied.
+  const tokenBudget = Math.min(
+    budgets?.fileRestoreBudget ?? POST_COMPACT_TOKEN_BUDGET,
+    POST_COMPACT_TOKEN_BUDGET,
+  )
   const maxTokensPerFile = Math.min(POST_COMPACT_MAX_TOKENS_PER_FILE, tokenBudget)
   const recentFiles = Object.entries(readFileState)
     .map(([filename, state]) => ({ filename, ...state }))
@@ -1733,6 +1768,7 @@ export function createPlanAttachmentIfNeeded(
 export function createSkillAttachmentIfNeeded(
   agentId?: string,
   model?: string,
+  budgets = model === undefined ? undefined : restoreBudgetsFor(model),
 ): AttachmentMessage | null {
   const invokedSkills = getInvokedSkillsForAgent(agentId)
 
@@ -1740,11 +1776,11 @@ export function createSkillAttachmentIfNeeded(
     return null
   }
 
-  // A local model gets a share of its window for skills, as for files above.
-  const localProfile = model === undefined ? undefined : localCompactionProfile(getAPIProvider(), model)
-  const skillsBudget = localProfile
-    ? Math.min(localProfile.skillRestoreBudget, POST_COMPACT_SKILLS_TOKEN_BUDGET)
-    : POST_COMPACT_SKILLS_TOKEN_BUDGET
+  // A small window gets a share of it in skills, as for files above.
+  const skillsBudget = Math.min(
+    budgets?.skillRestoreBudget ?? POST_COMPACT_SKILLS_TOKEN_BUDGET,
+    POST_COMPACT_SKILLS_TOKEN_BUDGET,
+  )
   const maxTokensPerSkill = Math.min(POST_COMPACT_MAX_TOKENS_PER_SKILL, skillsBudget)
 
   // Sorted most-recent-first so budget pressure drops the least-relevant skills.

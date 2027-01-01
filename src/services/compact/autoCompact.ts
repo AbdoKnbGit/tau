@@ -25,7 +25,6 @@ import { hasModEvent } from '../../utils/plugins/mods/manager.js'
 import { runModAutoCompact } from './modAutoCompact.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
-import { getMaxOutputTokensForModel } from '../api/claude.js'
 import { notifyCompaction } from '../api/promptCacheBreakDetection.js'
 import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.js'
 import {
@@ -38,10 +37,13 @@ import {
 import { runPostCompactCleanup } from './postCompactCleanup.js'
 import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
 import { describeStop, describeWait, planSummary } from './summaryPace.js'
+import {
+  AUTOCOMPACT_BUFFER_TOKENS,
+  reserveFor,
+  summaryReserve,
+} from './windowReserves.js'
 
-// Reserve this many tokens for output during compaction
-// Based on p99.99 of compact summary output being 17,387 tokens.
-const MAX_OUTPUT_TOKENS_FOR_SUMMARY = 20_000
+export { AUTOCOMPACT_BUFFER_TOKENS }
 
 /**
  * The reserves of an Ollama model on this machine whose window is too small
@@ -54,8 +56,7 @@ const MAX_OUTPUT_TOKENS_FOR_SUMMARY = 20_000
 function smallLocalWindowReserves(model: string): { summary: number; output: number } | undefined {
   const profile = localCompactionProfile(getAPIProvider(), model)
   if (!profile) return undefined
-  const genericSummary = Math.min(getMaxOutputTokensForModel(model), MAX_OUTPUT_TOKENS_FOR_SUMMARY)
-  if (profile.summaryReserve >= genericSummary + AUTOCOMPACT_BUFFER_TOKENS) return undefined
+  if (profile.summaryReserve >= summaryReserve(model) + AUTOCOMPACT_BUFFER_TOKENS) return undefined
   return { summary: profile.summaryReserve, output: profile.outputReserve }
 }
 
@@ -78,9 +79,7 @@ export function getEffectiveContextWindowSize(
   // A small local window keeps only an answer's worth of room: a 20K summary
   // reserve would refuse requests far below the point compaction fires.
   const localReserves = smallLocalWindowReserves(model)
-  const reservedTokensForSummary = localReserves
-    ? localReserves.output
-    : Math.min(getMaxOutputTokensForModel(model), MAX_OUTPUT_TOKENS_FOR_SUMMARY)
+  const reservedTokensForSummary = localReserves?.output ?? summaryReserve(model)
   let contextWindow = getContextWindowForModel(model, getSdkBetas())
 
   // Ceiling on context carried, as `min(modelWindow, cap)`. The env var is the
@@ -141,12 +140,11 @@ export function previewAutoCompaction(
   const contextWindow = getContextWindowForModel(model, getSdkBetas())
   // A small local window compacts at 80% of the context the model has
   // (localModelContext.ts). Every other model, and a local window large
-  // enough for them, keeps the 20K summary reserve and the 13K buffer.
+  // enough for them, keeps the 20K summary reserve and the 13K buffer, or its
+  // share of them (windowReserves.ts).
   const localReserves = smallLocalWindowReserves(model)
-  const reservedForSummary = localReserves
-    ? localReserves.summary
-    : Math.min(getMaxOutputTokensForModel(model), MAX_OUTPUT_TOKENS_FOR_SUMMARY)
-  const bufferTokens = localReserves ? 0 : AUTOCOMPACT_BUFFER_TOKENS
+  const reservedForSummary = localReserves?.summary ?? summaryReserve(model)
+  const bufferTokens = localReserves ? 0 : reserveFor(model, AUTOCOMPACT_BUFFER_TOKENS)
   // Same arithmetic getAutoCompactThreshold applies, so the preview cannot
   // drift from what actually fires.
   const resolved = computeCompactionThreshold({
@@ -214,7 +212,6 @@ export type AutoCompactTrackingState = {
   consecutiveFailures?: number
 }
 
-export const AUTOCOMPACT_BUFFER_TOKENS = 13_000
 export const WARNING_THRESHOLD_BUFFER_TOKENS = 20_000
 export const ERROR_THRESHOLD_BUFFER_TOKENS = 20_000
 export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
@@ -263,8 +260,8 @@ export function calculateTokenWarningState(
     Math.round(((threshold - tokenUsage) / threshold) * 100),
   )
 
-  const warningThreshold = threshold - WARNING_THRESHOLD_BUFFER_TOKENS
-  const errorThreshold = threshold - ERROR_THRESHOLD_BUFFER_TOKENS
+  const warningThreshold = threshold - reserveFor(model, WARNING_THRESHOLD_BUFFER_TOKENS)
+  const errorThreshold = threshold - reserveFor(model, ERROR_THRESHOLD_BUFFER_TOKENS)
 
   const isAboveWarningThreshold = tokenUsage >= warningThreshold
   const isAboveErrorThreshold = tokenUsage >= errorThreshold
@@ -280,7 +277,7 @@ export function calculateTokenWarningState(
     ignoreConfiguredCap: true,
   })
   const defaultBlockingLimit =
-    actualContextWindow - MANUAL_COMPACT_BUFFER_TOKENS
+    actualContextWindow - reserveFor(model, MANUAL_COMPACT_BUFFER_TOKENS)
 
   // Allow override for testing
   const blockingLimitOverride = process.env.CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE
