@@ -175,6 +175,26 @@ async function main(): Promise<void> {
     assert(message?.content?.[0]?.text === 'visible answer', 'visible assistant text preserved')
   })
 
+  await test('what is said after a tool result stays after it', () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
+    const out = convertHistoryToCodex([
+      { role: 'assistant', content: [
+        { type: 'tool_use', id: 'toolu_codex_call_1', name: 'Read', input: { file_path: 'a.png' } },
+        { type: 'tool_use', id: 'toolu_codex_call_2', name: 'Read', input: { file_path: 'b.py' } },
+      ] },
+      { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'toolu_codex_call_1', content: [image] },
+        { type: 'tool_result', tool_use_id: 'toolu_codex_call_2', content: 'b = 1' },
+        { type: 'text', text: 'Now write a summary.' },
+        image,
+      ] },
+    ] as any, new Map([['toolu_codex_call_1', 'call_1'], ['toolu_codex_call_2', 'call_2']])) as any[]
+    const order = out.map(item => item.call_id ?? `${item.role}: ${item.content.map((part: any) => part.text ?? part.type).join(', ')}`)
+    const expected = ['call_1', 'call_2', 'call_1', 'call_2', 'user: input_image', 'user: Now write a summary., input_image']
+    assert(JSON.stringify(order) === JSON.stringify(expected), `got ${JSON.stringify(order)}`)
+    assert(out[2].type === 'function_call_output' && out[3].type === 'function_call_output', 'the results follow their calls')
+  })
+
   await test('tool registry has apply_patch', () => {
     const r = getCodexRegistrationByNativeName('apply_patch')
     assert(r != null, 'apply_patch missing from Codex tool registry')

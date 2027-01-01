@@ -72,9 +72,10 @@ export function followAnswer(request: Fields): (event: Fields) => HeldResponse |
 /** The new part of `request` as a continuation of `held`; undefined when the whole conversation has to go. */
 export function newPartOf(request: Fields, held: HeldResponse | undefined): Fields | undefined {
   if (!held) return undefined
-  // Metadata belongs to each request; it is no part of the conversation.
-  const { input, client_metadata: _now, ...settings } = request
-  const { input: before, client_metadata: _then, ...settingsBefore } = held.request
+  // Metadata, and whether tools may be called, belong to each request; they
+  // are no part of the conversation.
+  const { input, client_metadata: _now, tool_choice: _mayCall, ...settings } = request
+  const { input: before, client_metadata: _then, tool_choice: _mightCall, ...settingsBefore } = held.request
   if (!Array.isArray(input) || !Array.isArray(before) || !isDeepStrictEqual(settings, settingsBefore)) return undefined
   const known = [...before, ...held.answer]
   if (input.length <= known.length || !known.every((item, i) => isDeepStrictEqual(item, input[i]))) return undefined

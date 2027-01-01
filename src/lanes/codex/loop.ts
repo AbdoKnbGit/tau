@@ -230,7 +230,12 @@ export class CodexLane implements Lane {
       ...(!promptLeadsInput && { instructions }),
       input: inputItems,
       tools: codexTools,
-      tool_choice: 'auto',
+      // A summary is written from what is there. Asked for one in the middle of
+      // a job, GPT-6 Luna made its next call instead, one time in four, and the
+      // second try sends the whole chat at full price. Forbidding calls keeps
+      // the cache (live on GPT-5.6 and GPT-6 Luna, 2027-01-01); leaving the
+      // tools out would not.
+      tool_choice: params.querySource === 'compact' ? 'none' : 'auto',
       parallel_tool_calls: true,
       reasoning,
       // codex-rs sets store=true ONLY on Azure; OpenAI + ChatGPT lanes
@@ -1015,12 +1020,16 @@ export function convertHistoryToCodex(
       }
     }
 
-    if (textParts.length > 0) {
-      out.push({ type: 'message', role: msg.role, content: textParts })
-    }
+    // What a tool gave back goes first, then what the user or Tau says: so the
+    // blocks stand here, and so Codex itself sends them. In front of the last
+    // result, "write a summary now" read as older than it, and GPT-6 Luna went
+    // on with its job instead.
     out.push(...tailItems)
     if (trailingImageParts.length > 0) {
       out.push({ type: 'message', role: 'user', content: trailingImageParts })
+    }
+    if (textParts.length > 0) {
+      out.push({ type: 'message', role: msg.role, content: textParts })
     }
   }
 

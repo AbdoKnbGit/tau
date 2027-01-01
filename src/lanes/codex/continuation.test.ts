@@ -53,6 +53,10 @@ const short = newPartOf(second, held)
 assert.deepEqual(short, { ...second, previous_response_id: 'resp_1', input: [result] })
 assert.deepEqual((short as { client_metadata?: unknown }).client_metadata, second.client_metadata, 'metadata is the new request\'s own')
 
+// A summary may not call tools, and goes on from the same conversation.
+const summary = { ...second, tool_choice: 'none' }
+assert.deepEqual(newPartOf(summary, held), { ...summary, previous_response_id: 'resp_1', input: [result] })
+
 // Everything else sends the whole conversation.
 assert.equal(newPartOf(second, undefined), undefined, 'nothing is held')
 const whole = (why: string, next: Record<string, unknown>) => assert.equal(newPartOf(next, held), undefined, why)

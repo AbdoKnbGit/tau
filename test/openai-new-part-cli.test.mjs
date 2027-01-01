@@ -9,9 +9,9 @@ const itemsOf = request => request.body.input.map(item => JSON.stringify(item))
 const wholeOnes = requests => requests.map(request => request.sent === request.body.input.length)
 
 /** Asks `questions`, then `later` in the same chat opened again; `answer(writer, number, lab)` replies to each request. */
-async function chat(name, questions, answer, env = {}, later = []) {
+async function chat(name, questions, answer, env = {}, later = [], state = {}) {
   const lab = await openProviderLab(`new part ${name}`, 'openai', {
-    env, answer: (request, writer) => answer(writer, request.number, lab),
+    env, state, answer: (request, writer) => answer(writer, request.number, lab),
   })
   try {
     const runs = [await lab.lab.print(questions, ['--model', MODELS.openai])]
@@ -115,5 +115,26 @@ describe('an OpenAI request with only the new part', { concurrency: 3 }, () => {
     assert.equal(requests[1].sent, 1, 'the request for the summary alone')
     assert.match(itemsOf(requests[2]).join('\n'), /THE-SUMMARY/)
     assert.doesNotMatch(itemsOf(requests[2]).join('\n'), /ANSWER-0/)
+  })
+
+  // GPT-6 Luna went on with its job instead: "write a summary" stood before the last result, and it may call tools.
+  test('asks for a summary in the middle of a job after the last result, and lets it call nothing', async () => {
+    const { requests, refused, said } = await chat('job', ['FIRST-QUESTION'], (writer, number) => {
+      if (number) return say(writer, number === 1 ? '<summary>THE-SUMMARY</summary>' : `ANSWER-${number}`)
+      writer.begin()
+      writer.call('search_files', { pattern: '*.none' })
+      writer.end({ input_tokens: 30_000 })
+    }, { DISABLE_AUTO_COMPACT: '' }, [], { autoCompactWindowTokens: 100_000, autoCompactThresholdPercent: 20 })
+    assert.deepEqual(said, ['ANSWER-2'])
+    assert.equal(refused.length, 0)
+    const [job, summary, next] = requests.map(request => request.body)
+    assert.deepEqual(summary.input.slice(-2).map(item => item.type), ['function_call_output', 'message'])
+    assert.match(JSON.stringify(summary.input.at(-1)), /create a detailed summary/)
+    assert.deepEqual([job, summary, next].map(body => body.tool_choice), ['auto', 'none', 'auto'])
+    // The cache reads on: the same tools, the same chat, and only the two new items on the way.
+    assert.deepEqual(summary.tools, job.tools)
+    assert.deepEqual(summary.input.slice(0, job.input.length), job.input)
+    assert.equal(requests[1].sent, 2)
+    assert.match(JSON.stringify(next.input), /THE-SUMMARY/)
   })
 })
