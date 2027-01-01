@@ -645,7 +645,7 @@ async function* queryLoop(
       state.transition?.reason === 'too_long_compact_retry' ? state.transition.refusal : undefined
 
     queryCheckpoint('query_autocompact_start')
-    const { compactionResult, consecutiveFailures, skipReason } = await deps.autocompact(
+    const { compactionResult, consecutiveFailures, skipReason, waitNotice, stopReason } = await deps.autocompact(
       messagesForQuery,
       toolUseContext,
       {
@@ -663,6 +663,19 @@ async function* queryLoop(
     queryCheckpoint('query_autocompact_end')
 
     if (skipReason) yield createSystemMessage(`Automatic compaction skipped: ${skipReason}`, 'warning')
+    if (waitNotice) yield createSystemMessage(waitNotice, 'warning')
+
+    if (stopReason) {
+      // Summaries without end: each of the last ones was full again at once.
+      const stopped = createAssistantAPIErrorMessage({
+        content: stopReason,
+        error: 'invalid_request',
+      })
+      yield stopped
+      void executeStopFailureHooks(stopped, toolUseContext)
+      yield* pauseGoalOnTurnError(toolUseContext, 'a full context window')
+      return { reason: 'blocking_limit' }
+    }
 
     if (refusal && !compactionResult && !toolUseContext.abortController.signal.aborted) {
       // It got no shorter, so the user reads what the provider said.

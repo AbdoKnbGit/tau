@@ -156,6 +156,7 @@ function setup({
     isRecentContextPreservationEnabled: () => enabled,
     getGlobalConfig: () => ({ autoCompactEnabled: true }),
     getContextWindowForModel: () => threshold + 33000,
+    getContextBaselineTokens: () => 0,
     // A hosted provider: no local compaction profile, the generic rules apply.
     getAPIProvider: () => 'firstParty',
     localCompactionProfile: () => undefined,
@@ -188,6 +189,10 @@ function setup({
   Object.assign(deps, load('src/services/compact/grouping.ts', deps))
   Object.assign(deps, load('src/services/compact/recentContext.ts', deps))
   Object.assign(deps, load('src/utils/compactionSettings.ts', deps))
+  const { promptTokenCount } = load('src/utils/context.ts', deps)
+  const { getAnswersSinceSummary, getCurrentUsage } = load('src/utils/tokens.ts', deps)
+  Object.assign(deps, { promptTokenCount, getAnswersSinceSummary, getCurrentUsage })
+  Object.assign(deps, load('src/services/compact/summaryPace.ts', deps))
   const compact = load('src/services/compact/compact.ts', deps)
   Object.assign(deps, compact)
   const auto = load('src/services/compact/autoCompact.ts', deps)
@@ -543,6 +548,35 @@ test('automatic opt-in reaches the engine only for main conversations', async ()
         String(source),
       )
     }
+  }
+})
+
+test('a summary that keeps recent messages also keeps the count of summaries that did not help', async () => {
+  const s = setup()
+  const step = (name, content) => [
+    assistant(name, [
+      text(content),
+      { type: 'tool_use', id: name, name: 'Read', input: { file_path: 'src/example.ts' } },
+    ]),
+    user(`${name}-result`, [{ type: 'tool_result', tool_use_id: name, content: 'EXACT_ERROR_44' }]),
+  ]
+  let active = s.messages
+  for (const count of [0, 1, 2, 3]) {
+    const { compactionResult } = await s.auto.autoCompactIfNeeded(
+      active,
+      s.context,
+      { ...s.params, forkContextMessages: active },
+      'repl_main_thread',
+    )
+    const { preservedSegment, refills } = compactionResult.boundaryMarker.compactMetadata
+    assert.equal(preservedSegment.tailUuid, active.at(-1).uuid)
+    assert.deepEqual([refills?.early ?? 0, refills?.quick ?? 0], [count, count])
+    // Full again two steps later. The answers that were kept are no steps.
+    active = [
+      ...s.compact.buildPostCompactMessages(compactionResult),
+      ...step(`large-${count}`, 'New project history '.repeat(5000)),
+      ...step(`small-${count}`, 'And the next file.'),
+    ]
   }
 })
 

@@ -47,8 +47,9 @@ await terminalTests(import.meta.url, {
       const terminal = await lab.terminal(pty)
       await pause(1500)
       await terminal.submit('look at one')
-      await terminal.shows(/❯ 1\. Yes/, 60_000)
-      const options = terminal.screen().match(/\d\. (Yes|No)/g)
+      // An answer that needs two lines, as in a long temp folder, is drawn without the space: "2.Yes".
+      await terminal.shows(/❯ 1\. Yes[^]*\d\.\s*No/, 60_000)
+      const options = terminal.screen().match(/\d\.\s*(Yes|No)/g)
       assert.match(options.at(-1), /No/, terminal.screen())
       await pause(700)
       await terminal.pressUntil(/^(?![^]*1\. Yes)/, DOWN.repeat(options.length - 1) + '\r')

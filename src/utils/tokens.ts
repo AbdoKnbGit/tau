@@ -70,6 +70,28 @@ function getContextAccountingRange(messages: readonly Message[]): {
 }
 
 /**
+ * Where each answer since the last summary begins. `since` is the first place
+ * after the summary and the messages it kept. One answer can be several
+ * records with the same id.
+ */
+export function getAnswersSinceSummary(messages: readonly Message[]): {
+  since: number
+  answers: number[]
+} {
+  const { usageStart: since } = getContextAccountingRange(messages)
+  const answers: number[] = []
+  let current: string | undefined
+  for (let i = since; i < messages.length; i++) {
+    const message = messages[i]
+    const id = message && getAssistantMessageId(message)
+    if (id === undefined || id === current) continue
+    current = id
+    answers.push(i)
+  }
+  return { since, answers }
+}
+
+/**
  * Calculate total context window tokens from an API response's usage data.
  * Includes input_tokens + cache tokens + output_tokens.
  *

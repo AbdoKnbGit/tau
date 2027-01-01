@@ -221,6 +221,26 @@ export function describeThresholdPercent(percent: number | undefined): string {
   return 'Compact only near the ceiling. Closest to auto.'
 }
 
+/** With less room than this for the chat, summaries come every few steps. */
+const MIN_CHAT_TOKENS = 20_000
+
+/**
+ * The warning for a limit that Tau's own instructions and tools nearly fill.
+ * `ownTokens` is what they take in this session, 0 while it is not measured.
+ */
+export function describeLowLimit(
+  threshold: number,
+  ownTokens: number,
+): string | undefined {
+  const room = threshold - ownTokens
+  if (ownTokens <= 0 || room >= MIN_CHAT_TOKENS) return undefined
+  return (
+    `Low: Tau's own instructions and tools already take about ${formatTokenCount(ownTokens)} tokens here, ` +
+    `which leaves ${room > 0 ? `only ${formatTokenCount(room)}` : 'nothing'} for the chat. ` +
+    'Summaries would come often, and each one costs a request.'
+  )
+}
+
 /** What a context ceiling means. */
 export function describeWindowCap(tokens: number | undefined): string {
   if (tokens === undefined) {

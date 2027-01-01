@@ -12,6 +12,7 @@ import {
 import { computeCompactionThreshold } from '../../utils/compactionSettings.js'
 import { getGlobalConfig } from '../../utils/config.js'
 import { getContextWindowForModel } from '../../utils/context.js'
+import { getContextBaselineTokens } from '../../utils/contextBaseline.js'
 import { localCompactionProfile } from '../../utils/model/localModelContext.js'
 import { getAPIProvider } from '../../utils/model/providers.js'
 import { logForDebugging } from '../../utils/debug.js'
@@ -19,6 +20,7 @@ import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
+import { jsonStringify } from '../../utils/slowOperations.js'
 import { hasModEvent } from '../../utils/plugins/mods/manager.js'
 import { runModAutoCompact } from './modAutoCompact.js'
 import { tokenCountWithEstimation } from '../../utils/tokens.js'
@@ -35,6 +37,7 @@ import {
 } from './compact.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
 import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
+import { describeStop, describeWait, planSummary } from './summaryPace.js'
 
 // Reserve this many tokens for output during compaction
 // Based on p99.99 of compact summary output being 17,387 tokens.
@@ -117,6 +120,8 @@ export type AutoCompactionPreview = {
   headroomTokens: number
   /** True when the requested percentage was capped by the reserve. */
   clampedByReserve: boolean
+  /** What Tau's own instructions and tools take of it in this session, 0 while not measured. */
+  ownTokens: number
 }
 
 /**
@@ -155,6 +160,7 @@ export function previewAutoCompaction(
   return {
     contextWindow,
     reservedTokens: reservedForSummary + bufferTokens,
+    ownTokens: getContextBaselineTokens(model),
     ...resolved,
   }
 }
@@ -297,6 +303,17 @@ export function calculateTokenWarningState(
   }
 }
 
+/**
+ * Whether the chat is as large as Tau lets it get on this model, where no
+ * limit is set below that. It never grows further to put a summary off.
+ */
+function isAtModelsLimit(tokens: number, model: string): boolean {
+  return (
+    tokens >= previewAutoCompaction(model, undefined, undefined).threshold ||
+    calculateTokenWarningState(tokens, model).isAtBlockingLimit
+  )
+}
+
 export function isAutoCompactEnabled(): boolean {
   if (isEnvTruthy(process.env.DISABLE_COMPACT)) {
     return false
@@ -408,6 +425,10 @@ export async function autoCompactIfNeeded(
   compactionResult?: CompactionResult
   consecutiveFailures?: number
   skipReason?: string
+  /** For the user, once: summaries come too often and wait from now on. */
+  waitNotice?: string
+  /** For the user: one more summary would not help, and the model has no room to go on. */
+  stopReason?: string
 }> {
   const signal = toolUseContext.abortController.signal
   if (signal.aborted || skippedTurns.get(signal)?.has(toolUseContext.agentId)) return { wasCompacted: false }
@@ -439,11 +460,37 @@ export async function autoCompactIfNeeded(
     return { wasCompacted: false }
   }
 
+  const autoCompactThreshold = getAutoCompactThreshold(model, windowCeiling)
+  const tokenCount = tokenCountWithEstimation(messages) - (snipTokensFreed ?? 0)
+  const blockedBy = refusedAsTooLong ? 'provider' : isAtModelsLimit(tokenCount, model) ? 'model' : undefined
+  const plan = planSummary(messages, tokenCount, autoCompactThreshold, blockedBy)
+  if (plan.action !== 'summarize') {
+    logForDebugging(
+      `autocompact: ${plan.action}, the last summaries did not help (${jsonStringify(plan.refills)})`,
+    )
+    if (plan.action === 'stop') {
+      // A cap from the environment makes the window itself smaller.
+      const { contextWindow, windowCap, envOverridesCap } = describeAutoCompaction(model)
+      const window = Math.min(contextWindow, (envOverridesCap && windowCap) || contextWindow)
+      return { wasCompacted: false, stopReason: describeStop(plan, window, blockedBy) }
+    }
+    return {
+      wasCompacted: false,
+      ...(plan.isNew && { waitNotice: describeWait(plan, autoCompactThreshold) }),
+    }
+  }
+  const withRefills = (compactionResult: CompactionResult): CompactionResult => {
+    if (plan.refills.early || plan.refills.quick || plan.refills.waited) {
+      compactionResult.boundaryMarker.compactMetadata.refills = plan.refills
+    }
+    return compactionResult
+  }
+
   const recompactionInfo: RecompactionInfo = {
     isRecompactionInChain: tracking?.compacted === true,
     turnsSincePreviousCompact: tracking?.turnCounter ?? -1,
     previousCompactTurnId: tracking?.turnId,
-    autoCompactThreshold: getAutoCompactThreshold(model, windowCeiling),
+    autoCompactThreshold,
     querySource,
     ...(refusedAsTooLong && { refusedAsTooLong }),
   }
@@ -455,7 +502,7 @@ export async function autoCompactIfNeeded(
       if ('skip' in outcome) { markTurnSkipped(signal, toolUseContext.agentId); return { wasCompacted: false, skipReason: outcome.skip } }
       setLastSummarizedMessageId(undefined)
       runPostCompactCleanup(querySource, toolUseContext.agentId)
-      return { wasCompacted: true, compactionResult: outcome.compactionResult, consecutiveFailures: 0 }
+      return { wasCompacted: true, compactionResult: withRefills(outcome.compactionResult), consecutiveFailures: 0 }
     } catch (error) {
       if (signal.aborted) return { wasCompacted: false }
       logError(error)
@@ -484,7 +531,7 @@ export async function autoCompactIfNeeded(
     markPostCompaction()
     return {
       wasCompacted: true,
-      compactionResult: sessionMemoryResult,
+      compactionResult: withRefills(sessionMemoryResult),
     }
   }
 
@@ -511,7 +558,7 @@ export async function autoCompactIfNeeded(
 
     return {
       wasCompacted: true,
-      compactionResult,
+      compactionResult: withRefills(compactionResult),
       // Reset failure count on success
       consecutiveFailures: 0,
     }

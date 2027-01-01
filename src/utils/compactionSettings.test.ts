@@ -13,6 +13,7 @@ import {
   COMPACT_THRESHOLD_MAX_PERCENT,
   COMPACT_THRESHOLD_MIN_PERCENT,
   computeCompactionThreshold,
+  describeLowLimit,
   formatTokenCount,
   isValidThresholdPercent,
   isValidWindowCap,
@@ -125,6 +126,17 @@ assert.equal(normalizeThresholdPercent(5), COMPACT_THRESHOLD_MIN_PERCENT)
 assert.equal(normalizeThresholdPercent(200), COMPACT_THRESHOLD_MAX_PERCENT)
 assert.equal(normalizeThresholdPercent(67), 65)
 assert.equal(normalizeThresholdPercent(Number.NaN), COMPACT_THRESHOLD_MAX_PERCENT)
+
+// ── A limit that Tau itself nearly fills gets a warning ───────────────────
+assert.equal(describeLowLimit(167_000, 29_000), undefined)
+assert.equal(describeLowLimit(49_000, 29_000), undefined)
+assert.equal(
+  describeLowLimit(36_000, 29_000),
+  "Low: Tau's own instructions and tools already take about 29K tokens here, which leaves only 7K for the chat. Summaries would come often, and each one costs a request.",
+)
+assert.match(describeLowLimit(16_000, 29_000)!, /which leaves nothing for the chat\./)
+// Not measured yet, so nothing is claimed.
+assert.equal(describeLowLimit(16_000, 0), undefined)
 
 // ── Display formatting ───────────────────────────────────────────────────
 assert.equal(formatTokenCount(8_192), '8K')

@@ -255,5 +255,6 @@ test('large helper graphs are scanned once, and thousands of scopes or deep nest
   assert.deepEqual(compiled.calls, [])
   const scopes = Array.from({ length: 1100 }, (_, index) => `function step${index}($) {}`).join('\n')
   assert.deepEqual((await compile(scopes + hook('step0($)'))).compiled.events, ['command.run'])
-  assert.deepEqual((await compile('{'.repeat(520) + '0;' + '}'.repeat(520) + hook('0'))).compiled.events, ['command.run'])
+  // Nested deeper than the stack. TypeScript reads a long sum without recursive calls, but not 520 blocks.
+  assert.deepEqual((await compile(`0${' + 0'.repeat(5000)};\n${hook('0')}`)).compiled.events, ['command.run'])
 })

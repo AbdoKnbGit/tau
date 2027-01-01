@@ -168,6 +168,11 @@ function writtenIn(message: Message): string[] {
   return [...said, ...typed(textOf(content))]
 }
 
+/** Whether the user said something here, also in a dialog or while the model worked. */
+export function isWrittenByUser(message: Message): boolean {
+  return writtenIn(message).length > 0
+}
+
 function sectionOf(
   summary: string,
 ): { from: number; prefix: string; start: number; end: number } | undefined {

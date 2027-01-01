@@ -9,6 +9,7 @@ import {
   COMPACT_THRESHOLD_MIN_PERCENT,
   COMPACT_THRESHOLD_STEP_PERCENT,
   COMPACT_WINDOW_CAP_CHOICES,
+  describeLowLimit,
   describeThresholdPercent,
   describeWindowCap,
   formatTokenCount,
@@ -176,6 +177,7 @@ export function CompactSettings({
   })
 
   const capIsInert = cap !== undefined && cap >= preview.contextWindow
+  const lowLimit = describeLowLimit(preview.threshold, preview.ownTokens)
 
   return (
     <Box flexDirection="column" gap={1} paddingX={1}>
@@ -228,6 +230,11 @@ export function CompactSettings({
             <Text color={theme.warning} wrap="wrap">
               Capped: a higher percentage cannot go further on this window
               without eating the reserve compaction needs to run.
+            </Text>
+          )}
+          {lowLimit && (
+            <Text color={theme.warning} wrap="wrap">
+              {lowLimit}
             </Text>
           )}
         </Box>

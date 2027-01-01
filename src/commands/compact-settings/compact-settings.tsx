@@ -7,7 +7,7 @@ import {
   setConfiguredWindowCap,
   setRecentContextPreservationEnabled,
 } from '../../utils/compactionConfig.js'
-import { formatTokenCount } from '../../utils/compactionSettings.js'
+import { describeLowLimit, formatTokenCount } from '../../utils/compactionSettings.js'
 import { getMainLoopModel } from '../../utils/model/model.js'
 import { CompactSettings } from './CompactSettings.js'
 
@@ -70,6 +70,8 @@ function describeCurrent(): string {
       'Note: the requested percentage was capped by the reserve compaction needs to run.',
     )
   }
+  const lowLimit = describeLowLimit(state.threshold, state.ownTokens)
+  if (lowLimit) lines.push(lowLimit)
   return lines.join('\n')
 }
 
