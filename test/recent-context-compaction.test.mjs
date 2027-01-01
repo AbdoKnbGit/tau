@@ -27,6 +27,7 @@ function load(relativePath, dependencies) {
       exports: module.exports,
       require: () => dependencies,
       process: { env: {} },
+      Buffer,
       clearInterval,
       setInterval,
     },
@@ -164,8 +165,23 @@ function setup({
     trySessionMemoryCompaction: async () => null,
     setLastSummarizedMessageId: noop,
     runPostCompactCleanup: noop,
+    FILE_EDIT_TOOL_NAME: 'Edit',
+    FILE_WRITE_TOOL_NAME: 'Write',
+    isAutoMemPath: () => false,
+    extractTextContent: (blocks, separator) =>
+      blocks
+        .filter(b => b.type === 'text')
+        .map(b => b.text)
+        .join(separator),
   }
-  Object.assign(deps, load('src/services/tokenEstimation.ts', deps))
+  for (const path of [
+    'src/constants/xml.ts',
+    'src/utils/displayTags.ts',
+    'src/services/compact/userMessages.ts',
+    'src/memdir/memoryReminder.ts',
+    'src/services/tokenEstimation.ts',
+  ])
+    Object.assign(deps, load(path, deps))
   deps.tokenCountWithEstimation = messages =>
     deps.roughTokenCountEstimationForMessages(messages) + overhead
   Object.assign(deps, load('src/services/compact/prompt.ts', deps))
@@ -276,6 +292,56 @@ test('keeps exact recent tool exchanges and the existing cache-sharing summary r
   assert.equal(s.events.pre[0].trigger, 'auto')
   assert.equal(s.events.post[0].trigger, 'auto')
   assert.deepEqual(s.events.session, ['compact'])
+})
+
+test('the summary has the words of the messages it replaces, and not of those that stay', async () => {
+  const summary =
+    '<summary>\n6. All user messages:\n    [filled in]\n\n7. Pending Tasks:\n   - none\n</summary>'
+  const s = setup({ summary })
+  const first = await s.run()
+  const said = first.summaryMessages[0].message.content
+  assert.ok(first.messagesToKeep.some(m => m.uuid === 'recent-user'))
+  assert.match(
+    said,
+    /6\. All user messages, word for word[^]*\n- Old project history [^]*characters left out[^]*\n\n7\. Pending Tasks/,
+  )
+  assert.doesNotMatch(said, /EXACT_ERROR_42/)
+  // A hook sees only the summary, so it gets all of them.
+  assert.match(
+    s.events.post[0].compactSummary,
+    /- Old project history [^]*- Fix EXACT_ERROR_42, keep the public API unchanged\./,
+  )
+
+  // The next one replaces what stayed before.
+  const active = [
+    ...s.compact.buildPostCompactMessages(first),
+    user('fresh-request', 'Now fix EXACT_ERROR_43'),
+    assistant('fresh-answer', [text('Done.')]),
+  ]
+  const second = await s.compact.compactConversation(
+    active,
+    s.context,
+    { ...s.params, forkContextMessages: active },
+    true,
+    undefined,
+    true,
+    s.info,
+    true,
+  )
+  const next = second.summaryMessages[0].message.content
+  assert.match(
+    next,
+    /\n- Old project history [^]*\n- Fix EXACT_ERROR_42, keep the public API unchanged\.\n\n7\. Pending Tasks/,
+  )
+  assert.doesNotMatch(next, /EXACT_ERROR_43/)
+
+  const all = setup({ summary })
+  all.messages.splice(0, 2, assistant('greeting', [text('Hello.')]))
+  const kept = await all.run()
+  assert.match(
+    kept.summaryMessages[0].message.content,
+    /6\. All user messages:\n\(They are in the messages that follow\.\)\n\n7\. Pending Tasks/,
+  )
 })
 
 test('off and manual compact keep the full-summary shape and identical summary prompt', async () => {

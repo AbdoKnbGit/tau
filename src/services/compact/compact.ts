@@ -9,9 +9,10 @@ const sessionTranscriptModule = feature('KAIROS')
 
 import { APIUserAbortError } from '@anthropic-ai/sdk'
 import { markPostCompaction } from 'src/bootstrap/state.js'
-import { getInvokedSkillsForAgent } from '../../bootstrap/state.js'
+import { getInvokedSkillsForAgent, getSdkBetas } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
+import { memoryReminderState } from '../../memdir/memoryReminder.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { FileReadTool } from '../../tools/FileReadTool/FileReadTool.js'
@@ -39,7 +40,10 @@ import {
   getMcpInstructionsDeltaAttachment,
 } from '../../utils/attachments.js'
 import { getMemoryPath } from '../../utils/config.js'
-import { COMPACT_MAX_OUTPUT_TOKENS } from '../../utils/context.js'
+import {
+  COMPACT_MAX_OUTPUT_TOKENS,
+  getContextWindowForModel,
+} from '../../utils/context.js'
 import { localCompactionProfile } from '../../utils/model/localModelContext.js'
 import { getAPIProvider } from '../../utils/model/providers.js'
 import {
@@ -130,6 +134,11 @@ import {
 } from './prompt.js'
 import { prepareRecentContext } from './recentContext.js'
 import { afterFailedSummary } from './summaryFailure.js'
+import {
+  collectUserMessages,
+  fitUserMessages,
+  withUserMessages,
+} from './userMessages.js'
 
 export const POST_COMPACT_MAX_FILES_TO_RESTORE = 5
 export const POST_COMPACT_TOKEN_BUDGET = 50_000
@@ -469,7 +478,9 @@ export async function compactConversation(
       true,
     )
 
-    const compactPrompt = getCompactPrompt(customInstructions)
+    const userMessages = collectUserMessages(messages)
+    const userMessagesFilledIn = userMessages.messages.length > 0
+    const compactPrompt = getCompactPrompt(customInstructions, userMessagesFilledIn)
     const summaryRequest = createUserMessage({
       content: compactPrompt,
     })
@@ -551,7 +562,14 @@ export async function compactConversation(
       throw new Error(summary)
     }
 
-    if (preparation?.deferCommit) preparation.summary = summary
+    const contextWindow =
+      recompactionInfo?.autoCompactThreshold ??
+      getContextWindowForModel(context.options.mainLoopModel, getSdkBetas())
+    // For hooks, which read only the summary.
+    const fullSummary = userMessagesFilledIn
+      ? withUserMessages(summary, fitUserMessages(userMessages, contextWindow))
+      : summary
+    if (preparation?.deferCommit) preparation.summary = fullSummary
     // Store the current file state before clearing
     const preCompactReadFileState = cacheToObject(context.readFileState)
 
@@ -650,17 +668,29 @@ export async function compactConversation(
     }
 
     const transcriptPath = getTranscriptPath()
-    const summaryMessages: UserMessage[] = [
-      createUserMessage({
+    const createSummaryMessage = (recent?: readonly Message[]): UserMessage => {
+      const kept = new Set(recent)
+      const replaced = messages.filter(message => !kept.has(message))
+      const words = userMessagesFilledIn
+        ? fitUserMessages(collectUserMessages(replaced), contextWindow)
+        : undefined
+      return createUserMessage({
         content: getCompactUserSummaryMessage(
           summary,
           suppressFollowUpQuestions,
           transcriptPath,
+          recent !== undefined,
+          words,
         ),
         isCompactSummary: true,
         isVisibleInTranscriptOnly: true,
-      }),
-    ]
+        carriedOver: {
+          userMessages: words,
+          memoryReminder: memoryReminderState(replaced),
+        },
+      })
+    }
+    const summaryMessages: UserMessage[] = [createSummaryMessage()]
 
     let messagesToKeep: Message[] | undefined
     const originalBoundary = boundaryMarker
@@ -674,19 +704,9 @@ export async function compactConversation(
         // Keep the existing summary request (including its full cached prefix)
         // unchanged. Since it covers the entire conversation, retaining less
         // context here never requires another summary call or loses coverage.
-        const recentSummary = createUserMessage({
-          content: getCompactUserSummaryMessage(
-            summary,
-            suppressFollowUpQuestions,
-            transcriptPath,
-            true,
-          ),
-          isCompactSummary: true,
-          isVisibleInTranscriptOnly: true,
-        })
         const baseTokens = roughTokenCountEstimationForMessages([
           boundaryMarker,
-          recentSummary,
+          createSummaryMessage([]),
           ...postCompactFileAttachments,
           ...hookMessages,
         ])
@@ -732,6 +752,7 @@ export async function compactConversation(
             )
           })
           if (persisted.length > 0 && conversationSurvivesLogging) {
+            const recentSummary = createSummaryMessage(recent.messagesToKeep)
             const retainedBoundary = annotateBoundaryWithPreservedSegment(
               boundaryMarker,
               recentSummary.uuid,
@@ -833,7 +854,7 @@ export async function compactConversation(
     const postCompactHookResult = preparation?.deferCommit ? {} : await executePostCompactHooks(
       {
         trigger: isAutoCompact ? 'auto' : 'manual',
-        compactSummary: summary,
+        compactSummary: fullSummary,
       },
       context.abortController.signal,
     )
@@ -970,7 +991,16 @@ export async function partialCompactConversation(
     setCompactProgress(null)
     context.onCompactProgress?.({ type: 'compact_start' })
 
-    const compactPrompt = getPartialCompactPrompt(customInstructions, direction)
+    const kept = new Set<Message>(messagesToKeep)
+    const userMessages = collectUserMessages(
+      allMessages.filter(message => !kept.has(message)),
+    )
+    const userMessagesFilledIn = userMessages.messages.length > 0
+    const compactPrompt = getPartialCompactPrompt(
+      customInstructions,
+      direction,
+      userMessagesFilledIn,
+    )
     const summaryRequest = createUserMessage({
       content: compactPrompt,
     })
@@ -1164,10 +1194,29 @@ export async function partialCompactConversation(
     }
 
     const transcriptPath = getTranscriptPath()
+    const words = userMessagesFilledIn
+      ? fitUserMessages(
+          userMessages,
+          getContextWindowForModel(context.options.mainLoopModel, getSdkBetas()),
+        )
+      : undefined
     const summaryMessages: UserMessage[] = [
       createUserMessage({
-        content: getCompactUserSummaryMessage(summary, false, transcriptPath),
+        content: getCompactUserSummaryMessage(
+          summary,
+          false,
+          transcriptPath,
+          false,
+          words,
+        ),
         isCompactSummary: true,
+        carriedOver: {
+          userMessages: words,
+          // All that comes before the summary from now on.
+          memoryReminder: memoryReminderState(
+            direction === 'up_to' ? messagesToSummarize : allMessages,
+          ),
+        },
         ...(messagesToKeep.length > 0
           ? {
               summarizeMetadata: {
@@ -1205,7 +1254,7 @@ export async function partialCompactConversation(
     const postCompactHookResult = await executePostCompactHooks(
       {
         trigger: 'manual',
-        compactSummary: summary,
+        compactSummary: words ? withUserMessages(summary, words) : summary,
       },
       context.abortController.signal,
     )

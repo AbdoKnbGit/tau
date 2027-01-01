@@ -74,7 +74,7 @@ export function register(on) {
   Object.assign(env, {CLAUDE_CONFIG_DIR:config, CLAUDE_CODE_PLUGIN_CACHE_DIR:join(root,'cache'), CI:'true', TAU_SKIP_PREFLIGHT:'1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1', DISABLE_TELEMETRY:'1', DISABLE_ERROR_REPORTING:'1', DISABLE_AUTOUPDATER:'1',
     ANTHROPIC_API_KEY:'sk-ant-local-compact', ANTHROPIC_BASE_URL:`http://127.0.0.1:${server.address().port}`, NO_PROXY:'127.0.0.1,localhost', ENABLE_TOOL_SEARCH:'false'})
-  const run = (prompt, resume=true) => execute(process.execPath, [resolve('dist/cli.mjs'),'-p',prompt,
+  const run = (prompt, resume=true) => execute(process.execPath, [process.env.PROBE_CLI ?? resolve('dist/cli.mjs'),'-p',prompt,
     resume?'--resume':'--session-id',session,'--plugin-dir',plugin,'--setting-sources','project','--strict-mcp-config',
     '--model','claude-sonnet-4-6','--tools','Read','--dangerously-skip-permissions'], {cwd:project,env,timeout:60_000,windowsHide:true})
   try {
@@ -117,7 +117,7 @@ export function register(on) {
     assert.ok(JSON.stringify(result.after).includes(summary))
     assert.ok(result.receipt.usage.output_tokens > 0)
     assert.ok(result.receipt.tokensAfter > 0)
-    assert.equal(hookEvents().at(-1).summary, summary)
+    assert.ok(hookEvents().at(-1).summary.startsWith(summary + '\n\n6. All user messages, word for word'), 'hooks get the summary with the words of the user')
     const prefix = request => request.system.filter(block => !block.text?.startsWith('x-anthropic-billing-header:'))
     assert.deepEqual(requests.at(-1).tools, requests[2].tools)
     assert.deepEqual(prefix(requests.at(-1)), prefix(requests[2]))

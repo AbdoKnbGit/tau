@@ -1,5 +1,6 @@
 import { feature } from 'bun:bundle'
 import type { PartialCompactDirection } from '../../types/message.js'
+import { type UserMessages, withUserMessages } from './userMessages.js'
 
 // Dead code elimination: conditional import for proactive mode
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -80,7 +81,12 @@ const STATUS_OVERVIEW_SPEC = `0. Status Overview: A short structured progress bl
    - [non-obvious choices made and the reason; "(none)" if none]
 `
 
-const BASE_COMPACT_PROMPT = `Your task is to create a detailed summary of the conversation so far, paying close attention to the user's explicit requests and your previous actions.
+// Section 6, when Tau puts the user's messages there itself (userMessages.ts).
+const FILLED_IN =
+  'Write only "[filled in]" here. The messages of the user are put in this place afterwards, word for word, so do not list or quote them.'
+const FILLED_IN_EXAMPLE = '    [filled in]'
+
+const baseCompactPrompt = (filledIn: boolean) => `Your task is to create a detailed summary of the conversation so far, paying close attention to the user's explicit requests and your previous actions.
 This summary should be thorough in capturing technical details, code patterns, and architectural decisions that would be essential for continuing development work without losing context.
 
 ${DETAILED_ANALYSIS_INSTRUCTION_BASE}
@@ -93,7 +99,7 @@ ${STATUS_OVERVIEW_SPEC}
 3. Files and Code Sections: Enumerate specific files and code sections examined, modified, or created. Pay special attention to the most recent messages and include full code snippets where applicable and include a summary of why this file read or edit is important.
 4. Errors and fixes: List all errors that you ran into, and how you fixed them. Pay special attention to specific user feedback that you received, especially if the user told you to do something differently.
 5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.
-6. All user messages: List ALL user messages that are not tool results. These are critical for understanding the users' feedback and changing intent.
+6. All user messages: ${filledIn ? FILLED_IN : "List ALL user messages that are not tool results. These are critical for understanding the users' feedback and changing intent."}
 7. Pending Tasks: Outline any pending tasks that you have explicitly been asked to work on.
 8. Current Work: Describe in detail precisely what was being worked on immediately before this summary request, paying special attention to the most recent messages from both user and assistant. Include file names and code snippets where applicable.
 9. Optional Next Step: List the next step that you will take that is related to the most recent work you were doing. IMPORTANT: ensure that this step is DIRECTLY in line with the user's most recent explicit requests, and the task you were working on immediately before this summary request. If your last task was concluded, then only list next steps if they are explicitly in line with the users request. Do not start on tangential requests or really old requests that were already completed without confirming with the user first.
@@ -155,8 +161,8 @@ Here's an example of how your output should be structured:
    [Description of solved problems and ongoing troubleshooting]
 
 6. All user messages:
-    - [Detailed non tool use user message]
-    - [...]
+${filledIn ? FILLED_IN_EXAMPLE : `    - [Detailed non tool use user message]
+    - [...]`}
 
 7. Pending Tasks:
    - [Task 1]
@@ -186,7 +192,7 @@ When you are using compact - please focus on test output and code changes. Inclu
 </example>
 `
 
-const PARTIAL_COMPACT_PROMPT = `Your task is to create a detailed summary of the RECENT portion of the conversation — the messages that follow earlier retained context. The earlier messages are being kept intact and do NOT need to be summarized. Focus your summary on what was discussed, learned, and accomplished in the recent messages only.
+const partialCompactPrompt = (filledIn: boolean) => `Your task is to create a detailed summary of the RECENT portion of the conversation — the messages that follow earlier retained context. The earlier messages are being kept intact and do NOT need to be summarized. Focus your summary on what was discussed, learned, and accomplished in the recent messages only.
 
 ${DETAILED_ANALYSIS_INSTRUCTION_PARTIAL}
 
@@ -198,7 +204,7 @@ ${STATUS_OVERVIEW_SPEC}
 3. Files and Code Sections: Enumerate specific files and code sections examined, modified, or created. Include full code snippets where applicable and include a summary of why this file read or edit is important.
 4. Errors and fixes: List errors encountered and how they were fixed.
 5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.
-6. All user messages: List ALL user messages from the recent portion that are not tool results.
+6. All user messages: ${filledIn ? FILLED_IN : 'List ALL user messages from the recent portion that are not tool results.'}
 7. Pending Tasks: Outline any pending tasks from the recent messages.
 8. Current Work: Describe precisely what was being worked on immediately before this summary request.
 9. Optional Next Step: List the next step related to the most recent work. Include direct quotes from the most recent conversation.
@@ -252,7 +258,7 @@ Here's an example of how your output should be structured:
    [Description]
 
 6. All user messages:
-    - [Detailed non tool use user message]
+${filledIn ? FILLED_IN_EXAMPLE : '    - [Detailed non tool use user message]'}
 
 7. Pending Tasks:
    - [Task 1]
@@ -271,7 +277,7 @@ Please provide your summary based on the RECENT messages only (after the retaine
 
 // 'up_to': model sees only the summarized prefix (cache hit). Summary will
 // precede kept recent messages, hence "Context for Continuing Work" section.
-const PARTIAL_COMPACT_UP_TO_PROMPT = `Your task is to create a detailed summary of this conversation. This summary will be placed at the start of a continuing session; newer messages that build on this context will follow after your summary (you do not see them here). Summarize thoroughly so that someone reading only your summary and then the newer messages can fully understand what happened and continue the work.
+const partialCompactUpToPrompt = (filledIn: boolean) => `Your task is to create a detailed summary of this conversation. This summary will be placed at the start of a continuing session; newer messages that build on this context will follow after your summary (you do not see them here). Summarize thoroughly so that someone reading only your summary and then the newer messages can fully understand what happened and continue the work.
 
 ${DETAILED_ANALYSIS_INSTRUCTION_BASE}
 
@@ -283,7 +289,7 @@ ${STATUS_OVERVIEW_SPEC}
 3. Files and Code Sections: Enumerate specific files and code sections examined, modified, or created. Include full code snippets where applicable and include a summary of why this file read or edit is important.
 4. Errors and fixes: List errors encountered and how they were fixed.
 5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.
-6. All user messages: List ALL user messages that are not tool results.
+6. All user messages: ${filledIn ? FILLED_IN : 'List ALL user messages that are not tool results.'}
 7. Pending Tasks: Outline any pending tasks.
 8. Work Completed: Describe what was accomplished by the end of this portion.
 9. Context for Continuing Work: Summarize any context, decisions, or state that would be needed to understand and continue the work in subsequent messages.
@@ -337,7 +343,7 @@ Here's an example of how your output should be structured:
    [Description]
 
 6. All user messages:
-    - [Detailed non tool use user message]
+${filledIn ? FILLED_IN_EXAMPLE : '    - [Detailed non tool use user message]'}
 
 7. Pending Tasks:
    - [Task 1]
@@ -362,12 +368,11 @@ const NO_TOOLS_TRAILER =
 export function getPartialCompactPrompt(
   customInstructions?: string,
   direction: PartialCompactDirection = 'from',
+  userMessagesFilledIn = false,
 ): string {
   const template =
-    direction === 'up_to'
-      ? PARTIAL_COMPACT_UP_TO_PROMPT
-      : PARTIAL_COMPACT_PROMPT
-  let prompt = NO_TOOLS_PREAMBLE + template
+    direction === 'up_to' ? partialCompactUpToPrompt : partialCompactPrompt
+  let prompt = NO_TOOLS_PREAMBLE + template(userMessagesFilledIn)
 
   if (customInstructions && customInstructions.trim() !== '') {
     prompt += `\n\nAdditional Instructions:\n${customInstructions}`
@@ -378,8 +383,11 @@ export function getPartialCompactPrompt(
   return prompt
 }
 
-export function getCompactPrompt(customInstructions?: string): string {
-  let prompt = NO_TOOLS_PREAMBLE + BASE_COMPACT_PROMPT
+export function getCompactPrompt(
+  customInstructions?: string,
+  userMessagesFilledIn = false,
+): string {
+  let prompt = NO_TOOLS_PREAMBLE + baseCompactPrompt(userMessagesFilledIn)
 
   if (customInstructions && customInstructions.trim() !== '') {
     prompt += `\n\nAdditional Instructions:\n${customInstructions}`
@@ -410,9 +418,10 @@ export function formatCompactSummary(summary: string): string {
   const summaryMatch = formattedSummary.match(/<summary>([\s\S]*?)<\/summary>/)
   if (summaryMatch) {
     const content = summaryMatch[1] || ''
+    // A function: in a text, "$&" and the like would stand for something else.
     formattedSummary = formattedSummary.replace(
       /<summary>[\s\S]*?<\/summary>/,
-      `Summary:\n${content.trim()}`,
+      () => `Summary:\n${content.trim()}`,
     )
   }
 
@@ -427,8 +436,13 @@ export function getCompactUserSummaryMessage(
   suppressFollowUpQuestions?: boolean,
   transcriptPath?: string,
   recentMessagesPreserved?: boolean,
+  userMessages?: UserMessages,
 ): string {
-  const formattedSummary = formatCompactSummary(summary)
+  let formattedSummary = formatCompactSummary(summary)
+  // Last, so that nothing above changes what the user wrote.
+  if (userMessages) {
+    formattedSummary = withUserMessages(formattedSummary, userMessages)
+  }
 
   let baseSummary = `This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.
 

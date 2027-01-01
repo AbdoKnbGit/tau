@@ -39,6 +39,7 @@ const NULL_RENDERING_TYPES = [
   'ultrathink_effort',
   'max_turns_reached',
   'task_reminder',
+  'memory_reminder',
   'auto_mode',
   'auto_mode_exit',
   'output_token_usage',

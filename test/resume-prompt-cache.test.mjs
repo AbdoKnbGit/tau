@@ -331,7 +331,7 @@ test('after a compaction in the middle of a turn, the next turns still find ever
   const isSummary = body => JSON.stringify(body.messages.at(-1)).includes('detailed summary')
   const { bodies, env, flags, close } = await startAnthropic(place, body => {
     if (isSummary(body)) return anthropicReply('<summary>SUMMARY-MARKER</summary>', body.model)
-    if (!JSON.stringify(body.messages).includes('FILLING-QUESTION')) return anthropicReply('ANSWERED', body.model)
+    if (JSON.stringify(body.messages).includes('SUMMARY-MARKER')) return anthropicReply('ANSWERED', body.model)
     // The instructions change while the turn runs, and this answer leaves the context nearly full.
     appendFileSync(join(place.workspace, 'CLAUDE.md'), 'SECOND-RULE use tabs.\n')
     const readNotes = [{ name: 'Read', input: { file_path: join(place.workspace, 'notes.txt') } }]

@@ -27,6 +27,7 @@ import { TASK_CREATE_TOOL_NAME } from '../tools/TaskCreateTool/constants.js'
 import { TASK_UPDATE_TOOL_NAME } from '../tools/TaskUpdateTool/constants.js'
 import { BASH_TOOL_NAME } from '../tools/BashTool/toolName.js'
 import { SKILL_TOOL_NAME } from '../tools/SkillTool/constants.js'
+import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/constants.js'
 import type { TodoList } from './todo/types.js'
 import {
   type Task,
@@ -167,6 +168,7 @@ import {
   setLastEmittedDate,
   getKairosActive,
   getIsInteractive,
+  getMainThreadAgentType,
 } from '../bootstrap/state.js'
 import { getMermaidDiagramsChange, getMermaidDiagramsReminder, getMermaidNotDrawnReminder } from './mermaidDiagramsReminder.js'
 import { getPeerRoleAttachment, type PeerRoleAttachment } from '../services/peers/role.js'
@@ -266,6 +268,7 @@ import {
   getAutoMemPath,
   isAutoMemoryEnabled,
 } from '../memdir/paths.js'
+import { isMemoryReminderDue, MEMORY_REMINDER } from '../memdir/memoryReminder.js'
 import { getAgentMemoryDir } from '../tools/AgentTool/agentMemory.js'
 import {
   readUnreadMessages,
@@ -522,6 +525,10 @@ export type Attachment =
       type: 'task_reminder'
       content: Task[]
       itemCount: number
+    }
+  | {
+      type: 'memory_reminder'
+      text: string
     }
   | {
       type: 'nested_memory'
@@ -1117,6 +1124,9 @@ export async function getAttachments(
         ),
         maybe('verify_plan_reminder', async () =>
           getVerifyPlanReminderAttachment(messages, toolUseContext),
+        ),
+        maybe('memory_reminder', async () =>
+          getMemoryReminderAttachments(input, messages, toolUseContext),
         ),
         maybe('cwd_awareness', async () =>
           Promise.resolve(getCwdAwarenessAttachment()),
@@ -3813,6 +3823,29 @@ async function getTodoReminderAttachments(
   }
 
   return []
+}
+
+/** Only in a window, and where the model has the memory instructions and may write. */
+function getMemoryReminderAttachments(
+  input: string | null,
+  messages: Message[] | undefined,
+  { getAppState, options }: ToolUseContext,
+): Attachment[] {
+  const { mode } = getAppState().toolPermissionContext
+  if (
+    !getIsInteractive() ||
+    !isAutoMemoryEnabled() ||
+    options.customSystemPrompt !== undefined ||
+    getMainThreadAgentType() !== undefined ||
+    mode === 'plan' ||
+    mode === 'explore' ||
+    !options.tools.some(tool => toolMatchesName(tool, FILE_WRITE_TOOL_NAME))
+  ) {
+    return []
+  }
+  return isMemoryReminderDue(messages ?? [], input !== null)
+    ? [{ type: 'memory_reminder', text: MEMORY_REMINDER }]
+    : []
 }
 
 function getTaskReminderTurnCounts(messages: Message[]): {

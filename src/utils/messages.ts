@@ -51,6 +51,8 @@ import {
   getPdfTooLargeErrorMessage,
   getRequestTooLargeErrorMessage,
 } from '../services/api/errors.js'
+import type { MemoryReminderState } from '../memdir/memoryReminder.js'
+import type { UserMessages } from '../services/compact/userMessages.js'
 import type { AnyObject, Progress } from '../Tool.js'
 import { isConnectorTextBlock } from '../types/connectorText.js'
 import type {
@@ -190,7 +192,7 @@ import {
   isToolSearchEnabledOptimistic,
 } from './toolSearch.js'
 
-const MEMORY_CORRECTION_HINT =
+export const MEMORY_CORRECTION_HINT =
   "\n\nNote: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions."
 
 const TOOL_REFERENCE_TURN_BOUNDARY = 'Tool loaded.'
@@ -491,6 +493,7 @@ export function createUserMessage({
   origin,
   pastedDisplayText,
   peerRole,
+  carriedOver,
 }: {
   content: string | ContentBlockParam[]
   isMeta?: true
@@ -523,6 +526,12 @@ export function createUserMessage({
   // The peer role the message was sent in, saved so a later session can tell
   // how the conversation ran. Never sent. See services/peers/role.ts.
   peerRole?: PeerRoleStamp
+  // What the next summary needs to know about the messages that this one
+  // stands for. Saved with it, never sent.
+  carriedOver?: {
+    userMessages?: UserMessages
+    memoryReminder: MemoryReminderState
+  }
 }): UserMessage {
   // A compaction summary speaks for the turns it replaces, so it records the
   // role they ran in.
@@ -548,6 +557,7 @@ export function createUserMessage({
     origin,
     ...(pastedDisplayText ? { pastedDisplayText } : {}),
     ...(sentInRole ? { peerRole: sentInRole } : {}),
+    ...(carriedOver ? { carriedOver } : {}),
   }
   return m
 }
@@ -4046,6 +4056,7 @@ You have exited plan mode. You can now make edits, run tools, and take actions.$
         createUserMessage({ content, isMeta: true }),
       ])
     }
+    case 'memory_reminder':
     case 'peer_role': {
       // The text was fixed when it was first sent (services/peers/role.ts).
       return wrapMessagesInSystemReminder([
