@@ -20,6 +20,24 @@ const TERMINAL_QUOTA_PATTERN =
   /quota (?:exhausted|exceeded)|exceeded (?:its|your) (?:usage |current )?quota|insufficient_quota|exhausted your capacity|quota will reset after \d+h|FreeUsageLimitError|usage_limit_reached|usage_not_included/i
 
 /**
+ * How Alibaba refuses at its limits per second and per minute, which are over
+ * within a minute. The first words are also OpenAI's for a used-up account, but
+ * Alibaba answers that with a 403. A plan's limits of hours, a week or a month
+ * read almost the same ("week allocated quota exceeded") and must not match.
+ * https://www.alibabacloud.com/help/en/model-studio/error-code
+ */
+const ALIBABA_MINUTE_LIMIT_PATTERN = new RegExp([
+  'exceeded your current (?:quota|requests)',
+  'exceeded your request limit',
+  '(?<!\\w )allocated quota exceeded',
+  'concurrency allocated quota exceeded',
+  'requests rate limit exceeded',
+  'request rate increased too quickly',
+  'too many (?:concurrent )?requests',
+  'requests throttling triggered',
+].join('|'), 'i')
+
+/**
  * How providers say that a conversation does not fit the model, in words that
  * no other refusal uses. Each lane knows its own provider's; these cover what
  * those lists lacked, and the routers, which pass on what any provider said.
@@ -186,6 +204,30 @@ export function isTerminalProviderQuotaText(text: string): boolean {
   return TERMINAL_QUOTA_PATTERN.test(text)
 }
 
+/** Is this refusal a limit that a minute of waiting lifts, whatever its words say? */
+export function isMinuteLimitRefusal(provider: string, status: number, body: string): boolean {
+  return provider === 'alibaba' && status === 429 && ALIBABA_MINUTE_LIMIT_PATTERN.test(body)
+}
+
+export function isMinuteLimitError(error: unknown): boolean {
+  return error instanceof ProviderHttpError
+    && isMinuteLimitRefusal(error.provider, error.status, error.body)
+}
+
+/** What the user reads about such a limit: the provider's own words send them to their bill. */
+export function createMinuteLimitError(provider: string, body: string, headers?: Headers): ProviderHttpError {
+  let said: unknown
+  try {
+    said = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message
+  } catch {
+    // Not JSON: quoted as it is.
+  }
+  return new ProviderHttpError(provider, 429, body, headers,
+    `${provider} API error 429: this model's limit per minute is reached. That is usually over within a minute. ` +
+    'If it happens often, /compact makes each request smaller and /model shows the other models. ' +
+    `${provider} said: ${typeof said === 'string' ? said : body.slice(0, 300)}`)
+}
+
 /** Does this refusal say that the conversation is too long for the model? */
 export function saysConversationTooLong(text: string): boolean {
   return CONVERSATION_TOO_LONG_PATTERN.test(text)
@@ -298,7 +340,9 @@ export function throwRetryableProviderHttpError(
   body: string,
 ): void {
   if (!isRetryableProviderHttpStatus(response.status)) return
-  if (isTerminalProviderQuotaText(body)) return
+  const minuteLimit = isMinuteLimitRefusal(provider, response.status, body)
+  if (!minuteLimit && isTerminalProviderQuotaText(body)) return
   if ((parseRetryAfterMs(response.headers?.get('retry-after')) ?? 0) > LONG_PROVIDER_COOLDOWN_MS) return
+  if (minuteLimit) throw createMinuteLimitError(provider, body, response.headers)
   throw new ProviderHttpError(provider, response.status, body, response.headers)
 }

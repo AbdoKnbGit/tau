@@ -151,8 +151,10 @@ await terminalTests(import.meta.url, {
       await terminal.shows(/❯\sHEL\[AT\]XLO\[END\]Y\s/)
       await terminal.press('z', 300)
       await terminal.shows(/❯\sHzEL\[AT\]XLO\[END\]Y\s/)
-      const filled = seen(lab).filter(({ kind }) => kind === 'filled').map(({ value }) => [value.isFilled, value.text, value.cursor])
-      assert.deepEqual(filled, [[true, 'hel[AT]lo', 7], [true, 'hel[AT]xlo[END]', 15], [true, 'HEL[AT]XLO[END]Y', 1]])
+      const filled = () => seen(lab).filter(({ kind }) => kind === 'filled').map(({ value }) => [value.isFilled, value.text, value.cursor])
+      // The box shows a write before the mod has its answer.
+      await waitFor(() => filled().length === 3, 'the last write to be noted', 20_000, terminal.details)
+      assert.deepEqual(filled(), [[true, 'hel[AT]lo', 7], [true, 'hel[AT]xlo[END]', 15], [true, 'HEL[AT]XLO[END]Y', 1]])
     } finally {
       await lab.close()
     }

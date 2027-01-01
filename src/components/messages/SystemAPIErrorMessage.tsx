@@ -23,9 +23,11 @@ export function SystemAPIErrorMessage(t0) {
     error,
     retryInMs,
     maxRetries,
-    waitingForNetwork
+    waitingForNetwork,
+    waitingForLimit
   } = t1;
-  const hidden = true && retryAttempt < 4;
+  // The usual retries are over in seconds. The wait for a limit is not.
+  const hidden = retryAttempt < 4 && !waitingForLimit;
   const [countdownMs, setCountdownMs] = useState(0);
   const done = countdownMs >= retryInMs;
   let t2;
@@ -57,13 +59,14 @@ export function SystemAPIErrorMessage(t0) {
   let t6;
   let truncated;
   if ($[4] !== error || $[5] !== verbose) {
-    const formatted = formatAPIError(error);
+    // What the provider says about such a limit reads like an unpaid bill.
+    const formatted = waitingForLimit ? "This model's limit per minute is reached. Tau waits and asks again." : formatAPIError(error);
     truncated = !verbose && formatted.length > MAX_API_ERROR_CHARS;
     T2 = MessageResponse;
     T1 = Box;
     t6 = "column";
     T0 = Text;
-    t4 = "error";
+    t4 = waitingForLimit ? "warning" : "error";
     t5 = truncated ? formatted.slice(0, MAX_API_ERROR_CHARS) + "\u2026" : formatted;
     $[4] = error;
     $[5] = verbose;

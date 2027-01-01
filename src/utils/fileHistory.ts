@@ -9,6 +9,7 @@ import {
   readFile,
   stat,
   unlink,
+  utimes,
 } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
 import {
@@ -833,6 +834,9 @@ export async function checkOriginFileChanged(
   })
 }
 
+/** The coarsest clock a drive keeps its file times with (FAT). */
+const COARSEST_FILE_TIME_MS = 2_000
+
 /**
  * Shared stat/content comparison logic for sync and async change checks.
  * Returns true if the file has changed relative to the backup.
@@ -859,10 +863,13 @@ function compareStatsAndContent<T extends boolean | Promise<boolean>>(
     return true
   }
 
-  // This is an optimization that depends on the correct setting of the modified
-  // time. If the original file's modified time was before the backup time, then
-  // we can skip the file content comparison.
-  if (originalStats.mtimeMs < backupStats.mtimeMs) {
+  // A file nothing has touched since its backup was written need not be read.
+  // The modified time alone does not show that: a copy can carry the one of its
+  // source, and on Windows always does, so a restored file looked older than a
+  // later backup. Every write renews the change time.
+  const lastTouched = Math.max(originalStats.mtimeMs, originalStats.ctimeMs)
+  const backedUp = Math.min(backupStats.mtimeMs, backupStats.ctimeMs)
+  if (lastTouched + COARSEST_FILE_TIME_MS < backedUp) {
     return false
   }
 
@@ -1054,6 +1061,11 @@ async function restoreBackup(
     await mkdir(dirname(filePath), { recursive: true })
     await copyFile(backupPath, filePath)
   }
+
+  // The file changed now, also where a copy keeps the date of its source
+  // (Windows): build tools and the changed-file check go by this.
+  const now = new Date()
+  await utimes(filePath, now, now).catch(() => {})
 
   // Restore the file permissions
   await chmod(filePath, backupStats.mode)

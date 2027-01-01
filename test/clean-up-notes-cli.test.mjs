@@ -68,6 +68,8 @@ async function notesLab(propose = () => PROPOSED, env = {}) {
 /** Enter on `question`, and what shows then. One Enter more would answer the next question, or
  * get into what is typed next. */
 async function enter(terminal, question, pattern) {
+  // A slow machine draws a question in pieces.
+  await terminal.shows(new RegExp(question))
   await terminal.pressUntil(new RegExp(`^(?![^]*${question})`), '\r')
   await terminal.shows(pattern)
 }
@@ -138,7 +140,9 @@ const cases = {
       // From the menu, and before anything is asked.
       await terminal.submit('/memory')
       await terminal.pressUntil(/❯ \d\. Clean up old notes/, DOWN)
-      await terminal.pressUntil(/Look for changes/, '\r')
+      // Once: the row gets its tick before the notes are read, and a second Enter would answer the question.
+      await terminal.press('\r')
+      await terminal.shows(/Look for changes/)
       await terminal.press(ESCAPE, 600)
       await terminal.shows(/Nothing was changed\./)
       assert.equal(lab.questions.length, 0)

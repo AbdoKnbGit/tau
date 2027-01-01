@@ -8,6 +8,7 @@
  * read from the catalogue rather than assumed.
  */
 
+import { createMinuteLimitError, isMinuteLimitRefusal } from '../transport_error.js'
 import { OpenAIProvider } from './openai_provider.js'
 import type {
   ModelInfo,
@@ -35,6 +36,12 @@ export class AlibabaProvider extends OpenAIProvider {
       baseUrl: config.baseUrl ?? ALIBABA_DEFAULT_BASE_URL,
       extraHeaders: config.extraHeaders,
     })
+  }
+
+  protected override formatAPIError(status: number, body: string, headers?: Headers): Error {
+    return isMinuteLimitRefusal(this.name, status, body)
+      ? createMinuteLimitError(this.name, body, headers)
+      : super.formatAPIError(status, body, headers)
   }
 
   protected override finalizeChatCompletionsBody(

@@ -333,7 +333,8 @@ export function MessageSelector({
   const showPickList = !error && !messageToRestore && !preselectedMessage && hasMessagesToSelect;
   return <Box flexDirection="column" width="100%">
       <Divider color="suggestion" />
-      <Box flexDirection="column" marginX={1} gap={spaced ? 1 : 0}>
+      {/* Padding, not a margin: the layout measures text without a box's margin, which hid lines. */}
+      <Box flexDirection="column" paddingX={1} gap={spaced ? 1 : 0}>
         <Text bold color="suggestion">
           Rewind
         </Text>

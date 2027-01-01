@@ -4,6 +4,7 @@ import { mock } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import type { ProviderRetryBudget } from './providerRetryBudget.js'
 import { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError } from '@anthropic-ai/sdk'
+import { createMinuteLimitError, ProviderHttpError } from './transport_error.js'
 
 // Exercise the real retry controller, async-local scope, and error
 // classification without loading unrelated UI, analytics, or credentials.
@@ -30,6 +31,11 @@ mock.module(fileURLToPath(new URL('../../utils/model/providers.js', import.meta.
   getAPIProviderForStatsig: () => provider,
   isThirdPartyProvider: () => false,
 }))
+let fallbackSetUp = false
+mock.module(fileURLToPath(new URL('../../utils/fallback/state.js', import.meta.url)), () => ({
+  isFallbackEnabled: () => fallbackSetUp,
+  hasConfiguredFallbackTargets: () => fallbackSetUp,
+}))
 let unattendedRetry = false
 mock.module('bun:bundle', () => ({ feature: (name: string) => name === 'UNATTENDED_RETRY' && unattendedRetry }))
 mock.module('./errors.js', () => ({ REPEATED_529_ERROR_MESSAGE: 'overloaded' }))
@@ -46,7 +52,7 @@ mock.module('../../utils/fastMode.js', () => ({
 }))
 
 const { withRetry, CannotRetryError, noteProviderAnswered } = await import('./withRetry.js')
-const { getProviderRetryBudget, getProviderSetupWindow, ProviderSetupTimeoutError } = await import('./providerRetryBudget.js')
+const { getProviderRetryBudget, getProviderSetupWindow, ProviderSetupTimeoutError, setProviderRetryListener } = await import('./providerRetryBudget.js')
 const { markAntigravityRetryHandled } = await import('../../lanes/gemini/antigravity_retry.js')
 const previousUnattended = process.env.CLAUDE_CODE_UNATTENDED_RETRY
 
@@ -379,6 +385,159 @@ try {
         throw failure
       }, conversation)), error => error instanceof CannotRetryError)
       assert.equal(attempts, 3, failure.message)
+    }
+  })
+
+  // Alibaba's limit per minute comes in the words of a used-up account.
+  const minuteLimit = (headers?: Headers) => createMinuteLimitError('alibaba',
+    JSON.stringify({ error: { message: 'You exceeded your current quota, please check your plan and billing details.', code: 'insufficient_quota' } }), headers)
+  const onAlibaba = { ...options, model: 'qwen3.8-flash', querySource: 'repl_main_thread' as const, maxRetries: 10 }
+  const failing = async (failures: Error[], settings: object, seen: number[] = []) => {
+    const { value, notices } = await drive(withRetry(getClient, async () => {
+      const failure = failures[seen.length]
+      seen.push(seen.length)
+      if (seen.length > 30) throw new Error('kept retrying')
+      if (failure) throw failure
+      return 'answer'
+    }, { ...onAlibaba, ...settings }))
+    return { value, notices, attempts: seen.length }
+  }
+  const about = (ms: number, from: number) => ms >= from && ms <= from * 1.25
+
+  await test('a limit per minute is waited out, with a notice from the first wait on', async () => {
+    const { value, notices, attempts } = await failing(Array(5).fill(minuteLimit()), {})
+    assert.equal(value, 'answer')
+    assert.equal(attempts, 6)
+    assert.ok([2_000, 4_000, 8_000, 16_000, 32_000].every((from, i) => about(sleeps[i]!, from)) && sleeps.length === 5, `${sleeps}`)
+    assert.deepEqual(notices, Array(5).fill({ waitingForLimit: true }))
+  })
+
+  await test('a limit per minute that stays ends the request after a little over a minute', async () => {
+    const seen: number[] = [], last = minuteLimit()
+    await assert.rejects(failing(Array(40).fill(last), {}, seen), error => error instanceof CannotRetryError && error.originalError === last)
+    assert.equal(seen.length, 6)
+    const waited = sleeps.reduce((sum, ms) => sum + ms, 0)
+    assert.ok(waited >= 62_000 && waited <= 77_500, `${waited}`)
+  })
+
+  await test('other failures in between neither shorten that wait nor make it endless', async () => {
+    const busy = () => new ProviderHttpError('alibaba', 503, 'busy')
+    const { attempts } = await failing([busy(), busy(), ...Array(5).fill(minuteLimit())], {})
+    assert.equal(attempts, 8)
+    assert.ok(about(sleeps[2]!, 2_000) && about(sleeps[6]!, 32_000), `${sleeps}`)
+    const seen: number[] = []
+    await assert.rejects(failing(Array.from({ length: 40 }, (_, i) => i % 2 ? minuteLimit() : busy()), {}, seen), error => error instanceof CannotRetryError)
+    assert.ok(seen.length <= 11, `${seen.length} requests`)
+  })
+
+  await test('a Retry-After of the provider counts for a limit per minute, a long one ends it', async () => {
+    await failing([minuteLimit(new Headers({ 'retry-after': '7' }))], {})
+    assert.deepEqual(sleeps, [7_000])
+    const seen: number[] = []
+    await assert.rejects(failing([minuteLimit(new Headers({ 'retry-after': '3600' }))], {}, seen), error => error instanceof CannotRetryError)
+    assert.equal(seen.length, 1)
+  })
+
+  await test('the user\'s own number of retries counts for a limit per minute too', async () => {
+    const seen: number[] = []
+    await assert.rejects(failing(Array(9).fill(minuteLimit()), { maxRetries: 1 }, seen), error => error instanceof CannotRetryError)
+    assert.equal(seen.length, 2)
+    assert.equal(sleeps.length, 1)
+  })
+
+  await test('helpers, and a chat with another model set up to take over, do not wait for it', async () => {
+    const attemptsOf = async (querySource: unknown) => {
+      const seen: number[] = []
+      await failing([minuteLimit(), minuteLimit()], { querySource }, seen).catch(error => assert.ok(error instanceof CannotRetryError))
+      return seen.length
+    }
+    for (const helper of ['generate_session_title', 'prompt_suggestion', 'away_summary']) assert.equal(await attemptsOf(helper), 1, helper)
+    for (const waiting of ['repl_main_thread', 'sdk', 'agent:custom', 'compact', undefined]) assert.equal(await attemptsOf(waiting), 3, `${waiting}`)
+    fallbackSetUp = true
+    try {
+      assert.equal(await attemptsOf('repl_main_thread'), 1, 'the other model takes over')
+      assert.equal(await attemptsOf('repl_main_thread:outputStyle:custom'), 1, 'the other model takes over')
+      for (const noFallback of ['sdk', 'agent:custom', 'compact']) assert.equal(await attemptsOf(noFallback), 3, noFallback)
+    } finally {
+      fallbackSetUp = false
+    }
+  })
+
+  await test('the same words from another provider still end the request at once', async () => {
+    for (const other of ['openai', 'deepseek', 'openrouter', 'mistral']) {
+      const seen: number[] = []
+      await assert.rejects(failing([new ProviderHttpError(other, 429, minuteLimit().body)], {}, seen), error => error instanceof CannotRetryError)
+      assert.equal(seen.length, 1, other)
+    }
+    assert.deepEqual(sleeps, [])
+  })
+
+  // A lane connects only when its stream is read, outside the retry loop.
+  await test('a refusal met on reading counts as the first attempt, and the count goes on from there', async () => {
+    const refusedOnRead = (times: number) => ({ refusedOnRead: { error: minuteLimit(), times } })
+    for (const [times, from] of [[1, 2_000], [2, 4_000], [5, 32_000]] as const) {
+      sleeps.length = 0
+      const { value, notices, attempts } = await failing([], refusedOnRead(times))
+      assert.deepEqual([value, attempts, notices.length], ['answer', 1, 1])
+      assert.ok(sleeps.length === 1 && about(sleeps[0]!, from), `${times}: ${sleeps}`)
+    }
+    sleeps.length = 0
+    const atOnce = async (times: number, settings: object) => {
+      const seen: number[] = []
+      await assert.rejects(failing([], { ...refusedOnRead(times), ...settings }, seen), error => error instanceof CannotRetryError)
+      assert.deepEqual([seen, sleeps], [[], []], 'no request and no wait')
+    }
+    await atOnce(6, {})
+    await atOnce(2, { maxRetries: 1 })
+    await atOnce(1, { maxRetries: 0 })
+    await atOnce(1, { querySource: 'generate_session_title' })
+    fallbackSetUp = true
+    try {
+      await atOnce(1, {})
+    } finally {
+      fallbackSetUp = false
+    }
+  })
+
+  // The loop around it in claude.ts asks again whenever withRetry returns a stream.
+  await test('a provider that refuses every stream ends the request, whoever asks and whatever it says', async () => {
+    const inOtherWords = createMinuteLimitError('alibaba', JSON.stringify({ error: { message: 'Requests rate limit exceeded, please try again later.' } }))
+    for (const error of [minuteLimit(), inOtherWords]) {
+      for (const querySource of ['repl_main_thread', 'sdk', 'compact', 'generate_session_title', undefined]) {
+        for (const withFallback of [false, true]) {
+          for (const maxRetries of [0, 1, 2, 10]) {
+            fallbackSetUp = withFallback
+            try {
+              let sent = 1
+              for (;;) {
+                const settings = { ...onAlibaba, querySource: querySource as typeof onAlibaba.querySource, maxRetries, refusedOnRead: { error, times: sent } }
+                const reason = await drive(withRetry(getClient, async () => 'a stream', settings)).then(() => undefined, reason => reason)
+                if (reason) {
+                  assert.ok(reason instanceof CannotRetryError && reason.originalError === error, `${reason}`)
+                  break
+                }
+                if (++sent > 20) throw new Error('never ends')
+              }
+              assert.ok(sent <= Math.min(5, maxRetries) + 1, `${querySource}, ${maxRetries} retries: ${sent} requests`)
+            } finally {
+              fallbackSetUp = false
+            }
+          }
+        }
+      }
+    }
+  })
+
+  await test('print mode hears of the wait once, through its listener', async () => {
+    const heard: unknown[] = []
+    setProviderRetryListener(notice => heard.push(notice))
+    try {
+      const { notices } = await failing([minuteLimit(), minuteLimit()], { querySource: 'sdk' })
+      assert.deepEqual(notices, [])
+      assert.deepEqual(heard, sleeps.map((delayMs, i) => ({ status: 429, attempt: i + 1, maxRetries: 5, delayMs })))
+      assert.equal(heard.length, 2)
+    } finally {
+      setProviderRetryListener(undefined as never)
     }
   })
 

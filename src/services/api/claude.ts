@@ -295,6 +295,7 @@ import {
   checkResponseForCacheBreak,
   recordPromptState,
 } from './promptCacheBreakDetection.js'
+import { isMinuteLimitError } from './transport_error.js'
 import {
   CannotRetryError,
   FallbackTriggeredError,
@@ -2613,6 +2614,11 @@ async function* queryModel(
       yield m
     } else {
       queryCheckpoint('query_client_creation_start')
+      // Runs once, except for a provider's limit per minute: a lane hands over
+      // its stream before it connects, so that refusal shows up on reading.
+      // withRetry then waits, and the same request goes out again, streamed.
+      let refusedOnRead: { error: unknown; times: number } | undefined
+      for (;;) {
       const generator = withRetry(
         () =>
           getAnthropicClient({
@@ -2691,6 +2697,7 @@ async function* queryModel(
           ...(isFastModeEnabled() ? { fastMode: isFastMode } : false),
           signal,
           querySource: options.querySource,
+          refusedOnRead,
         },
       )
 
@@ -3512,6 +3519,13 @@ async function* queryModel(
         }
       }
 
+      if (isMinuteLimitError(streamingError) && !receivedProviderEventThisAttempt) {
+        refusedOnRead = { error: streamingError, times: (refusedOnRead?.times ?? 0) + 1 }
+        releaseStreamResources()
+        stopSessionActivity('api_call')
+        continue
+      }
+
       // When the flag is enabled, skip the non-streaming fallback and let the
       // error propagate to withRetry. The mid-stream fallback causes double tool
       // execution when streaming tool execution is active: the partial stream
@@ -3685,6 +3699,8 @@ async function* queryModel(
       clearStreamIdleTimers()
       signal.removeEventListener('abort', endOnEscape)
     }
+      break
+      }
     }
   } catch (errorFromRetry) {
     // FallbackTriggeredError must propagate to query.ts, which performs the

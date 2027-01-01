@@ -63,9 +63,10 @@ export function setProviderRetryListener(
   retryListener = listener
 }
 
-/** A provider request is about to be sent again after this wait. */
-export function reportProviderRetry(notice: ProviderRetryNotice): void {
+/** A provider request is about to be sent again after this wait. Says whether anyone listens. */
+export function reportProviderRetry(notice: ProviderRetryNotice): boolean {
   retryListener?.(notice)
+  return retryListener !== undefined
 }
 
 /** Standalone native calls get their own allowance; outer retries reuse it. */

@@ -36,6 +36,10 @@ import {
   isFastModeEnabled,
   triggerFastModeCooldown,
 } from '../../utils/fastMode.js'
+import {
+  hasConfiguredFallbackTargets,
+  isFallbackEnabled,
+} from '../../utils/fallback/state.js'
 import { isNonCustomOpusModel } from '../../utils/model/model.js'
 import { disableKeepAlive } from '../../utils/proxy.js'
 import {
@@ -45,6 +49,7 @@ import {
   getProviderHttpStatus,
   hasLongProviderCooldown,
   isConnectFailure,
+  isMinuteLimitError,
   isRetryableNetworkError,
   isRetryableProviderError,
   isRetryableProviderHttpStatus,
@@ -164,6 +169,34 @@ function getNetworkWaitDelay(waitAttempt: number): number {
   )
 }
 
+// A provider's limit per minute: 2, 4, 8, 16 and 32 seconds, together a little
+// more than the minute it can take, and quick at first for a limit per second.
+const MINUTE_LIMIT_RETRIES = 5
+const MINUTE_LIMIT_FIRST_DELAY_MS = 2_000
+
+/**
+ * Only requests someone is waiting on sit out such a limit. A helper's would
+ * take from the same minute, and a chat that has another model to go on with
+ * (/fallback) is quicker off with that.
+ */
+function waitsOutMinuteLimit(
+  error: unknown,
+  querySource: QuerySource | undefined,
+): boolean {
+  if (!isMinuteLimitError(error) || !shouldRetry529(querySource)) return false
+  return !(
+    querySource?.startsWith('repl_main_thread') &&
+    isFallbackEnabled() &&
+    hasConfiguredFallbackTargets()
+  )
+}
+
+function getMinuteLimitDelay(waitAttempt: number): number {
+  const delayMs = MINUTE_LIMIT_FIRST_DELAY_MS * Math.pow(2, waitAttempt - 1)
+  // Agents that hit the limit together must not come back together.
+  return delayMs + Math.random() * 0.25 * delayMs
+}
+
 /**
  * Third-party providers (OpenAI, Gemini, Groq, etc.) throw plain Error
  * objects from fetch, not APIError. Check for retryable HTTP status codes
@@ -242,6 +275,13 @@ interface RetryOptions {
    * regardless of which request mode hit the overload.
    */
   initialConsecutive529Errors?: number
+  /**
+   * This request was already refused outside this loop, while its stream was
+   * read: so many times in a row, the last time with this error. The attempts
+   * go on from there. Counted anew, a provider that refuses every stream would
+   * be asked without end.
+   */
+  refusedOnRead?: { error: unknown; times: number }
 }
 
 export class CannotRetryError extends Error {
@@ -294,7 +334,11 @@ export async function* withRetry<T>(
   let persistentAttempt = 0
   // Retries spent waiting for the network, past the usual ones.
   let networkWaitAttempt = 0
-  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+  let refusedOnRead = options.refusedOnRead
+  const firstAttempt = refusedOnRead?.times ?? 1
+  // Retries spent on a provider's limit per minute.
+  let minuteLimitAttempt = firstAttempt - 1
+  for (let attempt = firstAttempt; attempt <= maxRetries + 1; attempt++) {
     if (options.signal?.aborted) {
       throw new APIUserAbortError()
     }
@@ -306,6 +350,12 @@ export async function* withRetry<T>(
       : false
 
     try {
+      if (refusedOnRead) {
+        const { error } = refusedOnRead
+        refusedOnRead = undefined
+        throw error
+      }
+
       // Check for mock rate limits (used by /mock-limits command for Ant employees)
       if (process.env.USER_TYPE === 'ant') {
         const mockError = checkMockRateLimitError(
@@ -504,9 +554,11 @@ export async function* withRetry<T>(
       // Only Anthropic's own limits are waited out in full. On any other provider
       // an account limit, or a cooldown of more than a few minutes, cannot be
       // outlasted here, whichever client raised it.
+      const minuteLimit = waitsOutMinuteLimit(error, options.querySource)
       if (
         (!(error instanceof APIError) || isThirdPartyProvider(getAPIProvider())) &&
-        (isTerminalProviderQuotaError(error) || hasLongProviderCooldown(error))
+        ((isTerminalProviderQuotaError(error) && !minuteLimit) ||
+          hasLongProviderCooldown(error))
       ) {
         throw new CannotRetryError(error, retryContext)
       }
@@ -529,7 +581,11 @@ export async function* withRetry<T>(
       // cap, free-tier Gemini (5 RPM) causes 7+ minute retry waterfalls.
       const persistent =
         isPersistentRetryEnabled() && isTransientCapacityError(error)
-      const thirdPartyMaxRetries = isThirdParty429(error) ? 2 : maxRetries
+      const thirdPartyMaxRetries = minuteLimit
+        ? Math.min(MINUTE_LIMIT_RETRIES, maxRetries)
+        : isThirdParty429(error)
+          ? 2
+          : maxRetries
       const connectFailure = isConnectFailure(error)
       if (networkWaitAttempt > 0 && !connectFailure) {
         // The connection is back and answered with another failure. That one
@@ -544,7 +600,10 @@ export async function* withRetry<T>(
         !persistent &&
         connectFailure &&
         waitsForNetwork(options.querySource)
-      if (attempt > thirdPartyMaxRetries && !persistent && !waitingForNetwork) {
+      const retriesSpent = minuteLimit
+        ? ++minuteLimitAttempt > thirdPartyMaxRetries || attempt > maxRetries
+        : attempt > thirdPartyMaxRetries
+      if (retriesSpent && !persistent && !waitingForNetwork) {
         throw new CannotRetryError(error, retryContext)
       }
 
@@ -554,7 +613,8 @@ export async function* withRetry<T>(
       // Third-party providers throw plain Error with HTTP status in the
       // message (e.g. "openai API error 429: ..."). Treat 429/5xx from
       // third-party providers as retryable.
-      const isThirdPartyRetryable = isThirdPartyRetryableError(error)
+      const isThirdPartyRetryable =
+        minuteLimit || isThirdPartyRetryableError(error)
       // Legacy/raw-fetch providers (notably Command Code, plus native-lane
       // opt-outs) surface Node's TypeError("fetch failed") instead of an SDK
       // APIConnectionError. Treat the same transient codes/messages as a
@@ -662,6 +722,8 @@ export async function* withRetry<T>(
       } else if (waitingForNetwork) {
         networkWaitAttempt++
         delayMs = getNetworkWaitDelay(networkWaitAttempt)
+      } else if (minuteLimit && !retryAfter) {
+        delayMs = getMinuteLimitDelay(minuteLimitAttempt)
       } else {
         delayMs = getRetryDelay(attempt, retryAfter)
       }
@@ -673,7 +735,9 @@ export async function* withRetry<T>(
         ? persistentAttempt
         : waitingForNetwork
           ? thirdPartyMaxRetries + networkWaitAttempt
-          : attempt
+          : minuteLimit
+            ? minuteLimitAttempt
+            : attempt
       logEvent('tengu_api_retry', {
         attempt: reportedAttempt,
         delayMs: delayMs,
@@ -720,12 +784,19 @@ export async function* withRetry<T>(
         } else if (shouldRetry529(options.querySource)) {
           // Only a source someone is waiting on: a background helper's retry
           // says nothing about the answer they asked for.
-          reportProviderRetry({
+          const heard = reportProviderRetry({
             status: getThirdPartyErrorStatus(error),
             attempt: reportedAttempt,
             maxRetries: thirdPartyMaxRetries,
             delayMs,
           })
+          // A minute without a word looks like a program that hangs.
+          if (minuteLimit && !heard) {
+            yield {
+              ...createSystemAPIErrorMessage(error as APIError, delayMs, reportedAttempt, thirdPartyMaxRetries),
+              waitingForLimit: true,
+            }
+          }
         }
         await sleep(delayMs, options.signal, { abortError })
         // Waiting has no last attempt: the loop's next step is this same one.

@@ -7,6 +7,7 @@ import {
   getBoundedProviderRetryAfterMs,
   getProviderHttpStatus,
   isConnectFailure,
+  isMinuteLimitError,
   isRetryableProviderError,
   isRetryableProviderHttpStatus,
   isTerminalProviderQuotaError,
@@ -110,5 +111,55 @@ for (const failure of [
 ]) {
   assert.equal(isConnectFailure(failure), false, String(failure))
 }
+
+// Alibaba's refusals, as its documentation lists them. A limit per minute comes
+// in the words of a used-up account; a plan's longer limits read almost the same.
+const alibabaBody = (message: string, code = 'insufficient_quota') =>
+  JSON.stringify({ error: { message, type: code, param: null, code }, request_id: 'r-1' })
+const refusal = (provider: string, body: string, status = 429, headers: Record<string, string> = {}): unknown => {
+  try {
+    throwRetryableProviderHttpError(provider, new Response(body, { status, headers }), body)
+  } catch (error) {
+    return error
+  }
+}
+const USED_UP = 'You exceeded your current quota, please check your plan and billing details. For details, see: https://www.alibabacloud.com/help/en/model-studio/error-code#token-limit'
+for (const words of [
+  USED_UP,
+  'Allocated quota exceeded, please increase your quota limit.',
+  'You exceeded your current requests list.',
+  'You have exceeded your request limit.',
+  'Requests rate limit exceeded, please try again later.',
+  'Request rate increased too quickly. To ensure system stability, please adjust your client logic to scale requests more smoothly over time.',
+  'Too many requests. Batch requests are being throttled due to system capacity limits. Please try again later.',
+  'Too many concurrent requests.',
+  'concurrency allocated quota exceeded',
+  'Requests throttling triggered.',
+]) {
+  const error = refusal('alibaba', alibabaBody(words)) as ProviderHttpError
+  assert(isMinuteLimitError(error), words)
+  assert(error.message.startsWith('alibaba API error 429: '), error.message)
+  assert(error.message.includes('limit per minute') && error.message.includes(words), error.message)
+  assert.equal(isMinuteLimitError(new ProviderHttpError('alibaba', 403, alibabaBody(words))), false, `403: ${words}`)
+  assert.equal(isMinuteLimitError(new ProviderHttpError('openai', 429, alibabaBody(words))), false, `openai: ${words}`)
+}
+for (const words of [
+  'Free allocated quota exceeded.',
+  'hour allocated quota exceeded',
+  'week allocated quota exceeded',
+  'month allocated quota exceeded',
+  'usage allocated quota exceeded. please try again later.',
+  'Your token-plan quota has been exhausted.',
+]) {
+  assert.equal(isMinuteLimitError(new ProviderHttpError('alibaba', 429, alibabaBody(words))), false, words)
+}
+// Reported at once, as before: what a minute does not lift, and the same words from anyone else.
+assert.equal(refusal('alibaba', alibabaBody('week allocated quota exceeded')), undefined)
+assert.equal(refusal('alibaba', alibabaBody('Free allocated quota exceeded.')), undefined)
+assert.equal(refusal('alibaba', alibabaBody(USED_UP), 429, { 'retry-after': '3600' }), undefined)
+assert.equal(refusal('alibaba', alibabaBody(USED_UP), 403), undefined)
+assert.equal(refusal('openai', alibabaBody(USED_UP)), undefined)
+// A refusal that is no JSON is quoted as it is.
+assert(String((refusal('alibaba', 'Too many requests') as Error).message).endsWith('alibaba said: Too many requests'))
 
 console.log('Provider transport error tests passed')

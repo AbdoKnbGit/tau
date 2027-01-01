@@ -1,5 +1,5 @@
 // The sealed CLI of cli-lab.mjs on a provider other than Anthropic. A stand-in on this machine
-// answers the chat format most providers speak (as DeepSeek) and OpenAI's Responses (a ChatGPT
+// answers the chat format most providers speak (as DeepSeek or Alibaba) and OpenAI's Responses (a ChatGPT
 // login: over a WebSocket, or HTTP). A test writes each answer piece by piece and sees when Tau
 // ends a request.
 import { mkdtempSync } from 'node:fs'
@@ -11,8 +11,8 @@ import { WebSocketServer } from 'ws'
 import { openLab, waitFor, write } from './cli-lab.mjs'
 import { stopProcessTree } from './stop-process-tree.mjs'
 
-export const MODELS = { deepseek: 'deepseek-chat', openai: 'gpt-5.6-luna' }
-const SHOWN = { deepseek: /DeepSeek ?\/ ?deepseek-chat/, openai: /GPT-5\.6|gpt-5\.6-luna/ }
+export const MODELS = { deepseek: 'deepseek-chat', alibaba: 'qwen3.8-flash', openai: 'gpt-5.6-luna' }
+const SHOWN = { deepseek: /DeepSeek ?\/ ?deepseek-chat/, alibaba: /qwen3\.8-flash/i, openai: /GPT-5\.6|gpt-5\.6-luna/ }
 
 /** Writes one answer in the chat format, a piece at a time. `cut` breaks the connection. */
 function chatWriter(response, model) {
@@ -205,6 +205,7 @@ export async function openProviderLab(name, provider, { answer, settings = {}, s
     version: 1,
     keys: {
       deepseek: 'provider-lab-fixture-key',
+      ...(provider === 'alibaba' && { alibaba: 'provider-lab-fixture-key' }),
       openai_oauth: JSON.stringify({ accessToken: 'fixture-access', sessionToken: 'fixture-session', refreshToken: 'fixture-refresh', expiresAt: 4102444800000 }),
     },
     metadata: {},
@@ -216,6 +217,7 @@ export async function openProviderLab(name, provider, { answer, settings = {}, s
     env: {
       HOME: home, USERPROFILE: home, APPDATA: join(home, 'appdata'), LOCALAPPDATA: join(home, 'localappdata'),
       ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: `${address}/anthropic`, DEEPSEEK_BASE_URL: `${address}/deepseek`,
+      DASHSCOPE_BASE_URL: `${address}/alibaba`,
       OPENAI_BASE_URL: `${address}/openai`, OPENAI_CHATGPT_ACCOUNT_ID: 'fixture-account',
       ...env,
     },

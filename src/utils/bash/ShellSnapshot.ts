@@ -1,6 +1,5 @@
-import { execFile } from 'child_process'
-import { execa } from 'execa'
-import { mkdir, stat } from 'fs/promises'
+import { spawn } from 'child_process'
+import { mkdir, rm, stat } from 'fs/promises'
 import * as os from 'os'
 import { join } from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
@@ -16,13 +15,107 @@ import { pathExists } from '../file.js'
 import { getFsImplementation } from '../fsOperations.js'
 import { logError } from '../log.js'
 import { getPlatform } from '../platform.js'
+import { killProcessTree } from '../processTree.js'
 import { ripgrepCommand } from '../ripgrep.js'
 import { VCS_METADATA_DIRS } from '../searchGlobs.js'
+import { shellCommandTransport } from '../shell/longCommand.js'
 import { subprocessEnv } from '../subprocessEnv.js'
 import { quote } from './shellQuote.js'
 
-const LITERAL_BACKSLASH = '\\'
 const SNAPSHOT_CREATION_TIMEOUT = 10000 // 10 seconds
+/** Beside the snapshot while it is made, then removed. */
+const FUNCTIONS_SUFFIX = '.functions'
+/** How long a stopped shell may take to end before Tau goes on without it:
+ * most of the 2 seconds that Tau gives its cleanups when it closes. */
+const STOP_GRACE_MS = 1500
+/** How long the output of an ended shell may take to close. */
+const OUTPUT_GRACE_MS = 250
+const MAX_SHELL_OUTPUT = 1024 * 1024 // 1MB
+
+type ShellRun = {
+  /** What went wrong; undefined when the shell ended with code 0. */
+  failure?: string
+  code: number | null
+  signal: NodeJS.Signals | null
+  stdout: string
+  stderr: string
+}
+
+/**
+ * Runs the shell until it ends or `stop` is aborted, which ends its whole
+ * process tree: on Windows the program started here is only Git Bash's
+ * launcher, and the shell that does the work is its child. Ending the launcher
+ * alone, as a plain time limit does, leaves that shell running by itself.
+ * Always resolves, whatever becomes of the shell; a stop gives its reason.
+ */
+function runShell(
+  shellPath: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  stop: AbortSignal,
+): Promise<ShellRun> {
+  return new Promise(resolve => {
+    const output = { stdout: '', stderr: '' }
+    if (stop.aborted) {
+      resolve({ failure: stop.reason, code: null, signal: null, ...output })
+      return
+    }
+
+    const child = spawn(shellPath, args, {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    child.on('error', error => finish(error.message))
+    for (const name of ['stdout', 'stderr'] as const) {
+      // There is no stream when the system has no file handle left.
+      child[name]?.setEncoding('utf8')
+      child[name]?.on('data', (text: string) => {
+        if (output[name].length < MAX_SHELL_OUTPUT) output[name] += text
+      })
+      child[name]?.on('error', () => {})
+    }
+
+    let grace: ReturnType<typeof setTimeout> | undefined
+    const finish = (failure?: string) => {
+      clearTimeout(grace)
+      stop.removeEventListener('abort', onStop)
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      resolve({
+        failure,
+        code: child.exitCode,
+        signal: child.signalCode,
+        ...output,
+      })
+    }
+    const finishAsEnded = () => {
+      if (stop.aborted) return finish(stop.reason)
+      if (child.exitCode === 0) return finish()
+      finish(`the shell ended with ${child.signalCode ?? `code ${child.exitCode}`}`)
+    }
+    const onStop = () => {
+      const ended = child.exitCode !== null || child.signalCode !== null
+      if (child.pid !== undefined && !ended) killProcessTree(child.pid)
+      clearTimeout(grace)
+      grace = setTimeout(() => {
+        // Not on Windows: there the shell is found through its launcher, also
+        // when a busy computer starts to look for it only after this time.
+        if (process.platform !== 'win32') child.kill('SIGKILL')
+        finish(stop.reason)
+      }, STOP_GRACE_MS)
+    }
+
+    stop.addEventListener('abort', onStop, { once: true })
+    child.once('close', finishAsEnded)
+    // A program that the startup files left running can hold the output open,
+    // so the end of the shell counts, not the end of its output.
+    child.once('exit', () => {
+      if (stop.aborted) return finishAsEnded()
+      grace = setTimeout(finishAsEnded, OUTPUT_GRACE_MS)
+    })
+  })
+}
 
 /**
  * Creates a shell function that invokes `binaryPath` with a specific argv[0].
@@ -202,6 +295,10 @@ function getUserSnapshotContent(configFile: string): string {
       done
     `
   } else {
+    // No process for each function, neither here nor in the saved file: a
+    // process costs 50 to 100 ms on Windows, Git Bash's login shell alone has
+    // 86 functions, and every command reads the saved file again. Each function
+    // gets its own eval, so that one the shell cannot read spoils no other.
     content += `
       echo "# Functions" >> "$SNAPSHOT_FILE"
 
@@ -210,12 +307,22 @@ function getUserSnapshotContent(configFile: string): string {
 
       # Now get user function names - filter completion functions (single underscore prefix)
       # but keep double-underscore helpers (e.g. __zsh_like_cd from mise, __pyenv_init)
-      declare -F | cut -d' ' -f3 | grep -vE '^_[^_]' | while read func; do
-        # Encode the function to base64, preserving all special characters
-        encoded_func=$(declare -f "$func" | base64 )
-        # Write the function definition to the snapshot
-        echo "eval ${LITERAL_BACKSLASH}"${LITERAL_BACKSLASH}$(echo '$encoded_func' | base64 -d)${LITERAL_BACKSLASH}" > /dev/null 2>&1" >> "$SNAPSHOT_FILE"
-      done
+      declare -F | {
+        while IFS= read -r func; do
+          func=\${func##* }
+          case "$func" in _[!_]*) continue ;; esac
+          declare -f -- "$func"
+          printf '\\0'
+        done >| "$SNAPSHOT_FILE${FUNCTIONS_SUFFIX}"
+        # Quoted as plain ASCII, so the locale of the shell that reads it does not
+        # matter. Exported: bash 3.2, which macOS has, ignores LC_ALL=C in front of
+        # its own printf, and a plain assignment would end this shell where a start
+        # file made LC_ALL readonly.
+        export LC_ALL=C 2> /dev/null || true
+        while IFS= read -r -d '' func; do
+          printf 'eval %q > /dev/null 2>&1\\n' "$func"
+        done < "$SNAPSHOT_FILE${FUNCTIONS_SUFFIX}" >> "$SNAPSHOT_FILE"
+      }
     `
   }
 
@@ -229,7 +336,8 @@ function getUserSnapshotContent(configFile: string): string {
     content += `
       echo "# Shell Options" >> "$SNAPSHOT_FILE"
       shopt -p | head -n 1000 >> "$SNAPSHOT_FILE"
-      set -o | grep "on" | awk '{print "set -o " $1}' | head -n 1000 >> "$SNAPSHOT_FILE"
+      # Not onecmd: with SHELLOPTS exported, scripts would end after their first command
+      set -o | grep "on" | awk '$1 != "onecmd" {print "set -o " $1}' | head -n 1000 >> "$SNAPSHOT_FILE"
       echo "shopt -s expand_aliases" >> "$SNAPSHOT_FILE"
     `
   }
@@ -240,8 +348,10 @@ function getUserSnapshotContent(configFile: string): string {
       # Filter out winpty aliases on Windows to avoid "stdin is not a tty" errors
       # Git Bash automatically creates aliases like "alias node='winpty node.exe'" for
       # programs that need Win32 Console in mintty, but winpty fails when there's no TTY
+      # Its own ls alias goes too: it marks names (script.sh*, folder/), which breaks
+      # commands that read the list. An ls alias of the user's stays.
       if [[ "$OSTYPE" == "msys" ]] || [[ "$OSTYPE" == "cygwin" ]]; then
-        alias | grep -v "='winpty " | sed 's/^alias //g' | sed 's/^/alias -- /' | head -n 1000 >> "$SNAPSHOT_FILE"
+        alias | grep -v -e "='winpty " -e "^alias ls='ls -F --color=auto --show-control-chars'$" | sed 's/^alias //g' | sed 's/^/alias -- /' | head -n 1000 >> "$SNAPSHOT_FILE"
       else
         alias | sed 's/^alias //g' | sed 's/^/alias -- /' | head -n 1000 >> "$SNAPSHOT_FILE"
       fi
@@ -254,36 +364,42 @@ function getUserSnapshotContent(configFile: string): string {
  * Generates Tau specific snapshot content
  * This content is always included regardless of user configuration
  */
-async function getClaudeCodeSnapshotContent(shellPath: string): Promise<string> {
+async function getClaudeCodeSnapshotContent(
+  shellPath: string,
+  stop: AbortSignal,
+): Promise<string> {
   // Get the appropriate PATH based on platform
-  let pathValue = process.env.PATH
+  let pathValue: string | undefined = process.env.PATH || ''
   if (getPlatform() === 'windows') {
     // On Windows with Git Bash, read the MSYS PATH through bash itself.
     // Do not use shell:true here: that goes through cmd.exe and can trigger
     // Command Processor AutoRun hooks such as Clink before Tau even starts a
     // user command.
-    const cygwinResult = await execa(shellPath, ['-c', 'printf %s "$PATH"'], {
-      reject: false,
-      stderr: 'ignore',
-    })
-    if (cygwinResult.exitCode === 0 && cygwinResult.stdout) {
-      pathValue = cygwinResult.stdout.trim()
-    }
-    // Fall back to process.env.PATH if we can't get Cygwin PATH
+    const cygwinResult = await runShell(
+      shellPath,
+      ['-c', 'printf "%s\\n" "$PATH"'],
+      process.env,
+      stop,
+    )
+    // Without a complete answer, which ends with its newline, the shell keeps
+    // the PATH it starts with. Windows' own PATH is no replacement: bash finds
+    // no program through it.
+    const complete = !cygwinResult.failure && cygwinResult.stdout.endsWith('\n')
+    pathValue = (complete && cygwinResult.stdout.trim()) || undefined
   }
 
   const rgIntegration = createRipgrepShellIntegration()
 
   let content = ''
 
-  // Check if rg is available, if not create an alias/function to bundled ripgrep
-  // We use a subshell to unalias rg before checking, so that user aliases like
-  // `alias rg='rg --smart-case'` don't shadow the real binary check. The subshell
-  // ensures we don't modify the user's aliases in the parent shell.
+  // Check if rg is available, if not create an alias/function to bundled ripgrep.
+  // hash and typeset look past aliases, so that user aliases like
+  // `alias rg='rg --smart-case'` don't shadow the real binary check, and they
+  // start no process: every command runs this check.
   content += `
       # Check for rg availability
       echo "# Check for rg availability" >> "$SNAPSHOT_FILE"
-      echo "if ! (unalias rg 2>/dev/null; command -v rg) >/dev/null 2>&1; then" >> "$SNAPSHOT_FILE"
+      echo "if ! hash rg 2>/dev/null && ! typeset -f rg >/dev/null 2>&1; then" >> "$SNAPSHOT_FILE"
   `
 
   if (rgIntegration.type === 'function') {
@@ -321,11 +437,13 @@ FIND_GREP_FUNC_END
   }
 
   // Add PATH to the file
-  content += `
+  if (pathValue !== undefined) {
+    content += `
 
       # Add PATH to the file
-      echo "export PATH=${quote([pathValue || ''])}" >> "$SNAPSHOT_FILE"
+      echo "export PATH=${quote([pathValue])}" >> "$SNAPSHOT_FILE"
   `
+  }
 
   return content
 }
@@ -337,6 +455,7 @@ async function getSnapshotScript(
   shellPath: string,
   snapshotFilePath: string,
   configFileExists: boolean,
+  stop: AbortSignal,
 ): Promise<string> {
   const configFile = getConfigFile(shellPath)
   const isZsh = configFile.endsWith('.zshrc')
@@ -348,7 +467,7 @@ async function getSnapshotScript(
       ? // we need to manually force alias expansion in bash - normally `getUserSnapshotContent` takes care of this
         'echo "shopt -s expand_aliases" >> "$SNAPSHOT_FILE"'
       : ''
-  const claudeCodeContent = await getClaudeCodeSnapshotContent(shellPath)
+  const claudeCodeContent = await getClaudeCodeSnapshotContent(shellPath, stop)
 
   const script = `SNAPSHOT_FILE=${quote([snapshotFilePath])}
       ${configFileExists ? `source "${configFile}" < /dev/null >/dev/null 2>&1 || true` : '# No user config file to source'}
@@ -404,6 +523,45 @@ async function getSnapshotScript(
 export const createAndSaveSnapshot = async (
   binShell: string,
 ): Promise<string | undefined> => {
+  const stop = new AbortController()
+  const limit = setTimeout(
+    () => stop.abort(`not ready after ${SNAPSHOT_CREATION_TIMEOUT}ms`),
+    SNAPSHOT_CREATION_TIMEOUT,
+  )
+  const creation = createSnapshot(binShell, stop.signal)
+
+  // From the first moment on: when Tau closes, the shell must not go on by
+  // itself, and nothing it wrote stays behind.
+  let closing = false
+  const unregister = registerCleanup(async () => {
+    closing = true
+    stop.abort('Tau is closing')
+    const snapshotPath = await creation
+    if (snapshotPath) await removeSnapshotFile(snapshotPath)
+  })
+
+  const snapshotPath = await creation
+  clearTimeout(limit)
+  // The command that waits for this must not start while Tau closes.
+  if (closing) return new Promise<undefined>(() => {})
+  if (!snapshotPath) unregister()
+  return snapshotPath
+}
+
+async function removeSnapshotFile(snapshotPath: string): Promise<void> {
+  try {
+    await getFsImplementation().unlink(snapshotPath)
+    logForDebugging(`Cleaned up session snapshot: ${snapshotPath}`)
+  } catch (error) {
+    logForDebugging(`Error cleaning up session snapshot: ${error}`)
+  }
+}
+
+/** Always resolves: with the saved file, or with undefined and nothing left of it. */
+async function createSnapshot(
+  binShell: string,
+  stop: AbortSignal,
+): Promise<string | undefined> {
   const shellType = binShell.includes('zsh')
     ? 'zsh'
     : binShell.includes('bash')
@@ -412,162 +570,129 @@ export const createAndSaveSnapshot = async (
 
   logForDebugging(`Creating shell snapshot for ${shellType} (${binShell})`)
 
-  return new Promise(async resolve => {
-    try {
-      const configFile = getConfigFile(binShell)
-      logForDebugging(`Looking for shell config file: ${configFile}`)
-      const configFileExists = await pathExists(configFile)
+  try {
+    const configFile = getConfigFile(binShell)
+    logForDebugging(`Looking for shell config file: ${configFile}`)
+    const configFileExists = await pathExists(configFile)
 
-      if (!configFileExists) {
-        logForDebugging(
-          `Shell config file not found: ${configFile}, creating snapshot with Tau defaults only`,
-        )
-      }
-
-      // Create unique snapshot path with timestamp and random ID
-      const timestamp = Date.now()
-      const randomId = Math.random().toString(36).substring(2, 8)
-      const snapshotsDir = join(getClaudeConfigHomeDir(), 'shell-snapshots')
-      logForDebugging(`Snapshots directory: ${snapshotsDir}`)
-      const shellSnapshotPath = join(
-        snapshotsDir,
-        `snapshot-${shellType}-${timestamp}-${randomId}.sh`,
+    if (!configFileExists) {
+      logForDebugging(
+        `Shell config file not found: ${configFile}, creating snapshot with Tau defaults only`,
       )
-
-      // Ensure snapshots directory exists
-      await mkdir(snapshotsDir, { recursive: true })
-
-      const snapshotScript = await getSnapshotScript(
-        binShell,
-        shellSnapshotPath,
-        configFileExists,
-      )
-      logForDebugging(`Creating snapshot at: ${shellSnapshotPath}`)
-      logForDebugging(`Execution timeout: ${SNAPSHOT_CREATION_TIMEOUT}ms`)
-      execFile(
-        binShell,
-        ['-l', '-c', snapshotScript],
-        {
-          env: {
-            ...((process.env.CLAUDE_CODE_DONT_INHERIT_ENV
-              ? {}
-              : subprocessEnv()) as typeof process.env),
-            SHELL: binShell,
-            GIT_EDITOR: 'true',
-            CLAUDECODE: '1',
-          },
-          timeout: SNAPSHOT_CREATION_TIMEOUT,
-          maxBuffer: 1024 * 1024, // 1MB buffer
-          encoding: 'utf8',
-        },
-        async (error, stdout, stderr) => {
-          if (error) {
-            const execError = error as Error & {
-              killed?: boolean
-              signal?: string
-              code?: number
-            }
-            logForDebugging(`Shell snapshot creation failed: ${error.message}`)
-            logForDebugging(`Error details:`)
-            logForDebugging(`  - Error code: ${execError?.code}`)
-            logForDebugging(`  - Error signal: ${execError?.signal}`)
-            logForDebugging(`  - Error killed: ${execError?.killed}`)
-            logForDebugging(`  - Shell path: ${binShell}`)
-            logForDebugging(`  - Config file: ${getConfigFile(binShell)}`)
-            logForDebugging(`  - Config file exists: ${configFileExists}`)
-            logForDebugging(`  - Working directory: ${getCwd()}`)
-            logForDebugging(`  - Claude home: ${getClaudeConfigHomeDir()}`)
-            logForDebugging(`Full snapshot script:\n${snapshotScript}`)
-            if (stdout) {
-              logForDebugging(
-                `stdout output (${stdout.length} chars):\n${stdout}`,
-              )
-            } else {
-              logForDebugging(`No stdout output captured`)
-            }
-            if (stderr) {
-              logForDebugging(
-                `stderr output (${stderr.length} chars): ${stderr}`,
-              )
-            } else {
-              logForDebugging(`No stderr output captured`)
-            }
-            logError(
-              new Error(`Failed to create shell snapshot: ${error.message}`),
-            )
-            // Convert signal name to number if present
-            const signalNumber = execError?.signal
-              ? os.constants.signals[
-                  execError.signal as keyof typeof os.constants.signals
-                ]
-              : undefined
-            logEvent('tengu_shell_snapshot_failed', {
-              stderr_length: stderr?.length || 0,
-              has_error_code: !!execError?.code,
-              error_signal_number: signalNumber,
-              error_killed: execError?.killed,
-            })
-            resolve(undefined)
-          } else {
-            let snapshotSize: number | undefined
-            try {
-              snapshotSize = (await stat(shellSnapshotPath)).size
-            } catch {
-              // Snapshot file not found
-            }
-
-            if (snapshotSize !== undefined) {
-              logForDebugging(
-                `Shell snapshot created successfully (${snapshotSize} bytes)`,
-              )
-
-              // Register cleanup to remove snapshot on graceful shutdown
-              registerCleanup(async () => {
-                try {
-                  await getFsImplementation().unlink(shellSnapshotPath)
-                  logForDebugging(
-                    `Cleaned up session snapshot: ${shellSnapshotPath}`,
-                  )
-                } catch (error) {
-                  logForDebugging(
-                    `Error cleaning up session snapshot: ${error}`,
-                  )
-                }
-              })
-
-              resolve(shellSnapshotPath)
-            } else {
-              logForDebugging(
-                `Shell snapshot file not found after creation: ${shellSnapshotPath}`,
-              )
-              logForDebugging(
-                `Checking if parent directory still exists: ${snapshotsDir}`,
-              )
-              try {
-                const dirContents =
-                  await getFsImplementation().readdir(snapshotsDir)
-                logForDebugging(
-                  `Directory contains ${dirContents.length} files`,
-                )
-              } catch {
-                logForDebugging(
-                  `Parent directory does not exist or is not accessible: ${snapshotsDir}`,
-                )
-              }
-              logEvent('tengu_shell_unknown_error', {})
-              resolve(undefined)
-            }
-          }
-        },
-      )
-    } catch (error) {
-      logForDebugging(`Unexpected error during snapshot creation: ${error}`)
-      if (error instanceof Error) {
-        logForDebugging(`Error stack trace: ${error.stack}`)
-      }
-      logError(error)
-      logEvent('tengu_shell_snapshot_error', {})
-      resolve(undefined)
     }
-  })
+
+    // Create unique snapshot path with timestamp and random ID
+    const timestamp = Date.now()
+    const randomId = Math.random().toString(36).substring(2, 8)
+    const snapshotsDir = join(getClaudeConfigHomeDir(), 'shell-snapshots')
+    logForDebugging(`Snapshots directory: ${snapshotsDir}`)
+    const shellSnapshotPath = join(
+      snapshotsDir,
+      `snapshot-${shellType}-${timestamp}-${randomId}.sh`,
+    )
+
+    // Ensure snapshots directory exists
+    await mkdir(snapshotsDir, { recursive: true })
+
+    const snapshotScript = await getSnapshotScript(
+      binShell,
+      shellSnapshotPath,
+      configFileExists,
+      stop,
+    )
+    logForDebugging(`Creating snapshot at: ${shellSnapshotPath}`)
+    logForDebugging(`Execution timeout: ${SNAPSHOT_CREATION_TIMEOUT}ms`)
+    // Through the environment: Git Bash cuts an argument of this length.
+    const transport = shellCommandTransport(snapshotScript)
+    const run = await runShell(
+      binShell,
+      ['-l', ...transport.args],
+      {
+        ...((process.env.CLAUDE_CODE_DONT_INHERIT_ENV
+          ? {}
+          : subprocessEnv()) as typeof process.env),
+        SHELL: binShell,
+        GIT_EDITOR: 'true',
+        CLAUDECODE: '1',
+        ...transport.env,
+      },
+      stop,
+    )
+    await rm(shellSnapshotPath + FUNCTIONS_SUFFIX, { force: true }).catch(
+      () => {},
+    )
+
+    if (run.failure) {
+      await rm(shellSnapshotPath, { force: true }).catch(() => {})
+      logForDebugging(`Shell snapshot creation failed: ${run.failure}`)
+      logForDebugging(`Error details:`)
+      logForDebugging(`  - Error code: ${run.code}`)
+      logForDebugging(`  - Error signal: ${run.signal}`)
+      logForDebugging(`  - Stopped by Tau: ${stop.aborted}`)
+      logForDebugging(`  - Shell path: ${binShell}`)
+      logForDebugging(`  - Config file: ${configFile}`)
+      logForDebugging(`  - Config file exists: ${configFileExists}`)
+      logForDebugging(`  - Working directory: ${getCwd()}`)
+      logForDebugging(`  - Claude home: ${getClaudeConfigHomeDir()}`)
+      logForDebugging(`Full snapshot script:\n${snapshotScript}`)
+      if (run.stdout) {
+        logForDebugging(
+          `stdout output (${run.stdout.length} chars):\n${run.stdout}`,
+        )
+      } else {
+        logForDebugging(`No stdout output captured`)
+      }
+      if (run.stderr) {
+        logForDebugging(
+          `stderr output (${run.stderr.length} chars): ${run.stderr}`,
+        )
+      } else {
+        logForDebugging(`No stderr output captured`)
+      }
+      logError(new Error(`Failed to create shell snapshot: ${run.failure}`))
+      logEvent('tengu_shell_snapshot_failed', {
+        stderr_length: run.stderr.length,
+        has_error_code: !!run.code,
+        // Convert signal name to number if present
+        error_signal_number: run.signal
+          ? os.constants.signals[run.signal]
+          : undefined,
+        error_killed: stop.aborted,
+      })
+      return undefined
+    }
+
+    try {
+      const { size } = await stat(shellSnapshotPath)
+      logForDebugging(`Shell snapshot created successfully (${size} bytes)`)
+      return shellSnapshotPath
+    } catch {
+      // Snapshot file not found
+    }
+
+    logForDebugging(
+      `Shell snapshot file not found after creation: ${shellSnapshotPath}`,
+    )
+    logForDebugging(
+      `Checking if parent directory still exists: ${snapshotsDir}`,
+    )
+    try {
+      const dirContents = await getFsImplementation().readdir(snapshotsDir)
+      logForDebugging(`Directory contains ${dirContents.length} files`)
+    } catch {
+      logForDebugging(
+        `Parent directory does not exist or is not accessible: ${snapshotsDir}`,
+      )
+    }
+    logEvent('tengu_shell_unknown_error', {})
+    return undefined
+  } catch (error) {
+    logForDebugging(`Unexpected error during snapshot creation: ${error}`)
+    if (error instanceof Error) {
+      logForDebugging(`Error stack trace: ${error.stack}`)
+    }
+    logError(error)
+    logEvent('tengu_shell_snapshot_error', {})
+    return undefined
+  }
 }
