@@ -46,6 +46,11 @@ function home(name, files) {
     },
   }
 }
+/** Node 20 on Windows still shows a removed file until every program has let go of it. */
+async function leftNothing(at) {
+  for (let i = 0; i < 100 && at.left().length; i++) await pause(50)
+  assert.deepEqual(at.left(), [])
+}
 const posix = path => path.replaceAll('\\', '/')
 function run(script, env = {}) {
   const { stdout, stderr } = spawnSync(bash, ['-c', script], { encoding: 'utf8', windowsHide: true, env: { ...process.env, ...env } })
@@ -140,8 +145,9 @@ test('a program that a start file leaves running holds nothing up', needsBash, a
   assert.equal(run(`source '${posix(file)}'\nthere`), 'yes\n')
 })
 
-// A start file that never ends, and says which process it runs in.
-const HANGING = 'if [ -r /proc/$$/winpid ]; then cat /proc/$$/winpid; else echo $$; fi > "$HOME/pid"\nsleep 90\n'
+// A start file that says which process it runs in, and one that never ends.
+const SAYS_PID = 'if [ -r /proc/$$/winpid ]; then cat /proc/$$/winpid; else echo $$; fi > "$HOME/pid"\n'
+const HANGING = SAYS_PID + 'sleep 90\n'
 async function shellOf(at) {
   for (let i = 0; i < 400; i++) {
     const pid = existsSync(join(at.path, 'pid')) && Number(readFileSync(join(at.path, 'pid'), 'utf8'))
@@ -165,9 +171,23 @@ test('closing Tau while the shell is being saved ends that shell', needsBash, as
   const pid = await shellOf(at)
   await tau.runCleanupFunctions()
   assert.ok(await ended(pid), `shell ${pid} went on without Tau`)
-  assert.deepEqual(at.left(), [])
+  await leftNothing(at)
   await pause(300)
   assert.equal(answered, false, 'the waiting command would have started while Tau closes')
+})
+
+test('a shell that is nearly done when Tau closes may finish, and nothing of it stays', needsBash, async () => {
+  // A crowded test machine can need longer than Tau waits.
+  for (let attempt = 1; ; attempt++) {
+    const at = home(`nearly-done-${attempt}`, { '.bashrc': SAYS_PID + 'sleep 0.4\necho > "$HOME/finished"\n' })
+    void tau.createAndSaveSnapshot(bash)
+    const pid = await shellOf(at)
+    await tau.runCleanupFunctions()
+    assert.ok(await ended(pid), `shell ${pid} went on without Tau`)
+    await leftNothing(at)
+    if (existsSync(join(at.path, 'finished'))) return
+    assert.ok(attempt < 3, 'it was ended in the middle')
+  }
 })
 
 test('a Windows too busy to end the shell in time still ends it', { skip: needsBash.skip || (!windows && 'Windows only') }, async () => {
@@ -197,7 +217,7 @@ test('closing Tau at once starts no shell', needsBash, async () => {
   await tau.runCleanupFunctions()
   await pause(1500)
   assert.equal(existsSync(join(at.path, 'pid')), false, 'a shell was started')
-  assert.deepEqual(at.left(), [])
+  await leftNothing(at)
   assert.equal(answered, false)
 })
 
@@ -209,11 +229,11 @@ test('a start file that never ends is given up, and its shell ended', needsBash,
   assert.equal(await saving, undefined)
   assert.ok(Date.now() - started < 20_000, `${Date.now() - started} ms`)
   assert.ok(await ended(pid), `shell ${pid} went on`)
-  assert.deepEqual(at.left(), [])
+  await leftNothing(at)
 })
 
 test('a shell that is not there fails quietly', async () => {
   const at = home('missing', { '.bashrc': '' })
   assert.equal(await tau.createAndSaveSnapshot(join(folder, 'no', 'bash')), undefined)
-  assert.deepEqual(at.left(), [])
+  await leftNothing(at)
 })

@@ -25,9 +25,12 @@ import { quote } from './shellQuote.js'
 const SNAPSHOT_CREATION_TIMEOUT = 10000 // 10 seconds
 /** Beside the snapshot while it is made, then removed. */
 const FUNCTIONS_SUFFIX = '.functions'
-/** How long a stopped shell may take to end before Tau goes on without it:
- * most of the 2 seconds that Tau gives its cleanups when it closes. */
-const STOP_GRACE_MS = 1500
+const CLOSING = 'Tau is closing'
+/** How long the shell may still run to its own end when Tau closes. */
+const CLOSING_PATIENCE_MS = 1000
+/** How long an ended shell may take to be gone before Tau goes on without it.
+ * Both together stay below the 2 seconds that Tau gives its cleanups. */
+const STOP_GRACE_MS = 800
 /** How long the output of an ended shell may take to close. */
 const OUTPUT_GRACE_MS = 250
 const MAX_SHELL_OUTPUT = 1024 * 1024 // 1MB
@@ -95,9 +98,16 @@ function runShell(
       finish(`the shell ended with ${child.signalCode ?? `code ${child.exitCode}`}`)
     }
     const onStop = () => {
-      const ended = child.exitCode !== null || child.signalCode !== null
-      if (child.pid !== undefined && !ended) killProcessTree(child.pid)
       clearTimeout(grace)
+      const ended = child.exitCode !== null || child.signalCode !== null
+      if (ended) return finish(stop.reason)
+      // Mostly it is done in a moment. Git Bash that is ended while it starts
+      // a program can leave that one behind, waiting for it for minutes.
+      if (stop.reason === CLOSING) grace = setTimeout(endTree, CLOSING_PATIENCE_MS)
+      else endTree()
+    }
+    const endTree = () => {
+      if (child.pid !== undefined) killProcessTree(child.pid)
       grace = setTimeout(() => {
         // Not on Windows: there the shell is found through its launcher, also
         // when a busy computer starts to look for it only after this time.
@@ -535,7 +545,7 @@ export const createAndSaveSnapshot = async (
   let closing = false
   const unregister = registerCleanup(async () => {
     closing = true
-    stop.abort('Tau is closing')
+    stop.abort(CLOSING)
     const snapshotPath = await creation
     if (snapshotPath) await removeSnapshotFile(snapshotPath)
   })
