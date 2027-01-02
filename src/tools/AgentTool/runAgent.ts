@@ -12,6 +12,7 @@ import {
 import type { QuerySource } from '../../constants/querySource.js'
 import { getSystemContext, getUserContext } from '../../context.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
+import { withoutLearning } from '../../memdir/learned.js'
 import { query } from '../../query.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import {
@@ -550,7 +551,8 @@ async function* runAgentWithoutProviderOverride({
   // An agent starts with what is current, also when the conversation around it
   // was opened again and keeps its earlier opening.
   const [baseUserContext, baseSystemContext] = await Promise.all([
-    override?.userContext ?? getUserContext().then(currentContext),
+    override?.userContext ??
+      getUserContext().then(currentContext).then(withoutLearning),
     override?.systemContext ?? getSystemContext().then(currentContext),
   ])
 

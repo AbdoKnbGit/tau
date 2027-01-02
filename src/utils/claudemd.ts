@@ -62,6 +62,11 @@ import {
   getOriginalCwd,
 } from '../bootstrap/state.js'
 import {
+  getLearnedPath,
+  learnedForOpening,
+  learnMode,
+} from '../memdir/learned.js'
+import {
   memoryIndexView,
   truncateEntrypointContent,
 } from '../memdir/memoryIndex.js'
@@ -1164,6 +1169,23 @@ export const getMemoryFiles = memoize(
           true, // User memory can always include external files
         )),
       )
+      // What holds in all projects (/learn), once somebody chose to use it
+      if (learnMode() !== undefined) {
+        const path = getLearnedPath()
+        processedPaths.add(normalizePathForComparison(path))
+        const learned = isClaudeMdExcluded(path, 'User')
+          ? undefined
+          : learnedForOpening()
+        if (learned) {
+          result.push({
+            path,
+            type: 'User',
+            content: learned.content,
+            contentDiffersFromDisk: true,
+            rawContent: learned.onDisk,
+          })
+        }
+      }
       // Process User ~/.claude/rules/*.md files
       const userClaudeRulesDir = getUserClaudeRulesDir()
       result.push(
@@ -1413,6 +1435,8 @@ export const getMemoryFiles = memoize(
       if (eagerLoadReason !== undefined && hasInstructionsLoadedHook()) {
         for (const file of result) {
           if (!isInstructionsMemoryType(file.type)) continue
+          // Only how to add to it: there is no file yet.
+          if (file.contentDiffersFromDisk && !file.rawContent) continue
           const loadReason = file.parent ? 'include' : eagerLoadReason
           void executeInstructionsLoadedHooks(
             file.path,

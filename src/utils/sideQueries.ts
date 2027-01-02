@@ -16,10 +16,6 @@ import { isEnvTruthy } from './envUtils.js'
  * Functional model calls are NOT affected: permission prefix detection,
  * WebSearch result processing, user-invoked commands (/rename, feedback,
  * session search), user-configured hooks, and API-key verification.
- *
- * (Self-learning memory extraction has its own purpose-built toggle —
- * `/learned off` — since it also controls non-model memory behavior. It is
- * deliberately NOT covered here: it feeds future sessions, not the UI.)
  */
 export function areNonEssentialModelCallsDisabled(): boolean {
   if (

@@ -194,11 +194,11 @@ export async function openLab(name, { reply = () => 'done', aside = () => JSON.s
       return { code, stdout, stderr, events, init: events.find(event => event.subtype === 'init') }
     },
     /** A real terminal, closed with the lab. */
-    async terminal(pty, { args = [], columns = 140, rows = 45, isReady } = {}) {
+    async terminal(pty, { args = [], columns = 140, rows = 45, cwd = project, isReady } = {}) {
       const { Terminal } = createRequire(import.meta.url)('@xterm/headless')
       const view = new Terminal({ cols: columns, rows, allowProposedApi: true, scrollback: 2000 })
       const term = pty.spawn(process.execPath, [cli, '--model', 'claude-sonnet-4-6', ...args],
-        { name: 'xterm-256color', cols: columns, rows, cwd: project, env })
+        { name: 'xterm-256color', cols: columns, rows, cwd, env })
       let raw = '', hasExited = false, exitCode
       term.onData(part => { raw += part; view.write(part) })
       view.onData(part => { if (!hasExited) term.write(part) })

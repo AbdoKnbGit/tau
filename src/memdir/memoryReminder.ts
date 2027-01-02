@@ -1,6 +1,7 @@
 import { FILE_EDIT_TOOL_NAME } from '../tools/FileEditTool/constants.js'
 import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/constants.js'
 import type { Message } from '../types/message.js'
+import { isLearnedFile, isLearning, LEARNED_REMINDER } from './learned.js'
 import { isAutoMemPath } from './paths.js'
 
 // The memory instructions stand at the front of a conversation, far from the
@@ -17,6 +18,9 @@ const CALLS_WITHIN_A_JOB = 60
 export const MEMORY_REMINDER =
   'Many tool calls have passed since a memory was last saved. Before you go on, look back: did the user correct you or say how they want something done, was a decision made for a reason, did a trap cost time? What a later conversation would need and could not find in the code, in git or in a memory belongs in a memory: save it now, together with your next tool calls, or alone if you need none. If there is nothing like that, save nothing. Do not mention this reminder.'
 
+export const memoryReminder = (): string =>
+  isLearning() ? MEMORY_REMINDER + LEARNED_REMINDER : MEMORY_REMINDER
+
 /** Counted from the messages, so it is the same in a conversation opened again. */
 export type MemoryReminderState = {
   /** Tool calls since a memory was saved or the reminder was given. */
@@ -30,7 +34,9 @@ function savesMemory(block: { name: string; input: unknown }): boolean {
     return false
   }
   const path = (block.input as { file_path?: unknown } | null)?.file_path
-  return typeof path === 'string' && isAutoMemPath(path)
+  return (
+    typeof path === 'string' && (isAutoMemPath(path) || isLearnedFile(path))
+  )
 }
 
 export function memoryReminderState(

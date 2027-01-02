@@ -59,6 +59,18 @@ export const gitDiffSchema = lazySchema(() =>
   }),
 )
 
+// Set by Write and Edit for the file of /learn
+export const learnedSchema = lazySchema(() =>
+  z
+    .object({
+      added: z.array(z.string()),
+      removed: z.array(z.string()),
+      similar: z.array(z.string()).optional(),
+      message: z.string(),
+    })
+    .describe('What was saved for all projects, and what the model is told'),
+)
+
 // Output schema for FileEditTool
 const outputSchema = lazySchema(() =>
   z.object({
@@ -98,6 +110,7 @@ const outputSchema = lazySchema(() =>
       .string()
       .optional()
       .describe('Set when the line of a saved memory in MEMORY.md was written'),
+    learned: learnedSchema().optional(),
     editedSnippet: z
       .string()
       .optional()

@@ -1,7 +1,5 @@
 /**
- * Memory-directory scanning primitives. Split out of findRelevantMemories.ts
- * so extractMemories can import the scan without pulling in sideQuery and
- * the API-client chain (which closed a cycle through memdir.ts — #25372).
+ * Memory-directory scanning primitives for findRelevantMemories.ts
  */
 
 import { readdir } from 'fs/promises'
@@ -24,9 +22,7 @@ const FRONTMATTER_MAX_LINES = 30
 
 /**
  * Scan a memory directory for .md files, read their frontmatter, and return
- * a header list sorted newest-first (capped at MAX_MEMORY_FILES). Shared by
- * findRelevantMemories (query-time recall) and extractMemories (pre-injects
- * the listing so the extraction agent doesn't spend a turn on `ls`).
+ * a header list sorted newest-first (capped at MAX_MEMORY_FILES).
  *
  * Single-pass: readFileInRange stats internally and returns mtimeMs, so we
  * read-then-sort rather than stat-sort-read. For the common case (N ≤ 200)
@@ -36,18 +32,13 @@ const FRONTMATTER_MAX_LINES = 30
 export async function scanMemoryFiles(
   memoryDir: string,
   signal: AbortSignal,
-  includeStaging = false,
 ): Promise<MemoryHeader[]> {
   try {
     const entries = await readdir(memoryDir, { recursive: true })
     const mdFiles = entries.filter(f => {
       if (!f.endsWith('.md') || basename(f) === 'MEMORY.md') return false
-      // Exclude the self-learning staging subdir from recall so proposed
-      // memories are never surfaced/used until the user approves them.
-      // The extraction agent opts in (includeStaging) so it can dedupe
-      // against pending proposals.
-      if (!includeStaging && f.split(/[/\\]/)[0] === LEARNED_SUBDIR) return false
-      return true
+      // What an earlier version proposed there was never approved
+      return f.split(/[/\\]/)[0] !== LEARNED_SUBDIR
     })
 
     const headerResults = await Promise.allSettled(

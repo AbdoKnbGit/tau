@@ -65,9 +65,15 @@ export function renewKnownList(
   before: string,
   after: string,
 ): void {
-  const known = readFileState.get(indexPath)
+  const known = readFileState.get(indexPath) ?? {
+    // A file that is not there yet is forgotten each time it is looked for.
+    content: '',
+    offset: undefined,
+    limit: undefined,
+    isPartialView: true,
+    seenRanges: undefined,
+  }
   if (
-    !known ||
     (known.offset ?? 1) > 1 ||
     known.limit !== undefined ||
     known.content.replaceAll('\r\n', '\n') !== before

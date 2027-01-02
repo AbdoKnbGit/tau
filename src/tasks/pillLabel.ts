@@ -58,8 +58,6 @@ export function getPillLabel(tasks: BackgroundTaskState[]): string {
         return n === 1 ? '1 background workflow' : `${n} background workflows`
       case 'monitor_mcp':
         return n === 1 ? '1 monitor' : `${n} monitors`
-      case 'dream':
-        return 'dreaming'
     }
   }
 

@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'fs/promises';
 import * as React from 'react';
 import { Dialog } from '../../components/design-system/Dialog.js';
-import { CLEAN_UP_NOTES, MemoryFileSelector } from '../../components/memory/MemoryFileSelector.js';
+import { CLEAN_UP_NOTES, LEARNED_FOR_ALL, MemoryFileSelector } from '../../components/memory/MemoryFileSelector.js';
 import { getRelativeMemoryPath } from '../../components/memory/MemoryUpdateNotification.js';
 import { Box, Link, Text } from '../../ink.js';
 import type { LocalJSXCommandCall, LocalJSXCommandContext, LocalJSXCommandOnDone } from '../../types/command.js';
@@ -10,6 +10,7 @@ import { getClaudeConfigHomeDir } from '../../utils/envUtils.js';
 import { getErrnoCode } from '../../utils/errors.js';
 import { logError } from '../../utils/log.js';
 import { editFileInEditor } from '../../utils/promptEditor.js';
+import { learnMenu } from '../learn/learn.js';
 import { cleanUpNotes, undoCleanUp } from './CleanUpNotes.js';
 function MemoryCommand({
   onDone,
@@ -18,10 +19,14 @@ function MemoryCommand({
   onDone: LocalJSXCommandOnDone;
   context: LocalJSXCommandContext;
 }): React.ReactNode {
-  const [cleanUp, setCleanUp] = React.useState<React.ReactNode>(null);
+  const [other, setOther] = React.useState<React.ReactNode>(null);
   const handleSelectMemoryFile = async (memoryPath: string) => {
     if (memoryPath === CLEAN_UP_NOTES) {
-      setCleanUp(await cleanUpNotes(onDone, context));
+      setOther(await cleanUpNotes(onDone, context));
+      return;
+    }
+    if (memoryPath === LEARNED_FOR_ALL) {
+      setOther(learnMenu(onDone, context));
       return;
     }
     try {
@@ -71,7 +76,7 @@ function MemoryCommand({
       display: 'system'
     });
   };
-  if (cleanUp) return cleanUp;
+  if (other) return other;
   return <Dialog title="Memory" onCancel={handleCancel} color="remember">
       <Box flexDirection="column">
         <React.Suspense fallback={null}>

@@ -11,6 +11,7 @@ import { readdir, readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { parseFrontmatter } from '../utils/frontmatterParser.js'
 import { getFsImplementation } from '../utils/fsOperations.js'
+import { planLearned, sentenceOf } from './learned.js'
 import {
   cut,
   ENTRYPOINT_NAME,
@@ -41,6 +42,8 @@ export type NoteChange = {
   joined?: { file: string; text: string }
   /** Why a note can go without one. */
   reason?: string
+  /** This goes to what holds in all projects (/learn) in their place. */
+  forAll?: string
 }
 
 export type NoteSearch = {
@@ -126,12 +129,15 @@ export function notesListFill(memoryDir: string): number | undefined {
 const PURPOSE =
   'You tidy the notes that a coding agent keeps about a project. Every conversation opens with a list of them, one line for each note, and that list has room for only so many.'
 
-const PICK = `${PURPOSE}
+const PICK_FOR_ALL = `
+- a note that holds in all of the user's projects, not only in this one: who the user is, how they want to be answered, what it says is for all their work, or a trap of a tool or a system. These go into one group.`
+
+const pick = (learned: Learned): string => `${PURPOSE}
 
 You get all notes: number, kind, date of the last change, size in bytes, name and description. Pick those worth reading in full, because some of them can probably be joined into one or removed:
 - notes about the same subject, or steps of the same work
 - finished work and solved problems, of which at most a lesson is still useful
-- a note that a newer one repeats or corrects
+- a note that a newer one repeats or corrects${learned ? PICK_FOR_ALL : ''}
 
 Put notes that may belong together into one group, up to 12 of them. Finished work on different subjects can share a group too. Notes of the kind user, feedback or invariant hold the user's own rules, and can only be joined with each other. Leave out what stands on its own and is still useful. Begin with the group that frees the most room.
 
@@ -140,7 +146,22 @@ Answer only with the groups, as note numbers:
 <group>17, 21</group>
 If nothing is worth reading, answer <none/>.`
 
-const PROPOSE = `${PURPOSE} The notes are all that a later conversation knows of earlier work, so nothing useful may get lost.
+/** The lines of `/learn`, while it is in use. */
+type Learned = readonly string[] | undefined
+
+// After all the rest, which the models follow less carefully when this stands in between.
+const proposeForAll = (learned: readonly string[]): string => `
+
+There is one more kind of change. A note that holds in all of the user's projects, and not only in this one, moves to a list for all projects. Propose this for each such note, also for the user's own rules:
+<general note="5">What it says, in one short sentence.</general>
+
+Every conversation in every project opens with that list, so it takes only:
+- who the user is, what they know, and how they want to be answered
+- what the note itself says is for all of the user's projects or all their work
+- a proven trap of a tool or a system that other projects will meet too
+How the user wants the code, the texts, the commits or the releases is a rule of this project and stays a note, unless the note says that it is for all projects. So does everything that is about this project, its files, its commands, its features or the people who use it, also if only the reason is. Do this only if one sentence of up to 250 characters says all that is useful in the note. If the list says it already, answer with that sentence as it stands there.${learned.length > 0 ? ` The list says now:\n${learned.join('\n')}\n\n` : ' The list is still empty.\n\n'}For all the other notes the rules above hold as they are. Look at each note that you want to remove once more: if a command, a number or a lesson in it stands nowhere else, join it with the note that is about the same thing.`
+
+const propose = (learned: Learned): string => `${PURPOSE} The notes are all that a later conversation knows of earlier work, so nothing useful may get lost.
 
 You get some notes in full. Propose a change only where it clearly helps: many notes are fine as they are. There are two kinds of changes.
 
@@ -162,7 +183,7 @@ Remove a note only if nothing in it is needed any more: its subject is gone, or 
 
 Notes of the kind user, feedback or invariant hold the user's own rules. Never remove one. Join them only with each other, only if they are about the same thing, and keep every rule.
 
-Write in the language of the notes. If no change is worth making, answer <none/>.`
+Write in the language of the notes. If no change is worth making, answer <none/>.${learned ? proposeForAll(learned) : ''}`
 
 const date = (time: number): string => new Date(time).toISOString().slice(0, 10)
 
@@ -233,6 +254,8 @@ export type SearchOptions = {
   atOnce: number
   /** The project's folder, to see which files are gone. */
   root: string
+  /** What holds in all projects, if notes may go there. */
+  learned?: readonly string[]
   signal: AbortSignal
   onProgress?: (progress: SearchProgress) => void
 }
@@ -249,7 +272,7 @@ export function mostRead(notes: readonly Note[]): number {
 
 export async function findNoteChanges(
   notes: readonly Note[],
-  { ask, window, atOnce, root, signal, onProgress }: SearchOptions,
+  { ask, window, atOnce, root, learned, signal, onProgress }: SearchOptions,
 ): Promise<NoteSearch> {
   // A quarter of the window in bytes, at four bytes a token.
   const largest = Math.min(LARGEST_PART, window)
@@ -277,7 +300,7 @@ export async function findNoteChanges(
     await each([...parts.entries()], atOnce, ([at, part]) =>
       tryTo(async () => {
         const answer = await ask(
-          PICK,
+          pick(learned),
           `Today is ${date(Date.now())}.\n\n${part.join('')}`,
         )
         for (const [, group] of withoutThoughts(answer).matchAll(
@@ -330,13 +353,14 @@ export async function findNoteChanges(
         ].join('\n')
       })
       const answer = await ask(
-        PROPOSE,
+        propose(learned),
         `Today is ${date(Date.now())}.\n\n${texts.join('\n\n')}`,
       )
       if (signal.aborted) return
       found[at] = readChanges(
         answer,
         new Map(part.map(number => [number, known.get(number)!])),
+        learned !== undefined,
       )
     })
     done++
@@ -346,11 +370,16 @@ export async function findNoteChanges(
 }
 
 /** The changes in an answer about `notes`. What does not hold is left out. */
-function readChanges(answer: string, notes: Map<number, Note>): NoteChange[] {
+function readChanges(
+  answer: string,
+  notes: Map<number, Note>,
+  isLearning: boolean,
+): NoteChange[] {
   const changes: NoteChange[] = []
-  for (const [, kind, about, body] of withoutThoughts(answer).matchAll(
-    /<(join|remove)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi,
+  for (const [, tag, about, body] of withoutThoughts(answer).matchAll(
+    /<(join|remove|general)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi,
   )) {
+    const kind = tag!.toLowerCase()
     // Only what stands in `notes="…"`: a number elsewhere is about something else.
     const numbers = numbersIn(
       /\bnotes?\s*=\s*["']?([\d\s,;#]*)/i.exec(about!)?.[1] ?? '',
@@ -361,7 +390,16 @@ function readChanges(answer: string, notes: Map<number, Note>): NoteChange[] {
     if (old.length === 0 || old.length < numbers.length) continue
 
     let change: NoteChange | undefined
-    if (kind!.toLowerCase() === 'remove') {
+    if (kind === 'general') {
+      const plan = planLearned({ content: oneLine(body) })
+      if (isLearning && !('problem' in plan)) {
+        // As it will stand in the list, or stands there already.
+        change = {
+          notes: old,
+          forAll: sentenceOf(plan.added[0] ?? plan.known[0]!),
+        }
+      }
+    } else if (kind === 'remove') {
       const reason = oneLine(body)
       if (reason && !old.some(note => isRule(note.type))) {
         change = { notes: old, reason }

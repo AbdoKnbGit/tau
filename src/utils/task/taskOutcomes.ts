@@ -60,7 +60,6 @@ const TASK_TYPES = new Set<string>([
   'in_process_teammate',
   'local_workflow',
   'monitor_mcp',
-  'dream',
 ])
 const FINISHED_STATUSES = new Set<string>(['completed', 'failed', 'killed'])
 

@@ -27,6 +27,7 @@ import {
   readNotes,
   type SearchProgress,
 } from '../../memdir/cleanUpNotes.js'
+import { getLearnedPath, learnedLines } from '../../memdir/learned.js'
 import { cut, ENTRYPOINT_NAME, oneLine } from '../../memdir/memoryIndex.js'
 import { getAutoMemPath, isAutoMemoryEnabled } from '../../memdir/paths.js'
 import { renewKnownList } from '../../memdir/updateMemoryIndex.js'
@@ -83,6 +84,7 @@ export async function cleanUpNotes(
   }
 
   const model = context.options.mainLoopModel
+  const learned = learnedLines()
   const search: Search = (signal, onProgress) => {
     // Beside the conversation, as for /report: nothing of it is added to the
     // conversation or changes what the provider has cached of it.
@@ -110,6 +112,7 @@ export async function cleanUpNotes(
       window: getContextWindowForModel(model),
       atOnce: isLocalContextProvider(getAPIProvider(), model) ? 1 : 3,
       root: findGitRoot(getProjectRoot()) ?? getProjectRoot(),
+      learned,
       signal,
       onProgress,
     })
@@ -130,7 +133,7 @@ export async function cleanUpNotes(
     }
     try {
       const changed = changeNotes(memoryDir, accepted)
-      renewList(context, memoryDir, changed.list)
+      renewLists(context, memoryDir, changed)
       onDone([...describeChanges(changed, memoryDir), ...rest].join(' '), {
         display: 'system',
         ...(changed.made.length > 0 && {
@@ -149,6 +152,7 @@ export async function cleanUpNotes(
       fill={notesListFill(memoryDir)}
       reads={mostRead(notes)}
       model={renderModelName(model)}
+      canMove={learned !== undefined}
       search={search}
       onFinish={finish}
     />
@@ -168,8 +172,8 @@ export function undoCleanUp(
     if (!undone) {
       text = 'There is no clean-up of notes to take back.'
     } else {
-      const { back, out, kept, list } = undone
-      renewList(context, memoryDir, list)
+      const { back, out, kept, learned } = undone
+      renewLists(context, memoryDir, undone)
       text =
         back.length + out.length === 0
           ? 'Nothing was changed.'
@@ -193,6 +197,9 @@ export function undoCleanUp(
               `The user took the last clean-up of the notes in ${memoryDir} back with /memory undo. ${ENTRYPOINT_NAME} is up to date.`,
               ...(back.length > 0 ? [`There again: ${back.join(', ')}`] : []),
               ...(out.length > 0 ? [`Gone: ${out.join(', ')}`] : []),
+              ...(learned && learned.before !== learned.after
+                ? [`What had gone to ${getLearnedPath()} from these notes is no longer there.`]
+                : []),
             ].join('\n'),
           ),
         )
@@ -205,24 +212,31 @@ export function undoCleanUp(
   return null
 }
 
-/** The conversation is told of the change, so the list is not news to it. */
-function renewList(
+/** The conversation is told of the change, so the lists are not news to it. */
+function renewLists(
   { readFileState }: LocalJSXCommandContext,
   memoryDir: string,
-  { before, after }: ListChange,
+  { list, learned }: { list: ListChange; learned?: ListChange },
 ): void {
-  if (before === after) return
-  renewKnownList(readFileState, join(memoryDir, ENTRYPOINT_NAME), before, after)
+  for (const [path, change] of [
+    [join(memoryDir, ENTRYPOINT_NAME), list],
+    [getLearnedPath(), learned],
+  ] as const) {
+    if (!change || change.before === change.after) continue
+    renewKnownList(readFileState, path, change.before, change.after)
+  }
 }
 
 function tellConversation(memoryDir: string, made: ChangeMade[]): string {
   return wrapInSystemReminder(
     [
       `The user tidied the notes in ${memoryDir} with /memory clean. ${ENTRYPOINT_NAME} is up to date.`,
-      ...made.map(({ gone, joined }) =>
+      ...made.map(({ gone, joined, forAll }) =>
         joined
           ? `- ${joined.file} takes the place of ${gone.join(', ')}`
-          : `- removed: ${gone.join(', ')}`,
+          : forAll
+            ? `- holds in all projects, so it is in ${getLearnedPath()} now and no longer in ${gone.join(', ')}: ${forAll}`
+            : `- removed: ${gone.join(', ')}`,
       ),
     ].join('\n'),
   )
@@ -233,7 +247,8 @@ function describeChanges(
   memoryDir: string,
 ): string[] {
   const joins = made.filter(({ joined }) => joined)
-  const removals = made.filter(({ joined }) => !joined)
+  const moves = made.filter(({ forAll }) => forAll)
+  const removals = made.filter(({ joined, forAll }) => !joined && !forAll)
   const fill = notesListFill(memoryDir)
   return [
     ...(made.length > 0
@@ -242,11 +257,14 @@ function describeChanges(
             [
               joins.length > 0 &&
                 `joined ${amount(numberOfNotes(joins), 'note')} into ${joins.length}`,
+              moves.length > 0 &&
+                `moved ${amount(numberOfNotes(moves), 'note')} to what holds in all your projects`,
               removals.length > 0 &&
                 `removed ${amount(numberOfNotes(removals), 'note')}`,
             ]
               .filter(Boolean)
-              .join(' and '),
+              .join(', ')
+              .replace(/, (?=[^,]*$)/, ' and '),
           )}.`,
           ...(fill === undefined
             ? []
@@ -292,6 +310,8 @@ type CleanUpProps = {
   fill: number | undefined
   reads: number
   model: string
+  /** Also to what holds in all projects. */
+  canMove: boolean
   search: Search
   onFinish: (accepted: NoteChange[], found?: NoteSearch) => void
 }
@@ -301,6 +321,7 @@ function CleanUpNotes({
   fill,
   reads,
   model,
+  canMove,
   search,
   onFinish,
 }: CleanUpProps): React.ReactNode {
@@ -332,8 +353,9 @@ function CleanUpNotes({
         <Text>
           There are {count} notes
           {fill === undefined ? '' : `, and their list is ${percent(fill)} full`}
-          . {model} looks for notes that it can join into one or remove. For
-          that it reads up to {formatTokens(reads)} tokens, beside this
+          . {model} looks for notes that it can join into one
+          {canMove ? ', move to what holds in all your projects,' : ''} or remove.
+          For that it reads up to {formatTokens(reads)} tokens, beside this
           conversation.
         </Text>
         <Text>
@@ -481,7 +503,7 @@ function Review({
         <Select
           options={[
             {
-              label: `Yes, ${change.joined ? 'join' : 'remove'} ${those}`,
+              label: `Yes, ${change.joined ? 'join' : change.forAll ? 'move' : 'remove'} ${those}`,
               value: 'yes',
             },
             { label: `No, keep ${those}`, value: 'no' },
@@ -501,12 +523,14 @@ type Page = { title: string; text: string; lines: number; isFirst: boolean }
 
 /** What changes, and below it the new note and the old ones, page by page. */
 function ChangeText({ change }: { change: NoteChange }): React.ReactNode {
-  const { notes, joined, reason } = change
+  const { notes, joined, forAll, reason } = change
   const { rows, columns } = useModalOrTerminalSize(useTerminalSize())
   const width = Math.max(20, columns - EDGES - BAR)
   const what = joined
     ? `Join ${notes.length} notes into one: ${sizeOf(notes)} become ${formatFileSize(Buffer.byteLength(joined.text))}`
-    : `Remove ${amount(notes.length, 'note')} (${sizeOf(notes)}): ${cut(reason!, 300)}`
+    : forAll
+      ? `Move ${amount(notes.length, 'note')} (${sizeOf(notes)}) to what holds in all your projects: ${forAll}`
+      : `Remove ${amount(notes.length, 'note')} (${sizeOf(notes)}): ${cut(reason!, 300)}`
   const whatRows =
     wrapText(what, width, 'wrap').split('\n').length +
     (notes.length > 1 ? 1 : 0)

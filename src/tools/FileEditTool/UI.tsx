@@ -9,7 +9,9 @@ import { extractTag } from 'src/utils/messages.js';
 import { FallbackToolUseErrorMessage } from '../../components/FallbackToolUseErrorMessage.js';
 import { FileEditToolUpdatedMessage } from '../../components/FileEditToolUpdatedMessage.js';
 import { FilePathLink } from '../../components/FilePathLink.js';
+import { LearnedMessage } from '../../components/memory/LearnedMessage.js';
 import { Text } from '../../ink.js';
+import { isLearnedFile } from '../../memdir/learned.js';
 import type { Tools } from '../../Tool.js';
 import type { Message, ProgressMessage } from '../../types/message.js';
 import { adjustHunkLineNumbers, CONTEXT_LINES } from '../../utils/diff.js';
@@ -35,6 +37,9 @@ export function userFacingName(input: Partial<{
   }
   if (input.file_path && isPlanFileForDisplay(input.file_path)) {
     return 'Updated plan';
+  }
+  if (input.file_path && isLearnedFile(input.file_path)) {
+    return 'Learn';
   }
   // Hashline edits always modify an existing file (line-ref based)
   if (input.edits != null) {
@@ -72,6 +77,9 @@ export function renderToolUseMessage({
   if (isPlanFileForDisplay(file_path)) {
     return '';
   }
+  if (isLearnedFile(file_path)) {
+    return 'for all projects';
+  }
   return <FilePathLink filePath={file_path}>
       {verbose ? file_path : getDisplayPath(file_path)}
     </FilePathLink>;
@@ -79,7 +87,8 @@ export function renderToolUseMessage({
 export function renderToolResultMessage({
   filePath,
   structuredPatch,
-  originalFile
+  originalFile,
+  learned
 }: FileEditOutput, _progressMessagesForMessage: ProgressMessage[], {
   style,
   verbose
@@ -87,6 +96,7 @@ export function renderToolResultMessage({
   style?: 'condensed';
   verbose: boolean;
 }): React.ReactNode {
+  if (learned) return <LearnedMessage {...learned} />;
   // For plan files, show /plan hint above the diff
   const isPlanFile = isPlanFileForDisplay(filePath);
   return <FileEditToolUpdatedMessage filePath={filePath} structuredPatch={structuredPatch} firstLine={originalFile.split('\n')[0] ?? null} fileContent={originalFile} style={style} verbose={verbose} previewHint={isPlanFile ? '/plan to preview' : undefined} />;

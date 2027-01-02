@@ -24,6 +24,12 @@ import { isENOENT } from '../utils/errors.js'
 import { writeFileSyncAndFlush_DEPRECATED } from '../utils/file.js'
 import type { Note, NoteChange } from './cleanUpNotes.js'
 import {
+  type LearnedPlan,
+  planLearned,
+  saveLearned,
+  takeBackLearned,
+} from './learned.js'
+import {
   ENTRYPOINT_NAME,
   memoryIndexLine,
   noteKey,
@@ -49,6 +55,8 @@ type Saved = {
     changedAt?: number
   }[]
   list: ListChange
+  /** Lines that went to what holds in all projects. */
+  learned?: string[]
 }
 
 function readText(path: string): string | null {
@@ -131,13 +139,30 @@ function freeName(
 }
 
 /** Notes that are gone now, and what took their place. */
-export type ChangeMade = { gone: string[]; joined: NoteChange['joined'] }
+export type ChangeMade = { gone: string[] } & Pick<NoteChange, 'joined' | 'forAll'>
 
 export type NotesChanged = {
   made: ChangeMade[]
   /** Not made completely: a note is no longer as the model read it, or in use. */
   left: NoteChange[]
   list: ListChange
+  /** What holds in all projects, if notes went there. */
+  learned?: ListChange
+}
+
+/** As many of `moves`, from the first on, as the list for all projects has room for. */
+function planMoves(moves: readonly NoteChange[]): {
+  fit: readonly NoteChange[]
+  plan?: LearnedPlan
+} {
+  for (let count = moves.length; count > 0; count--) {
+    const fit = moves.slice(0, count)
+    const plan = planLearned({
+      content: fit.map(({ forAll }) => `- ${forAll}`).join('\n'),
+    })
+    if (!('problem' in plan)) return { fit, plan }
+  }
+  return { fit: [] }
 }
 
 /** Throws before anything is changed if the old texts cannot be saved. */
@@ -167,8 +192,15 @@ export function changeNotes(
       return false
     }
   }
+  const ready = changes.filter(({ notes }) => notes.every(isAsRead))
+  const { fit, plan } = planMoves(
+    ready.filter(({ forAll }) => forAll !== undefined),
+  )
   for (const change of changes) {
-    if (!change.notes.every(isAsRead)) {
+    if (
+      !ready.includes(change) ||
+      (change.forAll !== undefined && !fit.includes(change))
+    ) {
       left.push(change)
       continue
     }
@@ -202,7 +234,12 @@ export function changeNotes(
         joined,
       })),
     )
-    const saved: Saved = { folder: memoryDir, files, list: { before, after } }
+    const saved: Saved = {
+      folder: memoryDir,
+      files,
+      list: { before, after },
+      ...(plan && { learned: plan.added }),
+    }
     const folder = backupFolder(memoryDir)
     mkdirSync(folder, { recursive: true })
     writeFileSyncAndFlush_DEPRECATED(
@@ -219,9 +256,10 @@ export function changeNotes(
     }
   }
 
+  if (plan) saveLearned(plan, false)
   const made: ChangeMade[] = []
   for (const change of planned) {
-    const { notes, joined } = change
+    const { notes, joined, forAll } = change
     const gone: string[] = []
     try {
       if (joined) {
@@ -238,7 +276,7 @@ export function changeNotes(
           if (isENOENT(error)) gone.push(file)
         }
       }
-      if (gone.length > 0) made.push({ gone, joined })
+      if (gone.length > 0) made.push({ gone, joined, forAll })
       // It would only repeat the old notes, which are all in use.
       else if (joined) unlinkSync(join(memoryDir, joined.file))
     } catch {
@@ -246,7 +284,12 @@ export function changeNotes(
     }
     if (gone.length < notes.length) left.push(change)
   }
-  return { made, left, list: changeList(memoryDir, text => inList(text, made)) }
+  return {
+    made,
+    left,
+    list: changeList(memoryDir, text => inList(text, made)),
+    learned: plan,
+  }
 }
 
 export type NotesPutBack = {
@@ -257,6 +300,8 @@ export type NotesPutBack = {
   /** Left alone: changed since, or not writable. */
   kept: string[]
   list: ListChange
+  /** What holds in all projects, if notes had gone there. */
+  learned?: ListChange
 }
 
 /** Takes the last clean-up back. Undefined if there is none. */
@@ -305,8 +350,13 @@ export function undoNoteChanges(memoryDir: string): NotesPutBack | undefined {
   )
   // The next undo takes back the clean-up before this one. What was left alone
   // can still be found in the file.
+  let learned: ListChange | undefined
   if (!canTryAgain) {
+    // The notes say it again.
+    if (saved.learned?.length) {
+      learned = takeBackLearned({ added: saved.learned, removed: [] })
+    }
     renameSync(join(folder, name), join(folder, `${name}.undone`))
   }
-  return { back, out, kept, list }
+  return { back, out, kept, list, learned }
 }

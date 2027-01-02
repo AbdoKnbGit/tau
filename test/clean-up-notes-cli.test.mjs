@@ -35,10 +35,11 @@ function goesOnFrom(after, before) {
 }
 
 /** Five notes, and a model that answers the clean-up's questions with `propose`. */
-async function notesLab(propose = () => PROPOSED, env = {}) {
+async function notesLab(propose = () => PROPOSED, env = {}, settings = {}) {
   const questions = []
   const lab = await openLab('clean up', {
     env,
+    settings,
     reply: (_, number) => `ANSWERED-${number}.`,
     aside(body) {
       if (!text(body.system).includes('You tidy the notes')) return '{"title":"Lab","name":"lab"}'
@@ -124,6 +125,43 @@ const cases = {
       assert.doesNotMatch(undone, /MEMORY\.md was modified/)
       await terminal.submit('/memory undo')
       await terminal.shows(/There is no clean-up of notes to take back\./)
+      assert.deepEqual(lab.failures, [])
+      await terminal.exit()
+    } finally {
+      await lab.close()
+    }
+  },
+
+  async 'a note that holds in all projects moves to their list, and comes back'(pty) {
+    const lab = await notesLab(() => '<general note="5">Answer in short sentences.</general>', {}, { learnAcrossProjects: 'on' })
+    const learned = join(lab.config, 'rules', 'learned.md')
+    try {
+      const before = lab.folder()
+      const terminal = await lab.terminal(pty)
+      await terminal.submit('hello')
+      await terminal.shows(/ANSWERED-0/)
+      await terminal.submit('/memory clean')
+      await terminal.shows(/that it can join into one, move to what holds in all your projects, or remove\./)
+      await enter(terminal, 'Look for changes', /Move 1 note \(.*\) to what holds in all your projects: Answer in short sentences\..*Note: stays\.md/)
+      assert.match(text(lab.questions[0].system), /The list is still empty\./)
+      await enter(terminal, 'Yes, move it', /Moved 1 note to what holds in all your projects\..*\/memory undo takes this back\./)
+      assert.deepEqual(lab.files(), ['MEMORY.md', 'click-one.md', 'click-two.md', 'old-branch.md', 'said-twice.md'])
+      assert.match(readFileSync(learned, 'utf8'), /^- Answer in short sentences\. \(\d{4}-\d\d-\d\d\)\n$/)
+
+      await terminal.submit('go on')
+      await terminal.shows(/ANSWERED-1/)
+      const told = goesOnFrom(lab.requests[1], lab.requests[0])
+      assert.match(told, /learned\.md now and no longer in stays\.md: Answer in short sentences\./)
+      assert.doesNotMatch(told, /was modified/, 'its own changes are no news')
+      await terminal.submit('/memory undo')
+      await terminal.shows(/1 note is back as before\./)
+      assert.deepEqual(lab.folder(), before)
+      assert.equal(readFileSync(learned, 'utf8'), '')
+      await terminal.submit('and on')
+      await terminal.shows(/ANSWERED-2/)
+      const undone = goesOnFrom(lab.requests[2], lab.requests[1])
+      assert.match(undone, /There again: stays\.md.*learned\.md from these notes is no longer there/)
+      assert.doesNotMatch(undone, /was modified/)
       assert.deepEqual(lab.failures, [])
       await terminal.exit()
     } finally {

@@ -149,11 +149,11 @@ export function backgroundTasksFor(
     const entry = { id: task.id, description: task.description }
     running.push(entry)
     // A shell task records who started it. Other task types do not, so they
-    // count as the main thread's; a dream is housekeeping nobody waits for.
+    // count as the main thread's.
     const ours =
       task.type === 'local_bash'
         ? task.agentId === agentId
-        : agentId === undefined && task.type !== 'dream'
+        : agentId === undefined
     if (ours) waitingOn.push(entry)
   }
   return { running, waitingOn }

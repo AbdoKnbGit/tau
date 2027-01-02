@@ -276,7 +276,6 @@ test('backgroundTasksFor splits what can be checked from what is awaited', () =>
     fg: { id: 'bfore0001', type: 'local_bash', status: 'running', description: 'foreground', isBackgrounded: false },
     done: { id: 'bdone0001', type: 'local_bash', status: 'completed', description: 'old', isBackgrounded: true },
     session: { id: 's1', type: 'local_agent', status: 'running', description: 'main', agentType: 'main-session' },
-    dream: { id: 'd1', type: 'dream', status: 'running', description: 'memory' },
     // Long-lived by design: no completion to wait for.
     teammate: { id: 't1', type: 'in_process_teammate', status: 'running', description: 'reviewer' },
     monitor: { id: 'bmon00001', type: 'local_bash', status: 'running', description: 'tail logs', isBackgrounded: true, kind: 'monitor' },
@@ -284,11 +283,11 @@ test('backgroundTasksFor splits what can be checked from what is awaited', () =>
   const ids = (list: WaitLoopTask[]) => list.map(t => t.id).sort().join(',')
 
   const main = backgroundTasksFor(tasks, undefined)
-  assertEqual(ids(main.running), 'a1,bchild001,bmine0001,d1')
+  assertEqual(ids(main.running), 'a1,bchild001,bmine0001')
   assertEqual(ids(main.waitingOn), 'a1,bmine0001')
 
   const sub = backgroundTasksFor(tasks, 'a1')
-  assertEqual(ids(sub.running), 'bchild001,bmine0001,d1', 'an agent never waits on itself')
+  assertEqual(ids(sub.running), 'bchild001,bmine0001', 'an agent never waits on itself')
   assertEqual(ids(sub.waitingOn), 'bchild001')
   assertEqual(ids(backgroundTasksFor(undefined, undefined).running), '')
 })

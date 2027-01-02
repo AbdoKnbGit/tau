@@ -29,6 +29,7 @@ import {
   readNotes,
   type SearchOptions,
 } from './cleanUpNotes.js'
+import { getLearnedPath, MAX_LEARNED_BYTES, undoLearned } from './learned.js'
 import { memoryIndexLine, memoryIndexView } from './memoryIndex.js'
 
 const DAY = 86_400_000
@@ -93,9 +94,9 @@ async function search(answer: string | Ask, options?: Partial<SearchOptions>) {
   return { ...found, asked }
 }
 const namesOf = (changes: NoteChange[]) =>
-  changes.map(({ notes, joined, reason }) => [
+  changes.map(({ notes, joined, forAll, reason }) => [
     notes.map(({ file }) => file.replace('.md', '')).join('+'),
-    joined?.file ?? reason,
+    joined?.file ?? forAll ?? reason,
   ])
 const madeOf = (made: ChangeMade[]) =>
   made.map(({ gone, joined }) => [
@@ -389,5 +390,87 @@ describe('the changes', () => {
     const saved = join(home, 'config', 'backups', 'notes')
     expect(readdirSync(join(saved, readdirSync(saved)[0]!))).toHaveLength(10)
     expect(files()).toEqual(['MEMORY.md'])
+  })
+})
+
+describe('a note that holds in all projects', () => {
+  const general = (notes: string, sentence: string) => `<general note="${notes}">${sentence}</general>`
+  const learned = (): string => readFileSync(getLearnedPath(), 'utf8').replace(/\(\d{4}-\d\d-\d\d\)/g, '(DATE)')
+  const learn = (text: string): void => {
+    mkdirSync(join(home, 'config', 'rules'), { recursive: true })
+    writeFileSync(getLearnedPath(), text)
+  }
+  beforeEach(() => {
+    for (const name of ['short', 'tabs']) save(`${name}.md`, note(name, long, 'feedback'))
+    save('work.md', note('work', long))
+  })
+
+  test('is looked for only while such a list is in use', async () => {
+    const answer = general('1', 'Answer in short sentences.')
+    const without = await search(answer)
+    expect(without.changes).toEqual([])
+    const { rules } = without.asked[0]!
+    expect(rules).not.toContain('<general')
+
+    const empty = await search(answer, { learned: [] })
+    expect(namesOf(empty.changes)).toEqual([['short', 'Answer in short sentences.']])
+    // In the middle of the other rules it made the models lose facts.
+    expect(empty.asked[0]!.rules.startsWith(rules)).toBe(true)
+    expect(empty.asked[0]!.rules).toContain('The list is still empty.')
+    const some = await search(answer, { learned: ['- Use tabs. (2026-01-01)'] })
+    expect(some.asked[0]!.rules).toContain('The list says now:\n- Use tabs. (2026-01-01)\n\nFor all the other notes')
+  })
+
+  test('is proposed in the words of the list, and only if it fits there', async () => {
+    learn('- Use tabs. (2026-01-01)\n')
+    const found = async (answer: string) => namesOf((await search(answer, { learned: [] })).changes)
+    expect(await found(`${general('1', '\n- Answer in\nshort sentences.\n')}${general('2', 'use tabs')}`)).toEqual([
+      ['short', 'Answer in short sentences.'],
+      ['tabs', 'Use tabs.'],
+    ])
+    for (const sentence of ['', 'x'.repeat(301), `The key is ghp_${'a1B2'.repeat(9)}`]) {
+      expect(await found(general('1', sentence))).toEqual([])
+    }
+  })
+
+  test('goes there, and comes back with the clean-up alone', async () => {
+    learn('- Use tabs. (2026-01-01)\n')
+    const before = folder()
+    const { changes } = await search(`${general('1', 'Answer in short sentences.')}${general('2', 'Use tabs.')}<remove note="3">Over.</remove>`, { learned: [] })
+    const { made, left, learned: list } = changeNotes(dir, changes)
+    expect([made.map(({ gone, forAll }) => [gone[0], forAll]), left]).toEqual([
+      [['short.md', 'Answer in short sentences.'], ['tabs.md', 'Use tabs.'], ['work.md', undefined]],
+      [],
+    ])
+    expect(files()).toEqual(['MEMORY.md'])
+    expect(learned()).toBe('- Use tabs. (DATE)\n- Answer in short sentences. (DATE)\n')
+    expect([list!.before, list!.after.length > list!.before.length]).toEqual(['- Use tabs. (2026-01-01)\n', true])
+    // Or the sentence would be gone, and the note too.
+    expect(undoLearned()).toBeUndefined()
+
+    const undone = undoNoteChanges(dir)!
+    expect(undone.learned!.after).toBe('- Use tabs. (2026-01-01)\n')
+    expect(folder()).toEqual(before)
+    expect(learned()).toBe('- Use tabs. (DATE)\n')
+  })
+
+  test('stays where the list has no room for it', async () => {
+    learn(`- ${'x'.repeat(MAX_LEARNED_BYTES - 60)}\n`)
+    const answer = `${general('1', 'Answer in short sentences.')}${general('2', 'Use tabs.')}`
+    const { changes } = await search(answer, { learned: [] })
+    expect(changes).toHaveLength(2)
+    const { made, left } = changeNotes(dir, changes)
+    expect([madeOf(made), namesOf(left)]).toEqual([[['short', undefined]], [['tabs', 'Use tabs.']]])
+    expect(files()).toEqual(['MEMORY.md', 'tabs.md', 'work.md'])
+  })
+
+  test('is not moved when the old notes cannot be saved first', async () => {
+    learn('')
+    mkdirSync(join(home, 'config', 'backups'))
+    writeFileSync(join(home, 'config', 'backups', 'notes'), 'A file where the folder should be.')
+    const before = folder()
+    const { changes } = await search(general('1', 'Answer in short sentences.'), { learned: [] })
+    expect(() => changeNotes(dir, changes)).toThrow()
+    expect([folder(), learned()]).toEqual([before, ''])
   })
 })

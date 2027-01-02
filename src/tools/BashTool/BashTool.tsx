@@ -9,6 +9,7 @@ import type { AppState } from 'src/state/AppState.js';
 import { z } from 'zod/v4';
 import { clearSystemPromptSectionCacheEntry, getKairosActive, getOriginalCwd, getVisitedDirs, recordVisitedDir } from '../../bootstrap/state.js';
 import { TOOL_SUMMARY_MAX_LENGTH } from '../../constants/toolLimits.js';
+import { validateLearnedInShell } from '../../memdir/learnedCalls.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
 import { notifyVscodeFileUpdated } from '../../services/mcp/vscodeSdkMcp.js';
 import type { SetToolJSXFn, ToolCallProgress, ToolUseContext, ValidationResult } from '../../Tool.js';
@@ -742,6 +743,8 @@ export const BashTool = buildTool({
         };
       }
     }
+    const learned = validateLearnedInShell(input.command);
+    if (learned) return learned;
     const preflightValidation = await validateBashExecutionPreflight(input);
     if (!preflightValidation.ok) {
       return {

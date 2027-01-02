@@ -7,7 +7,6 @@ import { buildCheapStaticPromptSections } from './prompts.js'
 import {
   buildCompactMemoryLines,
   buildMemoryLines,
-  COMPACT_SELF_LEARNING_OFFER_GUIDANCE,
 } from '../memdir/memdir.js'
 import {
   buildCombinedMemoryPrompt,
@@ -176,12 +175,6 @@ const replMemory = buildCompactMemoryLines(
 ).join('\n')
 assert.match(replMemory, /REPL's documented file interface/)
 assert.doesNotMatch(replMemory, /Write tool/)
-
-assert.match(COMPACT_SELF_LEARNING_OFFER_GUIDANCE, /natural end.*substantial/s)
-assert.match(COMPACT_SELF_LEARNING_OFFER_GUIDANCE, /at most once/)
-assert.match(COMPACT_SELF_LEARNING_OFFER_GUIDANCE, /Approve \/ Edit wording \/ Skip/)
-assert.match(COMPACT_SELF_LEARNING_OFFER_GUIDANCE, /origin: learned/)
-assert.match(COMPACT_SELF_LEARNING_OFFER_GUIDANCE, /active next session/)
 
 const compactCombined = buildCompactCombinedMemoryPrompt([
   'TEAM EXTRA SENTINEL',

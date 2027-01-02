@@ -8,7 +8,6 @@ import {
 import { isWhatsAppDrivenTurn } from '../../services/whatsapp/turnState.js'
 import { COORDINATOR_MODE_ALLOWED_TOOLS } from '../../constants/tools.js'
 import { isOrchestrator } from '../../services/peers/runtime.js'
-import { isSelfLearningEnabled } from '../../memdir/paths.js'
 import { hasModEvent } from '../plugins/mods/manager.js'
 import type { Tool, ToolPermissionContext, ToolUseContext } from '../../Tool.js'
 import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
@@ -161,7 +160,7 @@ function shouldBypassPermissionPrompts(
 }
 
 // Shared by the permission gate and AskUserQuestion's execution fallback so
-// plan mode, the question toggle, and self-learning always agree.
+// plan mode and the question toggle always agree.
 export function shouldAutoAnswerUserQuestions(
   toolPermissionContext: ToolPermissionContext,
 ): boolean {
@@ -170,8 +169,7 @@ export function shouldAutoAnswerUserQuestions(
     // a plan built on guessed answers is the thing plan mode exists to avoid.
     toolPermissionContext.mode !== 'plan' &&
     shouldBypassPermissionPrompts(toolPermissionContext) &&
-    getInitialSettings().askQuestionsInBypassMode !== true &&
-    !isSelfLearningEnabled()
+    getInitialSettings().askQuestionsInBypassMode !== true
   )
 }
 
@@ -1348,7 +1346,10 @@ export async function checkRuleBasedPermissions(
   if (
     toolPermissionResult?.behavior === 'ask' &&
     toolPermissionResult.decisionReason?.type === 'safetyCheck' &&
-    !shouldBypassPermissionPrompts(context.getAppState().toolPermissionContext)
+    (toolPermissionResult.decisionReason.evenInBypass ||
+      !shouldBypassPermissionPrompts(
+        context.getAppState().toolPermissionContext,
+      ))
   ) {
     return toolPermissionResult
   }
@@ -1462,8 +1463,7 @@ export async function hasPermissionsToUseToolInner(
   // 1e. Tool requires user interaction unless dangerous bypass is active.
   // AskUserQuestion can opt out of bypass independently of command approvals.
   // Read current settings at execution time: toggling /config must take effect
-  // immediately without changing model prompts or tool schemas. Self-learning
-  // keeps its existing exception so /learned can still collect approval.
+  // immediately without changing model prompts or tool schemas.
   const askUserQuestionDespiteBypass =
     tool.name === ASK_USER_QUESTION_TOOL_NAME &&
     !shouldAutoAnswerUserQuestions(context.getAppState().toolPermissionContext)
@@ -1500,7 +1500,10 @@ export async function hasPermissionsToUseToolInner(
   if (
     toolPermissionResult?.behavior === 'ask' &&
     toolPermissionResult.decisionReason?.type === 'safetyCheck' &&
-    !shouldBypassPermissionPrompts(context.getAppState().toolPermissionContext)
+    (toolPermissionResult.decisionReason.evenInBypass ||
+      !shouldBypassPermissionPrompts(
+        context.getAppState().toolPermissionContext,
+      ))
   ) {
     return toolPermissionResult
   }

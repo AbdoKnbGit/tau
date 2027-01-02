@@ -15,7 +15,7 @@ type Props = {
   maxActivityWidth?: number;
 };
 export function BackgroundTask(t0) {
-  const $ = _c(92);
+  const $ = _c(77);
   const {
     task,
     maxActivityWidth
@@ -292,53 +292,6 @@ export function BackgroundTask(t0) {
           t5 = $[76];
         }
         return t5;
-      }
-    case "dream":
-      {
-        const n = task.filesTouched.length;
-        let t1;
-        if ($[77] !== n || $[78] !== task.phase || $[79] !== task.sessionsReviewing) {
-          t1 = task.phase === "updating" && n > 0 ? `${n} ${plural(n, "file")}` : `${task.sessionsReviewing} ${plural(task.sessionsReviewing, "session")}`;
-          $[77] = n;
-          $[78] = task.phase;
-          $[79] = task.sessionsReviewing;
-          $[80] = t1;
-        } else {
-          t1 = $[80];
-        }
-        const detail = t1;
-        let t2;
-        if ($[81] !== detail || $[82] !== task.phase) {
-          t2 = <Text dimColor={true}>· {task.phase} · {detail}</Text>;
-          $[81] = detail;
-          $[82] = task.phase;
-          $[83] = t2;
-        } else {
-          t2 = $[83];
-        }
-        const t3 = task.status === "completed" ? "done" : undefined;
-        const t4 = task.status === "completed" && !task.notified ? ", unread" : undefined;
-        let t5;
-        if ($[84] !== t3 || $[85] !== t4 || $[86] !== task.status) {
-          t5 = <TaskStatusText status={task.status} label={t3} suffix={t4} />;
-          $[84] = t3;
-          $[85] = t4;
-          $[86] = task.status;
-          $[87] = t5;
-        } else {
-          t5 = $[87];
-        }
-        let t6;
-        if ($[88] !== t2 || $[89] !== t5 || $[90] !== task.description) {
-          t6 = <Text>{task.description}{" "}{t2}{" "}{t5}</Text>;
-          $[88] = t2;
-          $[89] = t5;
-          $[90] = task.description;
-          $[91] = t6;
-        } else {
-          t6 = $[91];
-        }
-        return t6;
       }
   }
 }

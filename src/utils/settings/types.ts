@@ -1093,17 +1093,18 @@ export const SettingsSchema = lazySchema(() =>
         .describe(
           'Custom directory path for auto-memory storage. Supports ~/ prefix for home directory expansion. Ignored if set in projectSettings (checked-in .claude/settings.json) for security. When unset, defaults to ~/.claude/projects/<sanitized-cwd>/memory/.',
         ),
-      autoDreamEnabled: z
-        .boolean()
+      learnAcrossProjects: z
+        .enum(['off', 'ask', 'on'])
         .optional()
+        .catch(undefined)
         .describe(
-          'Enable background memory consolidation (auto-dream). When set, overrides the server-side default.',
+          'What Tau does when it learns something that holds in all your projects (/learn): "off" saves nothing, "ask" asks before it saves, "on" saves by itself. Ignored in the settings of a project. Requires auto-memory. Default: off.',
         ),
       selfLearningEnabled: z
         .boolean()
         .optional()
         .describe(
-          'Master switch for the self-learning loop. When true, after sessions Tau captures durable, high-signal lessons to auto-memory and periodically consolidates and prunes them (auto-dream). Off by default; requires auto-memory. Implies auto-dream unless autoDreamEnabled is explicitly set.',
+          'Setting of an earlier version: true counts as learnAcrossProjects "ask" as long as that is not set.',
         ),
       showThinkingSummaries: z
         .boolean()
@@ -1121,7 +1122,7 @@ export const SettingsSchema = lazySchema(() =>
         .boolean()
         .optional()
         .describe(
-          'Show AskUserQuestion dialogs even in bypass permissions mode. Default: false (automatically select recommended options, or the first option if none is marked). Self-learning and plan-mode exceptions still apply.',
+          'Show AskUserQuestion dialogs even in bypass permissions mode. Default: false (automatically select recommended options, or the first option if none is marked). Plan mode still asks.',
         ),
       ...(feature('TRANSCRIPT_CLASSIFIER')
         ? {

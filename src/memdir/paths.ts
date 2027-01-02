@@ -1,11 +1,7 @@
 import memoize from 'lodash-es/memoize.js'
 import { homedir } from 'os'
 import { isAbsolute, join, normalize, sep } from 'path'
-import {
-  getIsNonInteractiveSession,
-  getProjectRoot,
-} from '../bootstrap/state.js'
-import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
+import { getProjectRoot } from '../bootstrap/state.js'
 import {
   getClaudeConfigHomeDir,
   isEnvDefinedFalsy,
@@ -37,7 +33,7 @@ export function isAutoMemoryEnabled(): boolean {
   }
   // --bare / SIMPLE: prompts.ts already drops the memory section from the
   // system prompt via its SIMPLE early-return; this gate stops the other half
-  // (extractMemories turn-end fork, autoDream, /remember, /dream, team sync).
+  // (/remember, /learn, team sync).
   if (isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE)) {
     return false
   }
@@ -52,41 +48,6 @@ export function isAutoMemoryEnabled(): boolean {
     return settings.autoMemoryEnabled
   }
   return true
-}
-
-/**
- * Master switch for the self-learning loop: turn-end memory capture
- * (extractMemories) + background consolidation (autoDream). Off by default,
- * and requires auto-memory to be enabled. Read by isExtractModeActive()
- * (capture side) and by autoDream's config.ts (consolidation side).
- */
-export function isSelfLearningEnabled(): boolean {
-  if (!isAutoMemoryEnabled()) {
-    return false
-  }
-  return getInitialSettings().selfLearningEnabled === true
-}
-
-/**
- * Whether the extract-memories background agent will run this session.
- *
- * The main agent's prompt always has full save instructions regardless of
- * this gate — when the main agent writes memories, the background agent
- * skips that range (hasMemoryWritesSince in extractMemories.ts); when it
- * doesn't, the background agent catches anything missed.
- *
- * Callers must also gate on feature('EXTRACT_MEMORIES') — that check cannot
- * live inside this helper because feature() only tree-shakes when used
- * directly in an `if` condition.
- */
-export function isExtractModeActive(): boolean {
-  if (!isSelfLearningEnabled()) {
-    return false
-  }
-  return (
-    !getIsNonInteractiveSession() ||
-    getFeatureValue_CACHED_MAY_BE_STALE('tengu_slate_thimble', false)
-  )
 }
 
 /**
@@ -106,10 +67,8 @@ const AUTO_MEM_DIRNAME = 'memory'
 const AUTO_MEM_ENTRYPOINT_NAME = 'MEMORY.md'
 
 /**
- * Subdirectory under the auto-memory dir where the self-learning loop stages
- * proposed memories for human review. Excluded from recall (scanMemoryFiles)
- * so staged proposals are NEVER used until the user approves them via the
- * /learned command. Approval moves the file up to the top level.
+ * Earlier versions kept proposals here until the user approved them. What is
+ * left in it was never approved, so it is no note.
  */
 export const LEARNED_SUBDIR = 'learned'
 
@@ -277,14 +236,6 @@ export function getAutoMemDailyLogPath(date: Date = new Date()): string {
  */
 export function getAutoMemEntrypoint(): string {
   return join(getAutoMemPath(), AUTO_MEM_ENTRYPOINT_NAME)
-}
-
-/**
- * Returns the self-learning staging directory (<autoMemPath>/learned/).
- * Proposed memories live here until the user promotes them via /learned.
- */
-export function getAutoMemLearnedPath(): string {
-  return join(getAutoMemPath(), LEARNED_SUBDIR)
 }
 
 /**

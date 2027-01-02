@@ -17,6 +17,11 @@ import type { ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
 import { recordVisitedDir } from '../../bootstrap/state.js'
+import {
+  callLearned,
+  learnedPermission,
+  validateLearned,
+} from '../../memdir/learnedCalls.js'
 import { updateMemoryIndex } from '../../memdir/updateMemoryIndex.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { countLinesChanged } from '../../utils/diff.js'
@@ -165,10 +170,13 @@ export const FileEditTool = buildTool({
   },
   async checkPermissions(input, context): Promise<PermissionDecision> {
     const appState = context.getAppState()
-    return checkWritePermissionForTool(
-      FileEditTool,
-      input,
-      appState.toolPermissionContext,
+    return (
+      (await learnedPermission(input, context)) ??
+      checkWritePermissionForTool(
+        FileEditTool,
+        input,
+        appState.toolPermissionContext,
+      )
     )
   },
   renderToolUseMessage,
@@ -231,6 +239,9 @@ export const FileEditTool = buildTool({
         errorCode: 2,
       }
     }
+
+    const learned = validateLearned(input, toolUseContext)
+    if (learned) return learned
 
     // SECURITY: Skip filesystem operations for UNC paths to prevent NTLM credential leaks.
     // On Windows, fs.existsSync() on UNC paths triggers SMB authentication which could
@@ -567,6 +578,21 @@ export const FileEditTool = buildTool({
       dynamicSkillDirTriggers,
     } = context
     const { file_path, old_string, new_string, replace_all = false } = input
+    const learned = await callLearned(input, context)
+    if (learned) {
+      return {
+        data: {
+          filePath: file_path,
+          oldString: old_string,
+          newString: new_string,
+          originalFile: '',
+          structuredPatch: [],
+          userModified: false,
+          replaceAll: replace_all,
+          learned,
+        },
+      }
+    }
 
     // 1. Get current state
     const fs = getFsImplementation()
@@ -868,12 +894,21 @@ export const FileEditTool = buildTool({
       filePath,
       userModified,
       replaceAll,
+      learned,
       memoryNote,
       syntaxWarning,
       importWarning,
       editedSnippet,
       noOp,
     } = data
+
+    if (learned) {
+      return {
+        tool_use_id: toolUseID,
+        type: 'tool_result',
+        content: learned.message,
+      }
+    }
 
     const memorySuffix = memoryNote ? `\n\n${memoryNote}` : ''
 

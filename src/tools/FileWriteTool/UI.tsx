@@ -14,8 +14,11 @@ import { FileEditToolUseRejectedMessage } from '../../components/FileEditToolUse
 import { FilePathLink } from '../../components/FilePathLink.js';
 import { HighlightedCode } from '../../components/HighlightedCode.js';
 import { Markdown } from '../../components/Markdown.js';
+import { LearnedMessage } from '../../components/memory/LearnedMessage.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { Box, Text } from '../../ink.js';
+import { isLearnedFile } from '../../memdir/learned.js';
+import { isAboutTheUser } from '../../memdir/learnedCalls.js';
 import type { ToolProgressData } from '../../Tool.js';
 import type { ProgressMessage } from '../../types/message.js';
 import { getCwd } from '../../utils/cwd.js';
@@ -130,6 +133,9 @@ export function userFacingName(input: Partial<{
   if (input?.file_path && isPlanFileForDisplay(input.file_path)) {
     return 'Updated plan';
   }
+  if (input?.file_path && isLearnedFile(input.file_path)) {
+    return 'Learn';
+  }
   return 'Write';
 }
 
@@ -180,6 +186,9 @@ export function renderToolUseMessage(input: Partial<{
   // For plan files, path is already in userFacingName
   if (isPlanFileForDisplay(input.file_path)) {
     return '';
+  }
+  if (isLearnedFile(input.file_path)) {
+    return 'for all projects';
   }
   return <FilePathLink filePath={input.file_path}>
       {verbose ? input.file_path : getDisplayPath(input.file_path)}
@@ -358,9 +367,15 @@ export function renderToolUseErrorMessage(result: ToolResultBlockParam['content'
 }): React.ReactNode {
   if (!verbose && typeof result === 'string' && extractTag(result, 'tool_use_error')) {
     // Show a less scary message for intended behavior
-    if (isUnreadFileRefusal(extractTag(result, 'tool_use_error') ?? '')) {
+    const refusal = extractTag(result, 'tool_use_error') ?? '';
+    if (isUnreadFileRefusal(refusal)) {
       return <MessageResponse>
           <Text dimColor>File must be read first</Text>
+        </MessageResponse>;
+    }
+    if (isAboutTheUser(refusal)) {
+      return <MessageResponse>
+          <Text dimColor>This holds in all projects (/learn)</Text>
         </MessageResponse>;
     }
     return <MessageResponse>
@@ -375,7 +390,8 @@ export function renderToolResultMessage({
   content,
   structuredPatch,
   type,
-  originalFile
+  originalFile,
+  learned
 }: Output, _progressMessagesForMessage: ProgressMessage<ToolProgressData>[], {
   style,
   verbose
@@ -383,6 +399,7 @@ export function renderToolResultMessage({
   style?: 'condensed';
   verbose: boolean;
 }): React.ReactNode {
+  if (learned) return <LearnedMessage {...learned} />;
   switch (type) {
     case 'create':
       {

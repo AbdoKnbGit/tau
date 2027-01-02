@@ -76,7 +76,6 @@ import type {
   SystemCompactBoundaryMessage,
   SystemInformationalMessage,
   SystemLocalCommandMessage,
-  SystemMemorySavedMessage,
   SystemMessage,
   SystemMessageLevel,
   SystemMicrocompactBoundaryMessage,
@@ -4732,19 +4731,6 @@ export function createAwaySummaryMessage(
     type: 'system',
     subtype: 'away_summary',
     content,
-    timestamp: new Date().toISOString(),
-    uuid: randomUUID(),
-    isMeta: false,
-  }
-}
-
-export function createMemorySavedMessage(
-  writtenPaths: string[],
-): SystemMemorySavedMessage {
-  return {
-    type: 'system',
-    subtype: 'memory_saved',
-    writtenPaths,
     timestamp: new Date().toISOString(),
     uuid: randomUUID(),
     isMeta: false,

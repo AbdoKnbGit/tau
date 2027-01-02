@@ -7,6 +7,7 @@ import type { AppState } from 'src/state/AppState.js';
 import { z } from 'zod/v4';
 import { getKairosActive } from '../../bootstrap/state.js';
 import { TOOL_SUMMARY_MAX_LENGTH } from '../../constants/toolLimits.js';
+import { validateLearnedInShell } from '../../memdir/learnedCalls.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
 import type { SetToolJSXFn, Tool, ToolCallProgress, ValidationResult } from '../../Tool.js';
 import { buildTool, type ToolDef } from '../../Tool.js';
@@ -388,6 +389,8 @@ export const PowerShellTool = buildTool({
         };
       }
     }
+    const learned = validateLearnedInShell(input.command);
+    if (learned) return learned;
     // Same wrong-directory preflight as BashTool: verify the script/manifest
     // a command targets exists in the directory it will run in, and point at
     // the right workdir when it lives in a subdirectory.

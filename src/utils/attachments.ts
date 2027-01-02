@@ -262,13 +262,14 @@ import { getPDFPageCount } from './pdf.js'
 import { PDF_AT_MENTION_INLINE_THRESHOLD } from '../constants/apiLimits.js'
 import { isAgentSwarmsEnabled } from './agentSwarmsEnabled.js'
 import { findRelevantMemories } from '../memdir/findRelevantMemories.js'
+import { getLearnedPath, isLearning } from '../memdir/learned.js'
 import { memoryAge, memoryFreshnessText } from '../memdir/memoryAge.js'
 import {
   getAutoMemEntrypoint,
   getAutoMemPath,
   isAutoMemoryEnabled,
 } from '../memdir/paths.js'
-import { isMemoryReminderDue, MEMORY_REMINDER } from '../memdir/memoryReminder.js'
+import { isMemoryReminderDue, memoryReminder } from '../memdir/memoryReminder.js'
 import { getAgentMemoryDir } from '../tools/AgentTool/agentMemory.js'
 import {
   readUnreadMessages,
@@ -2596,10 +2597,10 @@ export async function getChangedFiles(
 }
 
 /**
- * The changed files, MEMORY.md among them as the conversation opened with it,
- * so that the model learns of a note that another session saves. The window
- * counts MEMORY.md as read when it starts, but compacting and clearing forget
- * that, and without the window nobody does it.
+ * The changed files, MEMORY.md and the list of /learn among them as the
+ * conversation opened with them, so that the model learns of what another
+ * session saves. The window counts them as read when it starts, but compacting
+ * and clearing forget that, and without the window nobody does it.
  */
 async function getChangedFilesAndNotes(
   toolUseContext: ToolUseContext,
@@ -2607,10 +2608,14 @@ async function getChangedFilesAndNotes(
   const { agentId, readFileState } = toolUseContext
   if (agentId || !isAutoMemoryEnabled()) return getChangedFiles(toolUseContext)
 
-  const path = getAutoMemEntrypoint()
-  if (!readFileState.has(path)) {
+  const paths = [
+    getAutoMemEntrypoint(),
+    ...(isLearning() ? [getLearnedPath()] : []),
+  ]
+  for (const path of paths) {
+    if (readFileState.has(path)) continue
     const opened = (await getMemoryFiles()).find(
-      (file: MemoryFileInfo) => file.type === 'AutoMem',
+      (file: MemoryFileInfo) => file.path === path,
     )
     const content = (opened?.rawContent ?? opened?.content ?? '').replaceAll(
       '\r\n',
@@ -2633,7 +2638,7 @@ async function getChangedFilesAndNotes(
   }
   const changed = await getChangedFiles(toolUseContext)
   // Looked up last, as the cache drops what was looked up longest ago.
-  readFileState.get(path)
+  for (const path of paths) readFileState.get(path)
   return changed
 }
 
@@ -3844,7 +3849,7 @@ function getMemoryReminderAttachments(
     return []
   }
   return isMemoryReminderDue(messages ?? [], input !== null)
-    ? [{ type: 'memory_reminder', text: MEMORY_REMINDER }]
+    ? [{ type: 'memory_reminder', text: memoryReminder() }]
     : []
 }
 

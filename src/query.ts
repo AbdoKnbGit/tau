@@ -1800,9 +1800,9 @@ async function* queryLoop(
         stopHookActive,
       )
 
-      // The turn-end background work (prompt suggestion, memory extraction,
-      // auto-dream) starts where the turn ends, never on a path that sends it
-      // on: a Stop hook, the token budget or /goal.
+      // The turn-end background work (the prompt suggestion) starts where the
+      // turn ends, never on a path that sends it on: a Stop hook, the token
+      // budget or /goal.
       if (stopHookResult.preventContinuation) {
         stopHookResult.startTurnEndWork()
         return { reason: 'stop_hook_prevented' }

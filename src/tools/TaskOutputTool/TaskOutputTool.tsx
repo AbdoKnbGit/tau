@@ -63,7 +63,7 @@ type TaskOutputToolOutput = {
 };
 
 // A task found only by its output file has no recorded type: read it from the id.
-const GENERATED_TASK_ID_PATTERN = /^[abrtwmd][0-9a-z]{8}$/;
+const GENERATED_TASK_ID_PATTERN = /^[abrtwm][0-9a-z]{8}$/;
 
 function inferTaskTypeFromId(taskId: string): TaskType | null {
   if (toAgentId(taskId)) {
@@ -77,8 +77,6 @@ function inferTaskTypeFromId(taskId: string): TaskType | null {
       return 'local_agent';
     case 'b':
       return 'local_bash';
-    case 'd':
-      return 'dream';
     case 'm':
       return 'monitor_mcp';
     case 'r':

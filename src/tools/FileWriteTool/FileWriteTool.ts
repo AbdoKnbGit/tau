@@ -19,6 +19,11 @@ import type { ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
 import { recordVisitedDir } from '../../bootstrap/state.js'
+import {
+  callLearned,
+  learnedPermission,
+  validateLearned,
+} from '../../memdir/learnedCalls.js'
 import { updateMemoryIndex } from '../../memdir/updateMemoryIndex.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { countLinesChanged, getPatchForDisplay } from '../../utils/diff.js'
@@ -53,7 +58,11 @@ import type { PermissionDecision } from '../../utils/permissions/PermissionResul
 import { matchWildcardPattern } from '../../utils/permissions/shellRuleMatching.js'
 import { validateEditSyntax } from '../../utils/treesitter/validateEdit.js'
 import { FILE_UNEXPECTEDLY_MODIFIED_ERROR } from '../FileEditTool/constants.js'
-import { gitDiffSchema, hunkSchema } from '../FileEditTool/types.js'
+import {
+  gitDiffSchema,
+  hunkSchema,
+  learnedSchema,
+} from '../FileEditTool/types.js'
 import { FILE_WRITE_TOOL_NAME, getWriteToolDescription } from './prompt.js'
 import { getFileWriteNoOpMessage, isFileWriteNoOp } from './writeNoOp.js'
 import {
@@ -118,6 +127,7 @@ const outputSchema = lazySchema(() =>
       .string()
       .optional()
       .describe('Set when the line of a saved memory in MEMORY.md was written'),
+    learned: learnedSchema().optional(),
     noOp: z
       .boolean()
       .optional()
@@ -172,10 +182,13 @@ export const FileWriteTool = buildTool({
   },
   async checkPermissions(input, context): Promise<PermissionDecision> {
     const appState = context.getAppState()
-    return checkWritePermissionForTool(
-      FileWriteTool,
-      input,
-      appState.toolPermissionContext,
+    return (
+      (await learnedPermission(input, context)) ??
+      checkWritePermissionForTool(
+        FileWriteTool,
+        input,
+        appState.toolPermissionContext,
+      )
     )
   },
   renderToolUseRejectedMessage,
@@ -232,6 +245,9 @@ export const FileWriteTool = buildTool({
         errorCode: 1,
       }
     }
+
+    const learned = validateLearned({ file_path, content }, toolUseContext)
+    if (learned) return learned
 
     // SECURITY: Skip filesystem operations for UNC paths to prevent NTLM credential leaks.
     // On Windows, fs.existsSync() on UNC paths triggers SMB authentication which could
@@ -316,6 +332,19 @@ export const FileWriteTool = buildTool({
     _,
     parentMessage,
   ) {
+    const learned = await callLearned({ file_path, content }, context)
+    if (learned) {
+      return {
+        data: {
+          type: 'update' as const,
+          filePath: file_path,
+          content,
+          structuredPatch: [],
+          originalFile: null,
+          learned,
+        },
+      }
+    }
     const { readFileState, updateFileHistoryState, dynamicSkillDirTriggers } =
       context
     const fullFilePath = expandPath(file_path)
@@ -608,9 +637,24 @@ export const FileWriteTool = buildTool({
     return { data: memoryNote ? { ...data, memoryNote } : data }
   },
   mapToolResultToToolResultBlockParam(
-    { filePath, type, memoryNote, syntaxWarning, importWarning, noOp },
+    {
+      filePath,
+      type,
+      learned,
+      memoryNote,
+      syntaxWarning,
+      importWarning,
+      noOp,
+    },
     toolUseID,
   ) {
+    if (learned) {
+      return {
+        tool_use_id: toolUseID,
+        type: 'tool_result',
+        content: learned.message,
+      }
+    }
     const warnings = [memoryNote, syntaxWarning, importWarning]
       .filter(Boolean)
       .join('\n')

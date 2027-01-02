@@ -24,6 +24,7 @@ import cost from './commands/cost/index.js'
 import diff from './commands/diff/index.js'
 import ctx_viz from './commands/ctx_viz/index.js'
 import doctor from './commands/doctor/index.js'
+import learn from './commands/learn/index.js'
 import memory from './commands/memory/index.js'
 import help from './commands/help/index.js'
 import ide from './commands/ide/index.js'
@@ -31,8 +32,6 @@ import init from './commands/init.js'
 import initVerifiers from './commands/init-verifiers.js'
 import keybindings from './commands/keybindings/index.js'
 import lane from './commands/lane/index.js'
-import learned from './commands/learned/index.js'
-import learnedRun from './commands/learned/learned-run.js'
 import login from './commands/login/index.js'
 import logout from './commands/logout/index.js'
 import provider from './commands/provider/index.js'
@@ -316,8 +315,7 @@ const COMMANDS = memoize((): Command[] => [
   ide,
   init,
   keybindings,
-  learned,
-  learnedRun,
+  learn,
   installGitHubApp,
   installSlackApp,
   mcp,

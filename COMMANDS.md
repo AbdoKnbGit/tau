@@ -64,7 +64,7 @@ List the files Tau counts as read in this session: files the model opened, @-men
 ## Memory
 
 **`/memory`**
-Open the memory files Tau reads, turn auto-memory on or off, and clean up old notes.
+Open the memory files Tau reads, turn auto-memory on or off, and clean up old notes. Each row says who writes it, you or Tau, and whether it counts for this project or for all of them.
 
 Tau saves notes about a project as you work, and every new chat opens with a list of them. That list has room for only so many. `/memory clean` lets the current model look for notes that it can join into one or remove. You see each change first, with the new and the old text, and nothing happens without a yes. Your own rules are never removed. The model is asked beside the chat, so the chat stays in the prompt cache.
 
@@ -72,6 +72,22 @@ Tau saves notes about a project as you work, and every new chat opens with a lis
 /memory clean     look for notes to join or remove
 /memory undo      take the last clean-up back
 ```
+
+**`/learn`**
+Keep what holds in all your projects, such as "answer in short sentences". Off by default.
+
+Notes belong to one project. `/learn` keeps one short list for all of them in `~/.claude/rules/learned.md`: one sentence with its date per line, at most about 1,000 tokens. Every new chat opens with it, in any project and with any provider. What you say in general words ("always", "I like"), about yourself or about how you want to be answered goes there. Everything else stays a note of its project. If you say "for all projects" or "only here", that decides. What your own `~/.claude/CLAUDE.md` already says is not saved a second time.
+
+```
+/learn                  show the list and choose the mode
+/learn on               Tau saves by itself and shows each line
+/learn ask              Tau asks before it saves a line
+/learn off              nothing is saved, and the list is not used
+/learn <a sentence>     save it yourself
+/learn undo             take the last change back
+```
+
+You can also edit the file by hand. While `/learn` is on or asks, `/memory clean` offers to move notes that hold in all projects to this list.
 
 ## Usage and reports
 
@@ -170,9 +186,6 @@ Run a file in a throwaway E2B cloud sandbox and get a report back. Nothing runs 
 
 **`/pin`**
 Save a short instruction that Tau adds to the end of every message you send, such as "reply in French" or "only edit files in `src/`". It costs a few tokens per message and does not break the prompt cache.
-
-**`/learned`**
-After a substantial task, Tau can suggest one general lesson for you to approve, edit or skip. Approved lessons carry over to future sessions and projects. `/learned` lets you view, add, edit or delete lessons, or turn learning off.
 
 **Message header**
 Show the date, time or model above each reply. Set it in `/config` -> **Message header above replies** and press Space to cycle the options. It is display only and never sent to the model.

@@ -2943,9 +2943,9 @@ async function run(): Promise<CommanderCommand> {
 
       // In headless mode, start deferred prefetches immediately (no user typing delay)
       // --bare / SIMPLE: startDeferredPrefetches early-returns internally.
-      // backgroundHousekeeping (initExtractMemories, pruneShellSnapshots,
-      // cleanupOldMessageFiles) and sdkHeapDumpMonitor are all bookkeeping
-      // that scripted calls don't need — the next interactive session reconciles.
+      // backgroundHousekeeping (pruneShellSnapshots, cleanupOldMessageFiles)
+      // and sdkHeapDumpMonitor are all bookkeeping that scripted calls don't
+      // need — the next interactive session reconciles.
       if (!isBareMode()) {
         startDeferredPrefetches();
         void import('./utils/backgroundHousekeeping.js').then(m => m.startBackgroundHousekeeping());

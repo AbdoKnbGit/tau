@@ -18,6 +18,7 @@ import { NotebookEditTool } from '../../tools/NotebookEditTool/NotebookEditTool.
 import { PowerShellTool } from '../../tools/PowerShellTool/PowerShellTool.js';
 import { SkillTool } from '../../tools/SkillTool/SkillTool.js';
 import { WebFetchTool } from '../../tools/WebFetchTool/WebFetchTool.js';
+import { isLearnedFile } from '../../memdir/learned.js';
 import type { AssistantMessage } from '../../types/message.js';
 import type { PermissionDecision } from '../../utils/permissions/PermissionResult.js';
 import { AskUserQuestionPermissionRequest } from './AskUserQuestionPermissionRequest/AskUserQuestionPermissionRequest.js';
@@ -28,6 +29,7 @@ import { FallbackPermissionRequest } from './FallbackPermissionRequest.js';
 import { FileEditPermissionRequest } from './FileEditPermissionRequest/FileEditPermissionRequest.js';
 import { FilesystemPermissionRequest } from './FilesystemPermissionRequest/FilesystemPermissionRequest.js';
 import { FileWritePermissionRequest } from './FileWritePermissionRequest/FileWritePermissionRequest.js';
+import { LearnPermissionRequest } from './LearnPermissionRequest.js';
 import { NotebookEditPermissionRequest } from './NotebookEditPermissionRequest/NotebookEditPermissionRequest.js';
 import { PowerShellPermissionRequest } from './PowerShellPermissionRequest/PowerShellPermissionRequest.js';
 import { SkillPermissionRequest } from './SkillPermissionRequest/SkillPermissionRequest.js';
@@ -45,7 +47,15 @@ import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs
 import type { z } from 'zod/v4';
 import type { PermissionUpdate } from '../../utils/permissions/PermissionUpdateSchema.js';
 import type { WorkerBadgeProps } from './WorkerBadge.js';
-function permissionComponentForTool(tool: Tool): React.ComponentType<PermissionRequestProps> {
+function permissionComponentFor({
+  tool,
+  input
+}: ToolUseConfirm): React.ComponentType<PermissionRequestProps> {
+  if ((tool === FileWriteTool || tool === FileEditTool) && isLearnedFile((input as {
+    file_path: string;
+  }).file_path)) {
+    return LearnPermissionRequest;
+  }
   switch (tool) {
     case FileEditTool:
       return FileEditPermissionRequest;
@@ -190,9 +200,9 @@ export function PermissionRequest(t0) {
   const notificationMessage = t3;
   useNotifyAfterTimeout(notificationMessage, "permission_prompt");
   let t4;
-  if ($[7] !== toolUseConfirm.tool) {
-    t4 = permissionComponentForTool(toolUseConfirm.tool);
-    $[7] = toolUseConfirm.tool;
+  if ($[7] !== toolUseConfirm) {
+    t4 = permissionComponentFor(toolUseConfirm);
+    $[7] = toolUseConfirm;
     $[8] = t4;
   } else {
     t4 = $[8];

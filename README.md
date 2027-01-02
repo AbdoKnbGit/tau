@@ -276,9 +276,19 @@ Path-scoped rules load only when you touch a file they cover, and rules the orig
 Skills too: Tau loads `.agents/skills`, the folder Codex, opencode and Cline use, from your project and from `~/.agents/skills`, next to `.claude/skills`.
 Skills in a sub-folder load when you open a file there. If two skills share a name, the `.claude` one wins, and editing any skill file asks first.
 
-### Self-learning & self-improvement
+### Memory and self-learning
 
-Tau gets better the more you use it. After a substantial task, or on demand via `/learned`, it proposes one critical, general, reusable lesson (a framework gotcha, a whole class of bug to avoid, a hard-won constraint, or your own preference) for you to Approve / Edit / Skip. Approved lessons are saved to memory and carried from this session into future ones and other projects, so the work keeps compounding instead of starting cold. Review, edit, delete, or toggle everything it learns with `/learned`.
+Tau remembers by itself, and each thing has one place:
+
+| Where | What it holds | Who writes it |
+| --- | --- | --- |
+| Notes | What matters in this project | Tau, as you work |
+| `/learn` | What holds in all your projects | Tau, once you switch it on |
+| `CLAUDE.md` | Your own rules, for one project or for all | You |
+
+With `/learn on`, Tau keeps what you say in general words ("always answer in short sentences"), who you are, and the traps of tools it ran into. It is one short list that opens every new chat, in any project and with any provider. `/learn ask` asks before each line, and `/learn undo` takes the last change back. It is off by default and adds at most about 1,400 tokens to a chat.
+
+`/memory` shows all of it, and `/memory clean` tidies up old notes.
 
 ### Configurable worktree base
 

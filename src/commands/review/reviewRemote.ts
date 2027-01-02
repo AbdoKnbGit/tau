@@ -173,7 +173,7 @@ export async function launchRemoteReview(
   //
   // total_wallclock must stay below RemoteAgentTask's 30min poll timeout
   // with headroom for finalization (~3min synthesis). Per-field guards
-  // match autoDream.ts — GB cache can return stale wrong-type values.
+  // the GB cache can return stale wrong-type values.
   const raw = getFeatureValue_CACHED_MAY_BE_STALE<Record<
     string,
     unknown

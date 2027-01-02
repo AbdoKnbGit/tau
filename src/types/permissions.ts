@@ -318,6 +318,8 @@ export type PermissionDecisionReason =
       // shell configs) — the classifier can see context and decide. False
       // for Windows path bypass attempts and cross-machine bridge messages.
       classifierApprovable: boolean
+      // The user chose to be asked about this one, whatever the mode.
+      evenInBypass?: boolean
     }
   | {
       type: 'other'

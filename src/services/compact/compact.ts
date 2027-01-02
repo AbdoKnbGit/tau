@@ -12,6 +12,7 @@ import { markPostCompaction } from 'src/bootstrap/state.js'
 import { getInvokedSkillsForAgent, getSdkBetas } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
+import { isLearnedFile } from '../../memdir/learned.js'
 import { memoryReminderState } from '../../memdir/memoryReminder.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
@@ -1968,6 +1969,9 @@ function shouldExcludeFromPostCompactRestore(
   } catch {
     // If we can't get plan file path, continue with other checks
   }
+
+  // The conversation opens with what /learn keeps
+  if (isLearnedFile(normalizedFilename)) return true
 
   // Exclude all types of claude.md files
   // TODO: Refactor to use isMemoryFilePath() from claudemd.ts for consistency

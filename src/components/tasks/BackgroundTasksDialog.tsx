@@ -7,7 +7,6 @@ import { useTerminalSize } from 'src/hooks/useTerminalSize.js';
 import { useAppState, useSetAppState } from 'src/state/AppState.js';
 import { enterAgentView, exitAgentView } from 'src/state/agentViewHelpers.js';
 import type { ToolUseContext } from 'src/Tool.js';
-import { DreamTask, type DreamTaskState } from 'src/tasks/DreamTask/DreamTask.js';
 import { InProcessTeammateTask } from 'src/tasks/InProcessTeammateTask/InProcessTeammateTask.js';
 import type { InProcessTeammateTaskState } from 'src/tasks/InProcessTeammateTask/types.js';
 import type { LocalAgentTaskState } from 'src/tasks/LocalAgentTask/LocalAgentTask.js';
@@ -39,7 +38,6 @@ import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { AgentChangesDialog } from './AgentChangesDialog.js';
 import { AsyncAgentDetailDialog } from './AsyncAgentDetailDialog.js';
 import { BackgroundTask as BackgroundTaskComponent } from './BackgroundTask.js';
-import { DreamDetailDialog } from './DreamDetailDialog.js';
 import { InProcessTeammateDetailDialog } from './InProcessTeammateDetailDialog.js';
 import { RemoteSessionDetailDialog } from './RemoteSessionDetailDialog.js';
 import { ShellDetailDialog } from './ShellDetailDialog.js';
@@ -144,12 +142,6 @@ type ListItem = {
   task: DeepImmutable<MonitorMcpTaskState>;
 } | {
   id: string;
-  type: 'dream';
-  label: string;
-  status: string;
-  task: DeepImmutable<DreamTaskState>;
-} | {
-  id: string;
   type: 'leader';
   label: string;
   status: 'running';
@@ -240,7 +232,6 @@ export function BackgroundTasksDialog({
     teammateTasks,
     workflowTasks,
     mcpMonitors,
-    dreamTasks: dreamTasks_0,
     finishedAgents,
     allSelectableItems
   } = useMemo(() => {
@@ -261,7 +252,6 @@ export function BackgroundTasksDialog({
     const agent = sorted.filter(item_1 => item_1.type === 'local_agent');
     const workflows = sorted.filter(item_2 => item_2.type === 'local_workflow');
     const monitorMcp = sorted.filter(item_3 => item_3.type === 'monitor_mcp');
-    const dreamTasks = sorted.filter(item_4 => item_4.type === 'dream');
     const teammates = sorted.filter(item_5 => item_5.type === 'in_process_teammate');
     // Add leader entry when there are teammates, so users can foreground back to leader
     const leaderItem: ListItem[] = teammates.length > 0 ? [{
@@ -278,13 +268,12 @@ export function BackgroundTasksDialog({
       agentTasks: agent,
       workflowTasks: workflows,
       mcpMonitors: monitorMcp,
-      dreamTasks,
       finishedAgents: finished,
       teammateTasks: [...leaderItem, ...teammates],
       // Order MUST match JSX render order (teammates \u2192 bash \u2192 monitorMcp \u2192
-      // remote \u2192 agent \u2192 workflows \u2192 dream) so \u2193/\u2191 navigation moves the cursor
+      // remote \u2192 agent \u2192 workflows) so \u2193/\u2191 navigation moves the cursor
       // visually downward.
-      allSelectableItems: [...leaderItem, ...teammates, ...bash, ...monitorMcp, ...remote, ...agent, ...workflows, ...dreamTasks, ...finished.items]
+      allSelectableItems: [...leaderItem, ...teammates, ...bash, ...monitorMcp, ...remote, ...agent, ...workflows, ...finished.items]
     };
   }, [typedTasks, conversationAgents, agentsOnly]);
   const finishedAgentIds = useMemo(() => new Set(finishedAgents.items.map(item => item.id)), [finishedAgents]);
@@ -360,8 +349,6 @@ export function BackgroundTasksDialog({
         killWorkflowTask(currentSelection_0.id, setAppState);
       } else if (currentSelection_0.type === 'monitor_mcp' && currentSelection_0.status === 'running' && killMonitorMcp) {
         killMonitorMcp(currentSelection_0.id, setAppState);
-      } else if (currentSelection_0.type === 'dream' && currentSelection_0.status === 'running') {
-        void killDreamTask(currentSelection_0.id);
       } else if (currentSelection_0.type === 'remote_agent' && currentSelection_0.status === 'running') {
         if (currentSelection_0.task.isUltraplan) {
           void stopUltraplan(currentSelection_0.id, currentSelection_0.task.sessionId, setAppState);
@@ -398,9 +385,6 @@ export function BackgroundTasksDialog({
   }
   async function killTeammateTask(taskId_1: string): Promise<void> {
     await InProcessTeammateTask.kill(taskId_1, setAppState);
-  }
-  async function killDreamTask(taskId_2: string): Promise<void> {
-    await DreamTask.kill(taskId_2, setAppState);
   }
   async function killRemoteAgentTask(taskId_3: string): Promise<void> {
     await RemoteAgentTask.kill(taskId_3, setAppState);
@@ -505,10 +489,6 @@ export function BackgroundTasksDialog({
       case 'monitor_mcp':
         if (!MonitorMcpDetailDialog) return null;
         return <MonitorMcpDetailDialog task={task_0} onKill={task_0.status === 'running' && killMonitorMcp ? () => killMonitorMcp(task_0.id, setAppState) : undefined} onBack={goBackToList} key={`monitor-mcp-${task_0.id}`} />;
-      case 'dream':
-        return <DreamDetailDialog task={task_0} onDone={() => onDone(dismissed, {
-          display: 'system'
-        })} onBack={goBackToList} onKill={task_0.status === 'running' ? () => void killDreamTask(task_0.id) : undefined} key={`dream-${task_0.id}`} />;
     }
   }
   const runningBashCount = count(bashTasks, _ => _.status === 'running');
@@ -524,10 +504,10 @@ export function BackgroundTasksDialog({
               {runningAgentCount}{' '}
               {runningAgentCount !== 1 ? 'active agents' : 'active agent'}
             </Text>] : [])], index => <Text key={`separator-${index}`}> · </Text>);
-  const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...(currentSelection?.type === 'in_process_teammate' && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...(currentSelection?.type === 'local_agent' && (currentSelection.status === 'running' || finishedAgentIds.has(currentSelection.id)) ? [<KeyboardShortcutHint key="open" shortcut="o" action="open" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'dream' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
+  const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...(currentSelection?.type === 'in_process_teammate' && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...(currentSelection?.type === 'local_agent' && (currentSelection.status === 'running' || finishedAgentIds.has(currentSelection.id)) ? [<KeyboardShortcutHint key="open" shortcut="o" action="open" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
   // The running tasks above the finished agents: their lines, and a heading
   // and a gap for each kind.
-  const rowsAboveFinished = allSelectableItems.length - finishedAgents.items.length + 2 * [teammateTasks, bashTasks, mcpMonitors, remoteSessions, agentTasks, workflowTasks, dreamTasks_0].filter(list => list.length > 0).length;
+  const rowsAboveFinished = allSelectableItems.length - finishedAgents.items.length + 2 * [teammateTasks, bashTasks, mcpMonitors, remoteSessions, agentTasks, workflowTasks].filter(list => list.length > 0).length;
   const handleCancel = () => onDone(dismissed, {
     display: 'system'
   });
@@ -593,12 +573,6 @@ export function BackgroundTasksDialog({
                 </Text>
                 <Box flexDirection="column">
                   {workflowTasks.map(item_10 => <Item key={item_10.id} item={item_10} isSelected={item_10.id === currentSelection?.id} />)}
-                </Box>
-              </Box>}
-
-            {dreamTasks_0.length > 0 && <Box flexDirection="column" marginTop={teammateTasks.length > 0 || bashTasks.length > 0 || mcpMonitors.length > 0 || remoteSessions.length > 0 || agentTasks.length > 0 || workflowTasks.length > 0 ? 1 : 0}>
-                <Box flexDirection="column">
-                  {dreamTasks_0.map(item_11 => <Item key={item_11.id} item={item_11} isSelected={item_11.id === currentSelection?.id} />)}
                 </Box>
               </Box>}
 
@@ -741,14 +715,6 @@ function toListItem(task: BackgroundTaskState): ListItem {
       return {
         id: task.id,
         type: 'monitor_mcp',
-        label: task.description,
-        status: task.status,
-        task
-      };
-    case 'dream':
-      return {
-        id: task.id,
-        type: 'dream',
         label: task.description,
         status: task.status,
         task

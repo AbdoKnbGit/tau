@@ -90,7 +90,7 @@ const permission = (ctx = context(), candidate = tool, args = input) =>
 
 beforeEach(() => {
   r.setSessionBypassPermissionsMode(false)
-  settings(undefined, { selfLearningEnabled: false, autoMemoryEnabled: true })
+  settings(undefined, { learnAcrossProjects: undefined, selfLearningEnabled: undefined, autoMemoryEnabled: undefined })
 })
 
 test('setting is an optional boolean, with no schema-injected default', () => {
@@ -144,7 +144,7 @@ test('effective settings respect source precedence and revert immediately after 
   }
 })
 
-test('normal questions, self-learning, and plan approval keep their existing behavior', async () => {
+test('normal questions and plan approval keep their existing behavior', async () => {
   for (const value of [undefined, false, true]) {
     settings(value)
     assert.equal((await permission(context({ mode: 'default' }))).behavior, 'ask')
@@ -154,12 +154,13 @@ test('normal questions, self-learning, and plan approval keep their existing beh
     assert.equal((await permission(context(), exitPlan)).behavior, 'ask')
     r.setSessionBypassPermissionsMode(false)
   }
-  settings(false, { selfLearningEnabled: true })
-  assert.equal((await permission()).behavior, 'ask')
-  settings(false, { autoMemoryEnabled: false })
-  assert.equal((await permission()).behavior, 'allow')
-  settings(true)
-  assert.equal((await permission()).behavior, 'ask', 'new setting must not depend on auto-memory')
+  // /learn and the memories have no say in it.
+  for (const other of [{ learnAcrossProjects: 'ask' }, { selfLearningEnabled: true }, { autoMemoryEnabled: false }]) {
+    settings(false, other)
+    assert.equal((await permission()).behavior, 'allow')
+    settings(true, other)
+    assert.equal((await permission()).behavior, 'ask')
+  }
 })
 
 test('only questions opt out; ordinary tool approvals still bypass', async () => {
@@ -383,7 +384,7 @@ test('automatic-answer provenance survives serialization and is visible in the t
   } finally { panel.close() }
 })
 
-test('the execution fallback respects normal mode, plan mode, the question toggle, and self-learning', async () => {
+test('the execution fallback respects normal mode, plan mode, and the question toggle', async () => {
   const unanswered = async ctx => {
     const { data } = await tool.call(input, ctx)
     assert.deepEqual(data.answers, {})
@@ -395,8 +396,6 @@ test('the execution fallback respects normal mode, plan mode, the question toggl
   const { data } = await tool.call(input, context({ mode: 'default' }))
   assert.deepEqual(data.answers, { [input.questions[0].question]: 'Yes' })
   settings(true)
-  await unanswered(context())
-  settings(false, { selfLearningEnabled: true })
   await unanswered(context())
 })
 
