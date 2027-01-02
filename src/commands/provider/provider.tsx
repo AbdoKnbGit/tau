@@ -1129,7 +1129,7 @@ function ProviderManager({
           />
         </Box>
         <Box marginTop={1}>
-          <Text dimColor>Enter to submit Â· Esc to go back</Text>
+          <Text dimColor>Enter to submit · Esc to go back</Text>
         </Box>
       </Box>
     )

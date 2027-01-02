@@ -2082,7 +2082,9 @@ function PromptInput({
       key: 'effort-level',
       text: effortNotificationText,
       priority: 'high',
-      timeoutMs: 12_000
+      timeoutMs: 12_000,
+      // The new level takes the place of one that still shows or waits.
+      fold: (_older, newer) => newer
     });
   }, [effortNotificationText, addNotification, removeNotification]);
   useBuddyNotification();
